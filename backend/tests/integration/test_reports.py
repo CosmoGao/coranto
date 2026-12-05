@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from socket import AF_INET, SOCK_STREAM, socket
 from uuid import UUID
@@ -354,9 +355,10 @@ async def test_map_reduce_preserves_every_article_and_audits_each_call(
         assert map_events[-1]["completed_batches"] == len(model.map_calls)
         assert any(event == "progress" and data["stage"] == "reduce" for event, data in events)
         expected = [f"[{i}]" for i in range(1, count + 1)]
-        assert [
+        # Map 并发发起，校验覆盖与去重，综合阶段再校验全局编号顺序。
+        assert Counter(
             row["source"] for _, batch in model.map_calls for row in batch["articles"]
-        ] == expected
+        ) == Counter(expected)
         assert all(payload["model"] == "fixture-light" for payload, _ in model.map_calls)
         reasoning, material = model.reasoning_calls[0]
         assert reasoning["model"] == "fixture-reasoning"
