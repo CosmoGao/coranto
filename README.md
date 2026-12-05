@@ -23,38 +23,138 @@
 - **存储与检索**：PostgreSQL（含 `pgvector`）+ Redis
 - **部署**：Docker Compose 自部署
 
-## 启动邸报
+## 快速启动（GHCR 预构建镜像）
+
+在新部署的仓库根目录复制环境变量示例。将下面的生成命令运行两次，分别为 `CORANTO_SECRET_KEY` 和 `POSTGRES_PASSWORD` 生成独立的随机值。将值填入 `.env`，并将 `DATABASE_URL` 中的密码替换为同一个 PostgreSQL 密码。如果使用含 URL 保留字符的密码，须在连接串中对密码做百分号编码。请妥善保管 `.env` 和密钥。
 
 ```bash
 cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-# 将生成值写入 .env 的 CORANTO_SECRET_KEY
-docker compose up -d --build --wait
-curl -fsS http://localhost:8080/api/v1/healthz
-curl -fsS http://localhost:8080/api/v1/readyz
 ```
 
-打开 `http://localhost:8080` 创建首位管理员。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个 Search Provider。
+生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。`v0.1.0` 通过发版核验后即可选用。首次试用可在正式镜像发布后使用默认的 `latest`。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`，`web` 使用 `ghcr.io/cosmogao/coranto-web`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
 
-团队部署时，在开放入口前先完成初始化，并更换 `POSTGRES_PASSWORD` 与 `DATABASE_URL` 中对应的密码。通过 HTTPS 反向代理时，将实际访问来源加入 `CORANTO_ALLOWED_ORIGINS` 并设置 `CORANTO_COOKIE_SECURE=true`。
+```bash
+docker compose up -d --wait
+curl -fsS http://127.0.0.1:8080/api/v1/healthz
+curl -fsS http://127.0.0.1:8080/api/v1/readyz
+curl -fsS http://127.0.0.1:8080/api/v1/version
+```
+
+`healthz` 和 `readyz` 均应返回 `{"status":"ok"}`。`readyz` 同时检查 PostgreSQL 和 Redis。免登录的 `GET /api/v1/version` 返回镜像内的构建 `version` 和 `commit`。CI 镜像的 `commit` 为 7 位短 SHA，默认源码构建为 `{"version":"dev","commit":""}`。
+
+打开 `http://127.0.0.1:8080` 创建首位管理员。团队部署应在受控入口完成初始化后再开放访问。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个搜索 Provider。
+
+## Portainer Stack 部署
+
+1. 在 Docker Standalone 环境进入 **Stacks → Add stack → Web editor**，将 [`docker-compose.yml`](./docker-compose.yml) 原样粘贴到编辑器。生产 Compose 直接引用镜像，通过 `environment:` 注入容器配置，可独立于本地 `.env` 文件和源码 `build:` 部署。
+2. 在 **Environment variables** 面板填入以下变量。首次部署按快速启动步骤生成独立的随机密码和密钥。已有数据库卷的角色密码应在 PostgreSQL 中修改，并同步更新 `POSTGRES_PASSWORD` 和 `DATABASE_URL`。
+3. 点击 **Deploy the stack**。从能够访问 Web 发布端口的节点执行快速启动中的三个探针，并检查版本与所选镜像一致。将示例地址改为实际入口。 [Portainer Stack 文档](https://docs.portainer.io/user/docker/stacks/add)
+
+| 变量 | 要求与说明 |
+| --- | --- |
+| `CORANTO_VERSION` | 两个 Coranto 镜像共用的标签。默认 `latest`，生产填写已核验的正式标签。按 digest 固定时，在 Compose 中为 `backend`、`worker` 和 `web` 分别填写对应的完整 `image` 引用。 |
+| `CORANTO_BIND_ADDR`、`CORANTO_PORT` | Web 的宿主机绑定地址和端口，默认 `127.0.0.1` 和 `8080`。变更后同步调整入口和允许的来源。 |
+| `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` | 内置 PostgreSQL 的初始角色、密码和库名。密码必填，角色和库名默认 `coranto`。 |
+| `DATABASE_URL` | 必填。使用 `postgresql+asyncpg://`，按 [`.env.example`](./.env.example) 填写内置服务 `postgres:5432` 的角色、密码和库名。 |
+| `REDIS_URL` | 默认 `redis://redis:6379/0`，使用内置持久化 Redis。 |
+| `CORANTO_SECRET_KEY` | 必填。应用加密密钥，至少 32 字节，重启、升级和恢复时应保留。 |
+| `CORANTO_SECRET_KEY_PREVIOUS` | 可选，平时留空。轮换时填入上一把密钥，仅用于解密旧凭据。 |
+| `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
+| `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
+| `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
+
+## Zoraxy / Nginx HTTPS 反向代理
+
+1. 将代理上游指向 Web 服务的发布端口。同一宿主机上的代理可用 `http://127.0.0.1:8080`。独立容器或远端代理需使用可达的私有地址，并限制该入口仅供受信代理访问。后端、PostgreSQL 和 Redis 应留在内部网络。
+2. 保留外部 `Host`（含非默认端口），由受信入口根据实际连接设置 `X-Forwarded-Proto` 和 `X-Forwarded-For`，覆盖客户端直接传入的转发头。Zoraxy 的 HTTP 代理规则应保留原始主机名并核对 HTTPS 转发协议与客户端地址。在直接终止 TLS 的 Nginx 上，分别可用 `proxy_set_header Host $http_host;`、`proxy_set_header X-Forwarded-Proto $scheme;` 和 `proxy_set_header X-Forwarded-For $remote_addr;`。 [Zoraxy 转发头文档](https://github.com/tobychui/zoraxy/wiki/Custom-Headers) · [Nginx 代理文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
+3. 将 `CORANTO_ALLOWED_ORIGINS` 设置为浏览器的完整 HTTPS 来源，仅填写协议、主机与非默认端口。标准 `443` 端口用 `https://coranto.example.com`，端口 `5443` 用 `https://coranto.example.com:5443`。设置 `CORANTO_COOKIE_SECURE=true`，并通过 HTTPS 入口测试登录和后续操作。
+4. 报告的 `GET /api/v1/reports/{id}/stream` 使用 SSE。上游各层应关闭该路径的响应缓冲和缓存，留足读取超时以使事件持续送达。Nginx 可对该路径使用 `proxy_buffering off;`、`proxy_cache off;`、`gzip off;` 和 `proxy_read_timeout 600s;`，其中 `600s` 是两次读取之间允许的空闲时间，与内置 Web 代理配置一致。通过实际 HTTPS 入口生成报告，确认事件陆续到达直至完成。 [内置 Web 代理配置](./docker/nginx.conf) · [Nginx 读取超时文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
 
 ## 从文章生成报告
 
-1. 在「信息源」中订阅 RSS / Atom 或添加网页搜索源。首批文章入库后，在阅读器详情按 `B` 或点击「加入选材篮」。情报大屏卡片和详情也提供同一操作。
+1. 在「信息源」中订阅 RSS / Atom 或添加网页搜索源。首批文章入库后，在桌面阅读器详情按 `B`，也可在文章详情或情报大屏中点击「加入选材篮」。
 2. 打开「选材与报告」。可组合标签交集、并集及排除条件、日期、来源、关键词和阅读状态。每次筛选后可批量追加当前结果中的文章，已选内容随账号保存。选材篮默认上限为 200 篇，可用 `CORANTO_BASKET_LIMIT` 调整。
 3. 选择提示词模板并按需追加临时要求，或仅使用临时要求生成报告。文章超过 15 篇或超出素材预算时，系统自动分批提炼并综合全部批次。界面展示分批进度，也可取消生成。
 4. 点击正文中的 `[1]` 查看文章标题、来源和摘要，再跳转站内原文。「历史报告归档」保留当时使用的模板与文章快照，原文移除后仍可查看引用信息和导出 Markdown。
 
-## 本地开发
+## 本地源码构建与热更新开发
 
-开发时运行 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait` 启动 Vite 热更新。浏览器验收使用另一个空白本地实例。在 `frontend/` 中运行 `npm ci`、`npx playwright install chromium` 与 `npm run test:e2e`；可通过 `CORANTO_E2E_BASE_URL` 指定该实例的本地地址。
+先按快速启动步骤准备本地 `.env`，再根据用途选择启动方式。
+
+- 从源码构建生产栈（FastAPI、Worker、Nginx Web）使用 `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`。
+- 开发时启用 Vite 热更新使用 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`。
+
+浏览器验收使用空白且独立的源码构建生产栈，配置专用测试密码和密钥。选用未被占用的 Compose 项目名和端口，例如下面的 `coranto-browser` 和 `18081`，并使允许的来源、发布端口和测试入口一致。
+
+```bash
+CORANTO_PORT=18081 CORANTO_ALLOWED_ORIGINS=http://127.0.0.1:18081 \
+  docker compose -p coranto-browser -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait
+cd frontend
+npm ci
+npx playwright install chromium
+CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
+```
+
+如果 Linux 主机缺少 Chromium 系统依赖，可用 `npx playwright install --with-deps chromium` 安装。空白栈用于基础浏览器用例，需要预置数据或模拟服务的用例须先准备各自的测试夹具。
+
+## 升级前备份与回退
+
+### 备份与升级
+
+升级前先记录当前的固定 Coranto 镜像引用、PostgreSQL 和 Redis 镜像版本，以及 Compose 配置。加密归档原 `.env` 或 Portainer 变量，保留 `CORANTO_SECRET_KEY` 和仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS`。丢失对应密钥后，已加密的私有源和 Provider 凭据无法解密。轮换时将旧主密钥移至 `CORANTO_SECRET_KEY_PREVIOUS`，用新密钥重新录入旧凭据并验证可用后再移除旧密钥。
+
+安排维护窗口，暂停入口流量并等待在途任务完成。以下命令面向默认的内置 PostgreSQL 和 Redis。Portainer 部署须在 Docker 节点上核对实际 Stack 的 Compose 项目名、环境变量和卷名后操作。若使用外置数据库或 Redis，按对应服务的流程在同一维护窗口完成一致性备份。
+
+```bash
+(
+  set -e
+  umask 077
+  backup_dir=$(mktemp -d "$HOME/coranto-backup.XXXXXXXX")
+  docker compose stop web worker backend
+  docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_dir/postgres.dump"
+  docker compose exec -T postgres pg_restore -l < "$backup_dir/postgres.dump" > /dev/null
+  docker compose stop --timeout 60 postgres redis
+  docker compose run --rm --no-deps -T --user root --entrypoint tar postgres \
+    -czf - -C /var/lib/postgresql/data . > "$backup_dir/postgres-volume.tar.gz"
+  docker compose run --rm --no-deps -T --user root --entrypoint tar redis \
+    -czf - -C /data . > "$backup_dir/redis-volume.tar.gz"
+  gzip -t "$backup_dir/postgres-volume.tar.gz" "$backup_dir/redis-volume.tar.gz"
+  printf '%s\n' "$backup_dir"
+)
+```
+
+将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的固定版本镜像，执行 `docker compose up -d --wait`，再通过三个探针和应用登录验证升级结果。后端启动时自动执行 `alembic upgrade head`。 [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+
+### 回退
+
+1. 暂停入口流量，执行 `docker compose stop` 停止升级后的整个栈。保留升级后的卷。回退应恢复执行前向 Alembic 迁移前的数据快照。
+2. 恢复升级前的 Compose、原环境配置和密钥。使用原 PostgreSQL 和 Redis 镜像，将同一份备份中的两份卷归档恢复到一组空卷。下方在恢复的 Compose 文件目录中运行，将 `backup_dir` 改为备份目录，并为 `-p` 选择一个未用过的项目名。
+
+   ```bash
+   (
+     set -e
+     backup_dir=/path/to/pre-upgrade-backup
+     docker compose -p coranto-rollback run --rm --no-deps -T --user root --entrypoint tar postgres \
+       -xzf - --numeric-owner -C /var/lib/postgresql/data < "$backup_dir/postgres-volume.tar.gz"
+     docker compose -p coranto-rollback run --rm --no-deps -T --user root --entrypoint tar redis \
+       -xzf - --numeric-owner -C /data < "$backup_dir/redis-volume.tar.gz"
+   )
+   ```
+
+   也可用 `pg_restore` 将 `postgres.dump` 恢复到已初始化的空 PostgreSQL 数据库，作为恢复 PostgreSQL 卷的替代方法。仍需恢复同一维护窗口的 Redis 卷。
+3. 确认恢复项目选用上一固定版本的 Backend/Worker 和 Web 镜像，执行 `docker compose -p coranto-rollback up -d --wait`。核对健康、就绪、版本、登录和既有数据，再恢复代理流量。如果代理直连 Docker 网络，先将上游切换到恢复项目的 Web 服务。
+
+## 更新记录与发版
+
+版本变更、升级与回退注意事项见 [`CHANGELOG.md`](./CHANGELOG.md)，发布检查和产物核验见 [`docs/releasing.md`](./docs/releasing.md)。正式发布产出供部署的镜像，现网部署或升级由运维流程单独执行。
 
 ## 实施路线图
 
 1. **Phase 1 — MVP 核心闭环**：多用户隔离、RSS 与网页搜索、异步 AI 加工（标题译文/摘要/打标/按需全文翻译）、阅读器列表 + 基础大屏、筛选选材篮与带引用溯源的模板报告。
 2. **Phase 2 — AI 生成抓取器与公众号接入**：AI 声明式抓取器工作室（嗅探、规则生成、沙箱试跑、失效漂移告警修复）、公众号可插拔适配器。
 3. **Phase 3 — 深度智能与定时简报**：受限沙箱 Playwright 抓取器、跨源事件聚类去重、自定义大屏、定时自动化日报/周报推送。
-4. **Phase 4 — 生态开放**：原生 MCP Server / REST API / CLI、飞书 OAuth / OIDC 集成、团队共享源包与模板库。
+4. **Phase 4 — 生态开放**：原生 MCP Server / REST API / CLI、用户级 API Key、飞书 OAuth / OIDC 集成、团队共享源包与模板库。
 
 ## 开源协议
 
