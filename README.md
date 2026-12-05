@@ -24,7 +24,7 @@
 ## 技术栈
 
 - **后端与异步任务**：Python（FastAPI + Worker）
-- **前端**：React + TypeScript
+- **前端**：React + TypeScript（遵循 [`docs/frontend-standard/`](./docs/frontend-standard/) `v1.0.0` 前端与 VI 规范）
 - **存储与检索**：PostgreSQL（含 `pgvector`）+ Redis
 - **部署**：Docker Compose 自部署
 

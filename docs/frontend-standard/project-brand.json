@@ -1,0 +1,19 @@
+{
+  "$comment": "Coranto（邸报）品牌配置，遵循 frontend-standard v1.0.0；null 表示尚未提供图形资产，使用文字标识且不覆盖默认主规范令牌。",
+  "standardVersion": "1.0",
+  "nameZh": "邸报",
+  "nameEn": "Coranto",
+  "shortName": "Coranto",
+  "logoLight": null,
+  "logoDark": null,
+  "appIcon": null,
+  "favicon": null,
+  "logoClearSpaceRatio": 0.25,
+  "logoMinSizePx": 20,
+  "logoLockupMinHeightPx": 24,
+  "brandAssetStatus": "use-existing-or-text-only",
+  "brandOverrideStylesheet": null,
+  "themeOverrides": { "light": {}, "dark": {} },
+  "overrideApprovalReference": null,
+  "assetLicenseReference": null
+}

@@ -24,7 +24,7 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 ## Tech Stack
 
 - **Backend & Workers**: Python (FastAPI + async worker)
-- **Frontend**: React + TypeScript
+- **Frontend**: React + TypeScript (following the pinned `v1.0.0` UI & VI standard in [`docs/frontend-standard/`](./docs/frontend-standard/))
 - **Database & Queue**: PostgreSQL (`pgvector`) + Redis
 - **Deployment**: Self-hosted via Docker Compose
 

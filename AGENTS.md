@@ -23,4 +23,16 @@
 
 - 公开对外变更与发版时，同步维护中文 `README.md` 与英文 `README.en.md`。
 - 严禁提交真实密钥、个人私有配置、真实订阅 Cookie 或生产数据样本到仓库；测试一律使用 Mock / Fixture 数据。
-- 涉及 UI 改动时，需同时覆盖浅色/深色主题与桌面/窄屏视口验收（若后续引入统一前端视觉基线，以仓库内正式引入的版本为准）。
+
+## 前端与 VI 基线
+
+涉及 UI/前端页面、主题、组件或品牌呈现的任务时（规范目录固定为 `CosmoGao/frontend-standard` `v1.0.0`，commit `d20328e1f79c3aa3243fc48f25a581136d86719d`）：
+
+1. 完整读取 `docs/frontend-standard/FRONTEND-SPEC.md`（v1.0）。
+2. 读取 `docs/frontend-standard/AI-INSTRUCTIONS.md`、`docs/frontend-standard/CHECKLIST.md` 与 `docs/frontend-standard/project-brand.json`。
+3. 以 `docs/frontend-standard/tokens.json` 为机器值来源，`docs/frontend-standard/tokens.css` 为可直接导入的变量；主规范是解释与验收来源。不一致时报告并修复，不随意择一。
+4. 先复用本项目组件与业务结构，使用语义 token、统一状态；保留 Coranto（邸报）名称与现有品牌配置，禁止未经批准更改产品名、logo、主色或自行新增品牌风格。
+5. 保持固定应用壳与独立主内容滚动、位置表达去重、桌面正文 14/22、默认控件 36、compact 32、触控主要操作至少 44。
+6. 浅深主题都实现 hover/active/focus/disabled/loading/selected/invalid，必要控件轮廓用 `control-border`，不拿装饰 `border` 代替。
+7. 本规范不覆盖更高优先级的项目安全、业务及开发规则；有冲突须明确报告，不擅自覆盖。
+8. 完成后逐条执行 `docs/frontend-standard/CHECKLIST.md`；报告真实路由、视口、浅深主题测试结果与截图，未执行的项写“未验证”，不得把 token 校验当整站认证。

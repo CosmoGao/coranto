@@ -9,6 +9,7 @@
 3. **技术栈**：**Python（FastAPI + 异步 Worker）+ React / TypeScript + PostgreSQL（含 `pgvector`）+ Redis**，支持 Docker Compose 一键自部署。
 4. **微信公众号接入策略**：MVP 采用**可插拔适配器（兼容 WeWe-RSS / RSSHub 桥接协议 + 单篇链接导入）**，主系统不直接耦合脆弱的微信私有协议爬虫。
 5. **AI 翻译成本策略**：默认对全部入库外文文章自动执行**「标题译文 + 结构化摘要 + 建议打标」**；**「全文双语精翻」默认按需点击触发，或按用户指定的白名单信息源自动开启**。
+6. **前端与 VI 规范**：引入固定版本的 [`CosmoGao/frontend-standard`](https://github.com/CosmoGao/frontend-standard) `v1.0.0`（commit `d20328e1f79c3aa3243fc48f25a581136d86719d`），存放于 `docs/frontend-standard/`，作为前端主题令牌、组件状态、响应式布局与浏览器验收基线。
 
 ---
 
