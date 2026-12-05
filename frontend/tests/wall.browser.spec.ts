@@ -77,6 +77,34 @@ async function checkAxe(page: Page) {
   expect(violations.map(({ id, nodes }) => ({ id, nodes: nodes.map((node) => node.target) }))).toEqual([]);
 }
 
+async function checkColumnSelection(page: Page) {
+  const options = page.getByRole("group", { name: "卡片分栏方式" });
+  const light = ["rgb(29, 78, 216)", "rgb(239, 246, 255)"];
+  const dark = ["rgb(191, 219, 254)", "rgb(30, 58, 138)"];
+  for (const name of ["信息源", "主题标签"]) {
+    const button = options.getByRole("button", { name, exact: true });
+    await button.press("Space");
+    await expect(button).toBeFocused();
+    await expect(options.getByRole("button", { pressed: true })).toHaveText(name);
+    await expect(button.locator("svg")).toHaveAttribute("stroke", "currentColor");
+    const colors = await button.evaluate((node) => {
+      const root = document.documentElement;
+      const originalTheme = root.dataset.theme ?? "light";
+      const label = node.querySelector(".button-content")!;
+      try {
+        // 立即读取浅→深和深→浅切换后的颜色，避免等到过渡结束。
+        return ["light", "dark", "light"].map((mode) => {
+          root.dataset.theme = mode;
+          return [getComputedStyle(label).color, getComputedStyle(node).backgroundColor];
+        });
+      } finally {
+        root.dataset.theme = originalTheme;
+      }
+    });
+    expect(colors).toEqual([light, dark, light]);
+  }
+}
+
 async function nativeZoom(page: Page, baseURL: string, info: TestInfo) {
   const extension = info.outputPath("zoom-extension");
   await mkdir(extension, { recursive: true });
@@ -279,4 +307,6 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
     await expect(openCard(page)).toBeFocused();
   }
   await nativeZoom(page, baseURL!, info);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await checkColumnSelection(page);
 });
