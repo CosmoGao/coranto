@@ -73,6 +73,7 @@
   overflow-wrap: anywhere;
 }
 .button-content { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); }
+a.button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); }
 .button-progress, .button[data-loading] .button-content { visibility: hidden; }
 .button[data-loading] .button-progress { visibility: visible; }
 .button:disabled, .control:disabled, .checkbox-control:disabled {

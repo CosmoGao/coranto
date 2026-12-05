@@ -3,7 +3,8 @@ import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, CircleCheck, CircleMinus,
   CircleAlert, Plus, Search, UsersRound,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useSearchParams } from "react-router";
 import { adminKey, roleLabels, sessionKey, type User, type UserPage } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
@@ -11,6 +12,7 @@ import { useToast } from "../../components/ui/Feedback";
 import { Input, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
+import { SearchProviders } from "./SearchProviders";
 import { UserEditor } from "./UserEditor";
 
 type Sort = "created_desc" | "name_asc" | "name_desc";
@@ -53,7 +55,47 @@ function AccountName({ user }: { user: User }) {
   );
 }
 
+const TABS = [
+  { value: "users", label: "用户与日配额" },
+  { value: "search-providers", label: "Search Provider 配置" },
+] as const;
+
 export function AdminPage({ user }: { user: User }) {
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("tab") === "search-providers" ? 1 : 0;
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  function select(index: number) {
+    setParams(index === 1 ? { tab: TABS[1].value } : {}, { replace: true });
+  }
+  function keyOnTab(event: KeyboardEvent, index: number) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1
+      : (index + (event.key === "ArrowLeft" ? -1 : 1) + TABS.length) % TABS.length;
+    tabs.current[next]?.focus();
+    select(next);
+  }
+  return (
+    <div className="admin-sections">
+      <div className="admin-tabs" role="tablist" aria-label="系统管理">
+        {TABS.map(({ value, label }, index) => (
+          <Button key={value} ref={(element) => { tabs.current[index] = element; }} variant="ghost"
+            role="tab" id={"admin-tab-" + value} aria-controls={"admin-panel-" + value}
+            aria-selected={selected === index} tabIndex={selected === index ? 0 : -1}
+            onClick={() => select(index)} onKeyDown={(event) => keyOnTab(event, index)}>{label}</Button>
+        ))}
+      </div>
+      <div role="tabpanel" id="admin-panel-users" aria-labelledby="admin-tab-users" hidden={selected !== 0}>
+        {selected === 0 && <UsersPage user={user} />}
+      </div>
+      <div role="tabpanel" id="admin-panel-search-providers" aria-labelledby="admin-tab-search-providers" hidden={selected !== 1}>
+        {selected === 1 && <SearchProviders userId={user.id} />}
+      </div>
+    </div>
+  );
+}
+
+function UsersPage({ user }: { user: User }) {
   const queryClient = useQueryClient();
   const notify = useToast();
   const [draft, setDraft] = useState(emptyFilters);

@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from uuid6 import uuid7
 
-from app.api.v1 import admin, auth, health
+from app.api.v1 import admin, auth, health, sources
 from app.core.config import Settings, get_settings
 from app.core.db import make_engine
 from app.core.errors import AppError, add_error_handlers, error_response
@@ -66,7 +66,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request, AppError(500, "INTERNAL_ERROR", "请求未能完成，请稍后重试。")
             )
         response.headers["X-Request-ID"] = request.state.request_id
-        if request.url.path.startswith(("/api/v1/auth/", "/api/v1/admin/")):
+        if request.url.path.startswith(
+            ("/api/v1/auth/", "/api/v1/admin/", "/api/v1/sources", "/api/v1/subscription")
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -77,6 +79,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
     )
-    for router in (health.router, auth.router, admin.router):
+    for router in (health.router, auth.router, admin.router, sources.router):
         app.include_router(router, prefix="/api/v1")
     return app

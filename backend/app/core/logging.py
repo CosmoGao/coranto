@@ -75,10 +75,15 @@ def configure_logging() -> None:
     handler.addFilter(RedactionFilter())
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "arq"):
+    for name in ("uvicorn", "uvicorn.error", "arq"):
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True
+    # 保留入口的 no-access-log 设置，避免将用户查询字符串写入日志。
+    logging.getLogger("uvicorn.access").disabled = True
     # HTTPX 的 INFO 日志含完整请求 URL，抓取源可能有敏感查询参数。
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    # 解析器诊断可能包含正文、输入链接和来源站返回的凭据。
+    for name in ("feedparser", "trafilatura", "readability", "courlan", "htmldate"):
+        logging.getLogger(name).setLevel(logging.CRITICAL + 1)

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { CircleAlert } from "lucide-react";
 import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router";
+import { matchPath, Navigate, Route, Routes, useLocation } from "react-router";
 import { sessionQuery, setupQuery } from "./api/accounts";
 import { errorMessage } from "./api/client";
 import { AppShell, PublicShell } from "./components/layout/AppShell";
@@ -12,6 +12,8 @@ import { AuthPage } from "./features/auth/AuthPage";
 import { PermissionPage, WorkspacePlaceholder } from "./features/WorkspacePages";
 
 const AdminPage = lazy(async () => ({ default: (await import("./features/admin/AdminPage")).AdminPage }));
+const SourcesPage = lazy(async () => ({ default: (await import("./features/sources/SourcesPage")).SourcesPage }));
+const SourceEditor = lazy(async () => ({ default: (await import("./features/sources/SourceEditor")).SourceEditor }));
 
 export function AppRoutes() {
   const location = useLocation();
@@ -20,23 +22,32 @@ export function AppRoutes() {
   const user = session.data;
   useUserTheme(user);
   const from = location.state?.from;
-  const next = typeof from === "string" && /^\/(reader|wall|reports|sources|tags|admin)$/.test(from)
+  const next = typeof from === "string" && /^\/(reader|wall|reports|tags|admin|sources(?:\/new|\/[\da-f-]{36}\/edit)?)$/.test(from)
     ? from
     : "/reader";
 
   if (user) {
+    const fixedForm = !!(matchPath("/sources/new", location.pathname) || matchPath("/sources/:id/edit", location.pathname));
     return (
       <Routes>
         <Route path="/" element={<Navigate to="/reader" replace />} />
         <Route path="/setup" element={<Navigate to={user.role === "admin" ? "/admin" : "/reader"} replace />} />
         <Route path="/login" element={<Navigate to={next} replace />} />
         <Route path="*" element={
-          <AppShell user={user}>
+          <AppShell user={user} fixedForm={fixedForm}>
             <Routes>
               <Route path="/reader" element={<WorkspacePlaceholder section="reader" />} />
               <Route path="/wall" element={<WorkspacePlaceholder section="wall" />} />
               <Route path="/reports" element={<WorkspacePlaceholder section="reports" />} />
-              <Route path="/sources" element={<WorkspacePlaceholder section="sources" />} />
+              <Route path="/sources" element={<Suspense fallback={<Skeleton label="正在加载信息源…" />}>
+                <SourcesPage user={user} />
+              </Suspense>} />
+              <Route path="/sources/new" element={<Suspense fallback={<Skeleton label="正在加载信息源表单…" />}>
+                <SourceEditor user={user} />
+              </Suspense>} />
+              <Route path="/sources/:id/edit" element={<Suspense fallback={<Skeleton label="正在加载信息源表单…" />}>
+                <SourceEditor user={user} />
+              </Suspense>} />
               <Route path="/tags" element={<WorkspacePlaceholder section="tags" />} />
               <Route path="/admin" element={user.role === "admin"
                 ? <Suspense fallback={<Card><Skeleton label="正在加载管理页面…" /></Card>}><AdminPage user={user} /></Suspense>

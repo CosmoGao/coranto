@@ -11,17 +11,18 @@ export class ApiError extends Error {
 }
 
 type RequestOptions = {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: object;
   signal?: AbortSignal;
 };
 
 export async function api<T>(path: string, { method = "GET", body, signal }: RequestOptions = {}): Promise<T> {
+  const multipart = body instanceof FormData;
   const response = await fetch(`/api/v1${path}`, {
     method,
     credentials: "same-origin",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body && !multipart ? { "Content-Type": "application/json" } : undefined,
+    body: multipart ? body : body ? JSON.stringify(body) : undefined,
     signal,
   });
   if (!response.ok) {

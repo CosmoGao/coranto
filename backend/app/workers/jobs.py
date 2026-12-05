@@ -1,0 +1,249 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from arq import Retry
+from arq.connections import ArqRedis
+from redis.exceptions import LockNotOwnedError, RedisError
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
+from app.core.ssrf import SafeHttpClient
+from app.models.sources import Article, JobRun, Source
+from app.schemas.sources import SearchSourceConfig
+from app.services.ingest.pipeline import Capture, capture_source, save_articles
+from app.services.search_provider_service import adapter_for, enabled_provider
+from app.services.source_service import (
+    SOURCE_TYPES,
+    health_for_failures,
+    live_subscription,
+    recent_runs,
+    source_credentials,
+)
+
+RETRY_DELAYS = (30, 120, 300)
+FETCH_TIMEOUT = 90
+RECOVERY_LEASE = timedelta(seconds=FETCH_TIMEOUT + 15)
+FETCH_ERRORS = {
+    "SSRF_BLOCKED",
+    "PROVIDER_UNAVAILABLE",
+    "INVALID_SEARCH_QUERY",
+    "INVALID_FEED",
+    "FEED_UNAVAILABLE",
+    "ARTICLE_UNAVAILABLE",
+    "CREDENTIAL_UNAVAILABLE",
+    "TOO_MANY_REDIRECTS",
+    "RESPONSE_TOO_LARGE",
+}
+
+
+def _active_sources():
+    return (
+        Source.source_type.in_(SOURCE_TYPES),
+        Source.deleted_at.is_(None),
+        Source.health_status != "paused",
+        or_(live_subscription(Source.id), Source.is_pinned_by_admin.is_(True)),
+    )
+
+
+async def enqueue_fetch(redis: ArqRedis, source_id: UUID, *, manual=False) -> str:
+    bucket = int(datetime.now(UTC).timestamp()) // 60
+    job_id = f"fetch:{source_id}:{bucket}"
+    try:
+        await redis.enqueue_job("fetch_source_job", str(source_id), manual, _job_id=job_id)
+    except RedisError:
+        raise AppError(503, "QUEUE_UNAVAILABLE", "采集队列暂不可用，请稍后重试。") from None
+    return job_id
+
+
+async def enqueue_due(redis: ArqRedis, sources: list[Source]) -> None:
+    now = datetime.now(UTC)
+    for source in sources:
+        if (
+            source.health_status == "paused"
+            or not source.next_fetch_at
+            or source.next_fetch_at > now
+        ):
+            continue
+        try:
+            await enqueue_fetch(redis, source.id)
+        except AppError:
+            # 已提交的到期记录由下次 Cron 扫描重新入队。
+            break
+
+
+async def poll_due_sources_cron(ctx) -> int:
+    async with ctx["sessions"]() as db:
+        due = list(
+            await db.scalars(
+                select(Source.id)
+                .where(*_active_sources(), Source.next_fetch_at <= func.now())
+                .order_by(Source.next_fetch_at, Source.id)
+                .limit(100)
+            )
+        )
+    for source_id in due:
+        await enqueue_fetch(ctx["redis"], source_id)
+    return len(due)
+
+
+async def _start(
+    db: AsyncSession, source_id: UUID, job_id: str, attempt: int, manual: bool
+) -> tuple[Source, JobRun] | None:
+    source = await db.scalar(
+        select(Source).where(Source.id == source_id, *_active_sources()).with_for_update()
+    )
+    if source is None:
+        return None
+    now = datetime.now(UTC)
+    recent = await recent_runs(db, source_id, limit=1)
+    previous = recent[0] if recent else None
+    if (
+        previous
+        and previous.idempotency_key == job_id
+        and previous.status in {"succeeded", "skipped"}
+    ):
+        return None
+    if attempt > 1:
+        if not previous or previous.idempotency_key != job_id:
+            return None
+    elif not manual and (source.next_fetch_at is None or source.next_fetch_at > now):
+        return None
+    elif manual and source.last_fetched_at and source.last_fetched_at > now - timedelta(seconds=60):
+        return None
+
+    await db.execute(
+        update(JobRun)
+        .where(
+            JobRun.source_id == source_id,
+            JobRun.status == "running",
+            JobRun.job_type.in_(("fetch_rss", "fetch_search")),
+        )
+        .values(
+            status="skipped",
+            finished_at=now,
+            error_code="INTERRUPTED",
+            error_summary="上次采集已中断。",
+        )
+    )
+    start = JobRun(
+        source_id=source_id,
+        job_type=f"fetch_{source.source_type}",
+        idempotency_key=job_id,
+        status="running",
+        attempt=attempt,
+        started_at=now,
+    )
+    source.last_fetched_at = now
+    source.next_fetch_at = now + RECOVERY_LEASE
+    db.add(start)
+    await db.commit()
+    return source, start
+
+
+async def _capture(ctx, source: Source) -> Capture:
+    settings = ctx["settings"]
+    credentials = source_credentials(source, settings)
+    adapter = key = None
+    async with ctx["sessions"]() as db:
+        existing_urls = set(
+            await db.scalars(
+                select(Article.canonical_url_hash).where(Article.source_id == source.id)
+            )
+        )
+        if source.source_type == "search":
+            config = SearchSourceConfig.model_validate(source.config_json)
+            adapter, key = adapter_for(
+                await enabled_provider(db, config.search_provider_id), settings
+            )
+    return await capture_source(source, credentials, existing_urls, SafeHttpClient(), adapter, key)
+
+
+async def _finish(
+    db: AsyncSession, snapshot: Source, run: JobRun, captured: Capture, error: AppError | None
+) -> int | None:
+    run = await db.get(JobRun, run.id)
+    now = datetime.now(UTC)
+    run.finished_at = now
+    run.duration_ms = round((now - run.started_at).total_seconds() * 1000)
+    source = await db.scalar(
+        select(Source).where(Source.id == snapshot.id, *_active_sources()).with_for_update()
+    )
+    if source is None or source.updated_at != snapshot.updated_at:
+        if source is not None:
+            # 采集期间修改了配置，使用最新配置重新投递。
+            source.next_fetch_at = min(source.next_fetch_at or now, now)
+        run.status = "skipped"
+        await db.commit()
+        return None
+
+    retry = None
+    interval = timedelta(minutes=source.fetch_interval_minutes)
+    if error is not None:
+        run.status = "failed"
+        run.error_code, run.error_summary = error.code, error.message
+        source.last_error_summary = error.message
+        source.consecutive_failures += 1
+        source.health_status = health_for_failures(source.consecutive_failures)
+        if source.consecutive_failures >= 3:
+            interval = min(
+                timedelta(hours=6), interval * 2 ** min(source.consecutive_failures - 3, 6)
+            )
+        if run.attempt <= len(RETRY_DELAYS):
+            retry = RETRY_DELAYS[run.attempt - 1]
+    else:
+        run.status = "skipped" if captured.not_modified else "succeeded"
+        run.items_fetched = captured.items_fetched
+        run.items_new = await save_articles(db, source, captured)
+        source.last_success_at = now
+        source.last_error_summary = None
+        source.consecutive_failures = 0
+        source.health_status = "healthy"
+        if not captured.not_modified:
+            source.etag, source.last_modified = captured.etag, captured.last_modified
+    source.next_fetch_at = now + (
+        interval if retry is None else timedelta(seconds=retry) + RECOVERY_LEASE
+    )
+    await db.commit()
+    return retry
+
+
+async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
+    source_id = UUID(source_id)
+    lock = ctx["redis"].lock(
+        f"coranto:fetch-lock:{source_id}", timeout=FETCH_TIMEOUT + 30, blocking=False
+    )
+    if not await lock.acquire():
+        return
+    try:
+        async with ctx["sessions"]() as db:
+            started = await _start(db, source_id, ctx["job_id"], ctx["job_try"], manual)
+        if started is None:
+            return
+        source, run = started
+        captured = Capture()
+        error = None
+        try:
+            async with asyncio.timeout(FETCH_TIMEOUT - 8):
+                captured = await _capture(ctx, source)
+        except TimeoutError:
+            error = AppError(502, "FETCH_TIMEOUT", "采集超时，请稍后重试。")
+        except AppError as failure:
+            error = (
+                failure
+                if failure.code in FETCH_ERRORS
+                else AppError(502, "FETCH_FAILED", "采集失败，请检查信息源配置。")
+            )
+        except Exception:
+            # 上游库的错误可能含正文、请求 URL 或凭据值。
+            error = AppError(502, "FETCH_FAILED", "处理上游数据时发生错误。")
+        async with ctx["sessions"]() as db:
+            retry = await _finish(db, source, run, captured, error)
+        if retry is not None:
+            raise Retry(defer=retry)
+    finally:
+        try:
+            await lock.release()
+        except LockNotOwnedError:
+            pass
