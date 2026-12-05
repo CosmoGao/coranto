@@ -28,6 +28,10 @@
   gap: var(--space-2);
 }
 .wall-line { justify-content: space-between; }
+.wall-options .button[aria-pressed] {
+  /* 浅深主题切换时同步更新文字与底色，避免过渡帧丢失对比度。 */
+  transition-property: border-color;
+}
 .wall-options .button[aria-pressed="true"] {
   --button-bg: var(--color-selected-bg);
   --button-hover: var(--color-selected-bg);
