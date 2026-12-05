@@ -17,6 +17,7 @@ const SourceEditor = lazy(async () => ({ default: (await import("./features/sour
 
 const ReaderPage = lazy(async () => ({ default: (await import("./features/reader/ReaderPage")).ReaderPage }));
 const TagsPage = lazy(async () => ({ default: (await import("./features/tags/TagsPage")).TagsPage }));
+const WallPage = lazy(async () => ({ default: (await import("./features/wall/WallPage")).WallPage }));
 
 export function AppRoutes() {
   const location = useLocation();
@@ -40,7 +41,7 @@ export function AppRoutes() {
           <AppShell user={user} fixedForm={fixedForm}>
             <Routes>
               <Route path="/reader" element={<Suspense fallback={<Skeleton label="正在加载阅读器…" />}><ReaderPage user={user} /></Suspense>} />
-              <Route path="/wall" element={<WorkspacePlaceholder section="wall" />} />
+              <Route path="/wall" element={<Suspense fallback={<Skeleton label="正在加载情报大屏…" />}><WallPage key={user.id} user={user} /></Suspense>} />
               <Route path="/reports" element={<WorkspacePlaceholder section="reports" />} />
               <Route path="/sources" element={<Suspense fallback={<Skeleton label="正在加载信息源…" />}>
                 <SourcesPage user={user} />

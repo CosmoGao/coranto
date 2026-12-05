@@ -1,10 +1,9 @@
 import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Tags } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { api, errorMessage } from "../../api/client";
 import { tagOptions, type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation } from "../../api/reader";
 import { formatTime } from "../../api/sources";
+import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Button } from "../../components/ui/Button";
 import { Checkbox } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
@@ -17,29 +16,6 @@ const MODES = [
   { id: "parallel", label: "双语对照" },
 ] as const;
 type Mode = typeof MODES[number]["id"];
-
-function safeLink(url: string, base?: string): string {
-  try {
-    const result = new URL(url, base);
-    return (result.protocol === "https:" || result.protocol === "http:") && !result.username && !result.password
-      ? result.href : "";
-  } catch {
-    return "";
-  }
-}
-
-function ArticleMarkdown({ value, base }: { value: string; base: string }) {
-  return <div className="article-markdown">
-    <Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={(url) => safeLink(url, base)}
-      components={{
-        h1: ({ children }) => <h3>{children}</h3>,
-        h2: ({ children }) => <h3>{children}</h3>,
-        a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
-        img: ({ src, alt }) => src ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || "打开原文图片"}</a> : <span>{alt}</span>,
-        table: ({ children }) => <div className="article-table" role="region" aria-label="正文表格" tabIndex={0}><table>{children}</table></div>,
-      }}>{value}</Markdown>
-  </div>;
-}
 
 const normalizedTag = (name: string) => name.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
 
@@ -63,7 +39,7 @@ export function ReaderArticleDetail({
   const inQueue = translation.status === "pending" || translation.status === "processing";
   const targetLanguage = translation.status === "already_target_language";
   const heading = article.title_translated || article.title;
-  const link = safeLink(article.original_url);
+  const link = safeArticleLink(article.original_url);
   const names = new Set(article.tags.map(({ name }) => normalizedTag(name)));
   const suggestions = (enrichment?.suggested_tags ?? []).filter((tag) => !names.has(normalizedTag(tag)));
   const displayMode = available ? mode : "original";

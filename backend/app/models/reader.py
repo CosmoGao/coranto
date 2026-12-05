@@ -84,3 +84,13 @@ class ArticleTag(Base):
     origin: Mapped[str] = mapped_column(String(16))
     confidence: Mapped[float | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BasketItem(Base):
+    __tablename__ = "basket_items"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    article_id: Mapped[UUID] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
+    sort_order: Mapped[int] = mapped_column(server_default=text("0"))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

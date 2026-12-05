@@ -18,7 +18,7 @@ from app.schemas.reader import (
 )
 from app.schemas.sources import Page
 from app.services.ai.language import locale_key
-from app.services.source_service import article_scope
+from app.services.source_service import article_scope, source_scope
 from app.services.tag_service import article_tags
 
 S = UserArticleState
@@ -28,19 +28,29 @@ def _not_found() -> AppError:
     return AppError(404, "NOT_FOUND", "找不到指定文章，请确认信息源仍在订阅中。")
 
 
-def _rows(user: User):
+def visible_articles(user_id: UUID):
     return (
-        select(
-            Article, func.coalesce(Subscription.custom_title, Source.title), ArticleEnrichment, S
-        )
+        select(Article)
         .join(Source, Source.id == Article.source_id)
         .join(
             Subscription,
             and_(
-                Subscription.user_id == user.id,
+                Subscription.user_id == user_id,
                 Subscription.source_id == Article.source_id,
                 Subscription.deleted_at.is_(None),
             ),
+        )
+        .where(article_scope(user_id), source_scope(user_id), Source.deleted_at.is_(None))
+    )
+
+
+def article_rows(user: User):
+    return (
+        visible_articles(user.id)
+        .add_columns(
+            func.coalesce(Subscription.custom_title, Source.title).label("source_title"),
+            ArticleEnrichment,
+            S,
         )
         .outerjoin(
             ArticleEnrichment,
@@ -50,12 +60,23 @@ def _rows(user: User):
             ),
         )
         .outerjoin(S, and_(S.user_id == user.id, S.article_id == Article.id))
-        .where(article_scope(user.id), Source.deleted_at.is_(None))
+    )
+
+
+def list_item_fields(query):
+    return query.options(
+        load_only(
+            Article.id,
+            Article.source_id,
+            Article.title,
+            Article.published_at,
+            Article.fetched_at,
+        )
     )
 
 
 def _filtered(user: User, filters: ArticleFilter):
-    query = _rows(user)
+    query = article_rows(user)
     if filters.source_id:
         query = query.where(Article.source_id.in_(filters.source_id))
     if filters.group_id:
@@ -96,7 +117,7 @@ def _filtered(user: User, filters: ArticleFilter):
 
 
 async def article_row(db: AsyncSession, user: User, article_id: UUID):
-    row = (await db.execute(_rows(user).where(Article.id == article_id))).one_or_none()
+    row = (await db.execute(article_rows(user).where(Article.id == article_id))).one_or_none()
     if row is None:
         raise _not_found()
     return row
@@ -137,15 +158,7 @@ async def list_articles(
     total = await db.scalar(query.with_only_columns(func.count(), maintain_column_froms=True)) or 0
     rows = (
         await db.execute(
-            query.options(
-                load_only(
-                    Article.id,
-                    Article.source_id,
-                    Article.title,
-                    Article.published_at,
-                    Article.fetched_at,
-                )
-            )
+            list_item_fields(query)
             .order_by(*orders[sort], Article.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)

@@ -1,29 +1,24 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck,
-  CirclePause, Download, FolderOpen, Plus, Radio, TriangleAlert, Upload,
+  ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight,
+  Download, FolderOpen, Plus, Radio, Upload,
 } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import {
-  formatTime, groupQuery, sourceNames, sourcesKey, type Health, type Page, type Source,
+  formatTime, groupQuery, sourceNames, sourcesKey, type Page, type Source,
 } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Input, Select } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
-import { Badge, Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
+import { Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
 import { ArticleDrawer, GroupDialog, OpmlDialog, SubscriptionDialog } from "./SourceDialogs";
+import { SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
 
-const HEALTH = {
-  healthy: { label: "健康", tone: "success", Icon: CircleCheck },
-  degraded: { label: "异常", tone: "warning", Icon: TriangleAlert },
-  failing: { label: "失败", tone: "danger", Icon: CircleAlert },
-  paused: { label: "已暂停", tone: "neutral", Icon: CirclePause },
-} as const;
 const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all" };
 const SIZES = [20, 50, 100].map((size) => ({ value: String(size), label: size + " 条" }));
 type Sort = "created_desc" | "name_asc" | "name_desc";
@@ -31,11 +26,6 @@ type Overlay = { mode: "import" | "export" | "groups" } | { mode: "preview" | "s
 
 function sourceLabel(source: Source) {
   return source.subscription.custom_title || source.title;
-}
-
-function HealthBadge({ source }: { source: Source }) {
-  const { label, tone, Icon } = HEALTH[source.health_status];
-  return <Badge tone={tone}><Icon aria-hidden="true" />{label}</Badge>;
 }
 
 export function SourcesPage({ user }: { user: User }) {
@@ -195,7 +185,7 @@ export function SourcesPage({ user }: { user: User }) {
             options={[{ value: "all", label: "全部类型" }, ...Object.entries(sourceNames).map(([value, label]) => ({ value, label }))]}
             onValueChange={(kind) => setDraft({ ...draft, kind })} />
           <Select aria-label="按健康状态筛选" value={draft.health}
-            options={[{ value: "all", label: "全部健康状态" }, ...Object.keys(HEALTH).map((value) => ({ value, label: HEALTH[value as Health].label }))]}
+            options={[{ value: "all", label: "全部健康状态" }, ...Object.entries(SOURCE_HEALTH).map(([value, { label }]) => ({ value, label }))]}
             onValueChange={(health) => setDraft({ ...draft, health })} />
           <div className="source-actions">
             <Button variant="secondary" type="submit">应用</Button>
@@ -234,7 +224,7 @@ export function SourcesPage({ user }: { user: User }) {
                 <tr key={source.id}>
                   <td><strong>{sourceLabel(source)}</strong><p className="muted">{sourceNames[source.source_type]} · {source.visibility === "private" ? "私有" : "公开"}</p></td>
                   <td>{groupName(source)}</td>
-                  <td><HealthBadge source={source} />{source.last_error_summary && <p className="source-error">{source.last_error_summary}</p>}</td>
+                  <td><SourceHealthBadge status={source.health_status} />{source.last_error_summary && <p className="source-error">{source.last_error_summary}</p>}</td>
                   <td>{source.last_fetched_at ? formatTime(source.last_fetched_at) : "待首次采集"}</td>
                   <td className="number source-count">{source.article_count} / {source.unread_count}</td>
                   <td>{actions(source)}</td>
@@ -245,7 +235,7 @@ export function SourcesPage({ user }: { user: User }) {
           <ul className="mobile-source-list" aria-label="信息源列表">
             {displayed.map((source) => <li key={source.id}>
               <div className="source-card-heading">
-                <h2>{sourceLabel(source)}</h2><HealthBadge source={source} />
+                <h2>{sourceLabel(source)}</h2><SourceHealthBadge status={source.health_status} />
               </div>
               <p className="muted">{sourceNames[source.source_type]} · {source.visibility === "private" ? "私有" : "公开"} · {groupName(source)}</p>
               <dl className="source-card-data">
