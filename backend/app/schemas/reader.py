@@ -128,7 +128,7 @@ class TranslationView(BaseModel):
     error_message: str | None = None
 
 
-class ArticleListItem(BaseModel):
+class ArticleCard(BaseModel):
     id: UUID
     source_id: UUID
     source_title: str
@@ -138,8 +138,11 @@ class ArticleListItem(BaseModel):
     importance_score: int | None
     published_at: datetime | None
     fetched_at: datetime
-    state: ArticleState
     tags: list[ArticleTagView]
+
+
+class ArticleListItem(ArticleCard):
+    state: ArticleState
 
 
 class ArticleDetail(ArticleListItem):

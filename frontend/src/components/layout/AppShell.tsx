@@ -45,6 +45,7 @@ function AccountActions({ user }: { user: User }) {
     query.removeQueries({ queryKey: ["sources"] });
     query.removeQueries({ queryKey: ["reader"] });
     query.removeQueries({ queryKey: ["tags"] });
+    query.removeQueries({ queryKey: ["wall"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({
