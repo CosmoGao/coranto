@@ -23,20 +23,53 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - **Database & Queue**: PostgreSQL (`pgvector`) + Redis
 - **Deployment**: Self-hosted via Docker Compose
 
-## Run Coranto
+## Quick Start (Prebuilt GHCR Images)
+
+For a new deployment, copy the example environment file from the repository root. Run the generator below twice to create independent random values for `CORANTO_SECRET_KEY` and `POSTGRES_PASSWORD`. Set them in `.env` and replace the password in `DATABASE_URL` with the same PostgreSQL password. Percent-encode the password in the connection URL if it contains URL reserved characters. Store `.env` and the keys securely.
 
 ```bash
 cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-# Set CORANTO_SECRET_KEY in .env to the generated value.
-docker compose up -d --build --wait
-curl -fsS http://localhost:8080/api/v1/healthz
-curl -fsS http://localhost:8080/api/v1/readyz
 ```
 
-Open `http://localhost:8080` to create the first administrator. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
+In production, pin `CORANTO_VERSION` to a published and verified release tag. Use `v0.1.0` once that release has passed verification. For a first trial, use the default `latest` once release images are published. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`, and `web` uses `ghcr.io/cosmogao/coranto-web`. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
 
-Before making a team instance reachable, complete setup and change the password in both `POSTGRES_PASSWORD` and `DATABASE_URL`. For HTTPS behind a reverse proxy, add the public origin to `CORANTO_ALLOWED_ORIGINS` and set `CORANTO_COOKIE_SECURE=true`.
+```bash
+docker compose up -d --wait
+curl -fsS http://127.0.0.1:8080/api/v1/healthz
+curl -fsS http://127.0.0.1:8080/api/v1/readyz
+curl -fsS http://127.0.0.1:8080/api/v1/version
+```
+
+Both `healthz` and `readyz` should return `{"status":"ok"}`. `readyz` checks PostgreSQL and Redis. `GET /api/v1/version` returns the image's build `version` and `commit` without requiring login. CI images expose a seven-character commit SHA. A default source build returns `{"version":"dev","commit":""}`.
+
+Open `http://127.0.0.1:8080` to create the first administrator. For a team deployment, complete setup through a restricted entry point before opening access. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
+
+## Deploy a Portainer Stack
+
+1. In a Docker Standalone environment, open **Stacks → Add stack → Web editor** and paste [`docker-compose.yml`](./docker-compose.yml) as-is. The production Compose file references images directly and injects container settings via `environment:`, so it can be deployed independently of a local `.env` file and source `build:` definitions.
+2. Enter the variables below in the **Environment variables** panel. For a first deployment, follow Quick Start to generate an independent random password and key. To change the role password on an existing database volume, update it in PostgreSQL and synchronize `POSTGRES_PASSWORD` and `DATABASE_URL`.
+3. Click **Deploy the stack**. From a host that can reach the published Web port, run the three Quick Start probes and confirm the version matches the selected images. Replace the example address with your entry point. [Portainer Stack documentation](https://docs.portainer.io/user/docker/stacks/add)
+
+| Variable | Requirements and defaults |
+| --- | --- |
+| `CORANTO_VERSION` | Shared tag for both Coranto images. Defaults to `latest`. Use a verified release tag in production. For digest pins, set the corresponding full `image` references in Compose for `backend`, `worker`, and `web`. |
+| `CORANTO_BIND_ADDR`, `CORANTO_PORT` | Host bind address and port for Web, defaulting to `127.0.0.1` and `8080`. Update the entry point and allowed origins when changing either value. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Initial role, password, and database for the bundled PostgreSQL. The password is required. The role and database both default to `coranto`. |
+| `DATABASE_URL` | Required. Use `postgresql+asyncpg://` with the role, password, database name, and bundled address `postgres:5432` as shown in [`.env.example`](./.env.example). |
+| `REDIS_URL` | Defaults to `redis://redis:6379/0` and uses the bundled persistent Redis. |
+| `CORANTO_SECRET_KEY` | Required. The application encryption key must be at least 32 bytes. Keep it across restarts, upgrades, and restores. |
+| `CORANTO_SECRET_KEY_PREVIOUS` | Optional. Leave blank in normal operation. During rotation, set it to the previous key for decrypting existing credentials. |
+| `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
+| `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
+| `CORANTO_ENV`, `TZ` | Default to `production` and `Asia/Shanghai`. Daily token quotas still use UTC days. |
+
+## HTTPS Reverse Proxy with Zoraxy or Nginx
+
+1. Point the proxy at the Web service's published port. A proxy on the Docker host can use `http://127.0.0.1:8080`. Proxies in separate containers or on remote hosts need a reachable private address. Restrict access to this entry point to trusted proxies and keep the backend, PostgreSQL, and Redis on the internal network.
+2. Preserve the public `Host`, including any non-default port. The trusted edge sets `X-Forwarded-Proto` and `X-Forwarded-For` from the actual connection, replacing any client-supplied forwarding headers. In Zoraxy's HTTP proxy rule, preserve the original host and verify the forwarded HTTPS scheme and client address. When Nginx terminates TLS directly, use `proxy_set_header Host $http_host;`, `proxy_set_header X-Forwarded-Proto $scheme;`, and `proxy_set_header X-Forwarded-For $remote_addr;`. [Zoraxy forwarding header documentation](https://github.com/tobychui/zoraxy/wiki/Custom-Headers) · [Nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
+3. Set `CORANTO_ALLOWED_ORIGINS` to the browser's full HTTPS origin using only the scheme, host, and any non-default port. Use `https://coranto.example.com` for standard port `443` and `https://coranto.example.com:5443` for port `5443`. Set `CORANTO_COOKIE_SECURE=true`, then test sign-in and subsequent actions through the HTTPS entry point.
+4. Report generation uses SSE at `GET /api/v1/reports/{id}/stream`. Disable response buffering and caching for this path at every upstream proxy, and allow enough read time for events to continue arriving. For this path, Nginx can use `proxy_buffering off;`, `proxy_cache off;`, `gzip off;`, and `proxy_read_timeout 600s;`. The `600s` limit applies between successive reads and matches the bundled Web proxy. Generate a report through the actual HTTPS entry point and confirm that events arrive incrementally until completion. [Bundled Web proxy configuration](./docker/nginx.conf) · [Nginx read timeout documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
 
 ## Generate a Report
 
@@ -45,9 +78,76 @@ Before making a team instance reachable, complete setup and change the password 
 3. Choose a prompt template and optionally add instructions, or generate using instructions alone. Reports with more than 15 articles or material over the context budget automatically summarize batches and synthesize the full set. You can see progress and cancel generation.
 4. Open an inline citation such as `[1]` to inspect its title, source, and summary and jump to the article. Report History preserves the original template and article snapshots. Citations and Markdown exports stay available after an article is removed.
 
-## Local Development
+## Local Source Builds and Hot Reload
 
-For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`. Browser acceptance tests require a separate empty local instance. In `frontend/`, run `npm ci`, `npx playwright install chromium`, then `npm run test:e2e`. Set `CORANTO_E2E_BASE_URL` to use a different local address.
+Prepare a local `.env` as described in Quick Start, then choose a startup mode.
+
+- Build the production stack (FastAPI, Worker, Nginx Web) from source with `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`.
+- Start development with Vite hot reload using `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`.
+
+Run browser acceptance tests against a separate, empty production stack built from source. Use a dedicated test password and key. Choose an unused Compose project name and port, such as `coranto-browser` and `18081` below, and keep the allowed origin, published port, and test URL in sync.
+
+```bash
+CORANTO_PORT=18081 CORANTO_ALLOWED_ORIGINS=http://127.0.0.1:18081 \
+  docker compose -p coranto-browser -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait
+cd frontend
+npm ci
+npx playwright install chromium
+CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
+```
+
+On Linux hosts that lack Chromium system dependencies, run `npx playwright install --with-deps chromium`. The empty stack is for basic browser acceptance tests. Prepare the relevant fixtures for tests that require preloaded data or mock services.
+
+## Backup Before Upgrades and Rollback
+
+### Backup and Upgrade
+
+Before upgrading, record the current pinned Coranto image references, PostgreSQL and Redis image versions, and Compose configuration. Store the original `.env` or Portainer variables in encrypted storage, including `CORANTO_SECRET_KEY` and any `CORANTO_SECRET_KEY_PREVIOUS` still in use. Losing the corresponding key makes stored private source and provider credentials unreadable. During rotation, move the old primary key to `CORANTO_SECRET_KEY_PREVIOUS`. Re-enter existing credentials with the new key in place and verify they work before removing the old key.
+
+Schedule a maintenance window, pause incoming traffic, and wait for in-flight work to finish. These commands assume the bundled PostgreSQL and Redis. For Portainer, confirm the Stack's Compose project name, environment variables, and volumes on the Docker node before proceeding. For external PostgreSQL or Redis, use their backup procedures to obtain consistent backups in the same maintenance window.
+
+```bash
+(
+  set -e
+  umask 077
+  backup_dir=$(mktemp -d "$HOME/coranto-backup.XXXXXXXX")
+  docker compose stop web worker backend
+  docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_dir/postgres.dump"
+  docker compose exec -T postgres pg_restore -l < "$backup_dir/postgres.dump" > /dev/null
+  docker compose stop --timeout 60 postgres redis
+  docker compose run --rm --no-deps -T --user root --entrypoint tar postgres \
+    -czf - -C /var/lib/postgresql/data . > "$backup_dir/postgres-volume.tar.gz"
+  docker compose run --rm --no-deps -T --user root --entrypoint tar redis \
+    -czf - -C /data . > "$backup_dir/redis-volume.tar.gz"
+  gzip -t "$backup_dir/postgres-volume.tar.gz" "$backup_dir/redis-volume.tar.gz"
+  printf '%s\n' "$backup_dir"
+)
+```
+
+Store the logical backup and both volume archives in encrypted storage and keep them associated with the original configuration. After backup verification, select the verified, pinned target images, run `docker compose up -d --wait`, then check all three probes and sign in to verify the upgrade. The backend runs `alembic upgrade head` at startup. [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+
+### Rollback
+
+1. Pause incoming traffic and stop the entire upgraded stack with `docker compose stop`. Keep the upgraded volumes. Restore the snapshot from before the forward Alembic migration when rolling back.
+2. Restore the pre-upgrade Compose file, environment settings, and keys. Use the original PostgreSQL and Redis images to restore both archives from the same backup into a pair of empty volumes. Run the following from the restored Compose directory. Set `backup_dir` to the backup directory and use an unused project name with `-p`.
+
+   ```bash
+   (
+     set -e
+     backup_dir=/path/to/pre-upgrade-backup
+     docker compose -p coranto-rollback run --rm --no-deps -T --user root --entrypoint tar postgres \
+       -xzf - --numeric-owner -C /var/lib/postgresql/data < "$backup_dir/postgres-volume.tar.gz"
+     docker compose -p coranto-rollback run --rm --no-deps -T --user root --entrypoint tar redis \
+       -xzf - --numeric-owner -C /data < "$backup_dir/redis-volume.tar.gz"
+   )
+   ```
+
+   As an alternative to restoring the PostgreSQL volume, use `pg_restore` to load `postgres.dump` into a newly initialized empty PostgreSQL database. Restore the Redis volume from the same maintenance window either way.
+3. Confirm the restored project uses the previous pinned Backend/Worker and Web images, then run `docker compose -p coranto-rollback up -d --wait`. Verify health, readiness, version, sign-in, and existing data before restoring proxy traffic. If the proxy connects directly to a Docker network, point it at the restored Web service first.
+
+## Changelog and Releases
+
+See [`CHANGELOG.md`](./CHANGELOG.md) for version changes, upgrade, and rollback notes and [`docs/releasing.md`](./docs/releasing.md) for release gates and artifact verification. A release produces deployable images. Production deployment and upgrades follow a separate operations process.
 
 ## Roadmap
 
