@@ -4,9 +4,14 @@
 
 ## 未发布
 
-## v0.1.0
+## [v0.1.0](https://github.com/CosmoGao/coranto/releases/tag/v0.1.0) - 2026-12-05
 
-首个正式版候选。待正式 tag 流水线完成并核验后，由独立文档 PR 回写发布日期、Release 链接、tag 提交 SHA 和两个镜像的多架构 index digest。
+首个正式版。Git tag `v0.1.0` 指向提交 `30a8faf547a82e93af396c9820b253509cfa2ac9`。以下 GHCR 镜像引用固定到多架构 index digest，支持 `linux/amd64` 与 `linux/arm64`。
+
+- 后端与 Worker 共用 `ghcr.io/cosmogao/coranto-backend:v0.1.0@sha256:2e258ad167998ee3a763f7027d6f5655f3d6a44663b7f79d906ea64a5c2166e1`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.1.0@sha256:963312b2c3a42d8a39ac2c628c98ae7251fc7d3a530fca7f63368a2d72433a40`。
+
+本段发版证据在发布后补入 `main`，固定的 `v0.1.0` tag 保留发布时的更新记录。
 
 ### 新增
 
