@@ -1,0 +1,140 @@
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request
+from sqlalchemy import func, or_, select
+
+from app.core.db import DB
+from app.core.errors import AppError
+from app.core.security import Admin, get_identity, hash_password, require_admin, revoke_sessions
+from app.models.accounts import User
+from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
+from app.services.auth_service import (
+    add_account,
+    flush_account,
+    lock_account_writes,
+    lock_user,
+    usage_today,
+    user_view,
+)
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _not_found() -> AppError:
+    return AppError(404, "NOT_FOUND", "找不到该用户。")
+
+
+@router.get("/users")
+async def list_users(
+    _identity: Admin,
+    db: DB,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    q: Annotated[str, Query(max_length=255)] = "",
+    role: Role | None = None,
+    is_active: bool | None = None,
+    sort: Literal["name_asc", "name_desc", "created_desc"] = "created_desc",
+) -> UserPage:
+    if page_size not in (20, 50, 100):
+        raise AppError(422, "VALIDATION_ERROR", "每页条数须为 20、50 或 100。")
+    filters = []
+    if term := q.strip():
+        filters.append(
+            or_(
+                *(
+                    field.icontains(term, autoescape=True)
+                    for field in (User.display_name, User.email, User.username)
+                )
+            )
+        )
+    if role is not None:
+        filters.append(User.role == role)
+    if is_active is not None:
+        filters.append(User.is_active == is_active)
+    orders = {
+        "name_asc": func.lower(User.display_name).asc(),
+        "name_desc": func.lower(User.display_name).desc(),
+        "created_desc": User.created_at.desc(),
+    }
+    total = await db.scalar(select(func.count()).select_from(User).where(*filters)) or 0
+    users = (
+        await db.scalars(
+            select(User)
+            .where(*filters)
+            .order_by(orders[sort], User.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    usage = await usage_today(db, [user.id for user in users])
+    return UserPage(
+        items=[
+            UserView.model_validate(user).model_copy(update={"used_today": usage.get(user.id, 0)})
+            for user in users
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+        has_next=page * page_size < total,
+    )
+
+
+@router.get("/users/{user_id}")
+async def get_user(user_id: UUID, _identity: Admin, db: DB) -> UserView:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise _not_found()
+    return await user_view(db, user)
+
+
+@router.post("/users", status_code=201)
+async def create_user(data: UserCreate, request: Request, _identity: Admin, db: DB) -> UserView:
+    password_hash = await hash_password(data.password.get_secret_value())
+    quota = data.daily_token_quota
+    if quota is None:
+        quota = request.app.state.settings.coranto_default_user_daily_token_quota
+    await lock_account_writes(db)
+    await require_admin(await get_identity(request, db))
+    user = add_account(db, data, password_hash, data.role, quota)
+    await flush_account(db)
+    await db.commit()
+    return UserView.model_validate(user)
+
+
+@router.patch("/users/{user_id}")
+async def update_user(
+    user_id: UUID, data: UserPatch, request: Request, _identity: Admin, db: DB
+) -> UserView:
+    password_hash = await hash_password(data.password.get_secret_value()) if data.password else None
+    await lock_account_writes(db)
+    await require_admin(await get_identity(request, db))
+    user = await lock_user(db, user_id)
+    if user is None:
+        raise _not_found()
+    if (
+        user.is_active
+        and user.role == "admin"
+        and (data.is_active is False or data.role == "member")
+    ):
+        other_admin = await db.scalar(
+            select(
+                select(User.id)
+                .where(User.id != user_id, User.role == "admin", User.is_active.is_(True))
+                .exists()
+            )
+        )
+        if not other_admin:
+            raise AppError(409, "LAST_ADMIN", "必须保留至少一个启用的管理员账号。")
+
+    for field, value in data.model_dump(exclude_none=True, exclude={"password"}).items():
+        setattr(user, field, value.lower() if field == "email" else value)
+    if password_hash is not None:
+        user.password_hash = password_hash
+    if data.is_active is False or password_hash is not None:
+        await revoke_sessions(db, user.id)
+
+    await flush_account(db)
+    result = await user_view(db, user)
+    await db.commit()
+    return result

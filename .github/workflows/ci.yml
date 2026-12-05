@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-standard-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 docs/frontend-standard/validate.py
+      - run: git diff --exit-code -- docs/frontend-standard/
+      - name: 核对规范 token 的直接引用和主题脚本的 CSP 哈希
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import re
+          from pathlib import Path
+
+          css = Path("frontend/src/styles/base.css")
+          source = re.search(r'@import "([^"]*tokens\.css)";', css.read_text())[1]
+          assert (css.parent / source).resolve() == Path("docs/frontend-standard/tokens.css").resolve()
+          html = Path("frontend/index.html").read_bytes()
+          script = re.search(rb"<script>(.*?)</script>", html, re.DOTALL)[1]
+          digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+          assert f"'sha256-{digest}'" in Path("docker/nginx.conf").read_text()
+          PY
+
+  backend-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql+asyncpg://coranto:ci-fixture@localhost:5432/coranto
+      REDIS_URL: redis://localhost:6379/0
+      CORANTO_TEST_DATABASE_URL: postgresql+asyncpg://coranto:ci-fixture@localhost:5432/coranto
+      CORANTO_TEST_REDIS_URL: redis://localhost:6379/0
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: coranto
+          POSTGRES_PASSWORD: ci-fixture
+          POSTGRES_DB: coranto
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U coranto"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.7"
+      - run: uv sync --locked --python 3.12
+      - run: echo "CORANTO_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$GITHUB_ENV"
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked alembic upgrade head
+      - run: uv run --locked pytest -v
+
+  frontend-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run build

@@ -1,0 +1,133 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, FileText, LayoutGrid, LogOut, Menu, Rss, Settings, Tags, UserRound } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { NavLink, useLocation } from "react-router";
+import brand from "../../../../docs/frontend-standard/project-brand.json";
+import { adminKey, roleLabels, sessionKey, type User } from "../../api/accounts";
+import { api, ApiError, errorMessage } from "../../api/client";
+import { Button } from "../ui/Button";
+import { Drawer } from "../ui/Overlay";
+import { ThemeControl } from "./Theme";
+
+const navigation = [
+  { label: "阅读器", path: "/reader", icon: BookOpen },
+  { label: "情报大屏", path: "/wall", icon: LayoutGrid },
+  { label: "选材与报告", path: "/reports", icon: FileText },
+  { label: "信息源", path: "/sources", icon: Rss },
+  { label: "标签管理", path: "/tags", icon: Tags },
+  { label: "系统管理", path: "/admin", icon: Settings, admin: true },
+];
+
+export function Brand() {
+  return <span className="brand">{brand.nameZh}<span lang="en">{brand.nameEn}</span></span>;
+}
+
+export function SkipLink() {
+  return <a className="skip-link" href="#main-content">跳到主内容</a>;
+}
+
+function Navigation({ user, close }: { user: User; close?: () => void }) {
+  return (
+    <nav className="navigation" aria-label="主导航">
+      {navigation.filter((item) => !item.admin || user.role === "admin").map(({ label, path, icon: Icon }) => (
+        <NavLink key={path} to={path} end onClick={close}>
+          <Icon aria-hidden="true" /><span>{label}</span>
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
+function AccountActions({ user }: { user: User }) {
+  const query = useQueryClient();
+  const loggedOut = () => {
+    query.removeQueries({ queryKey: adminKey });
+    query.setQueryData(sessionKey, null);
+  };
+  const logout = useMutation({
+    mutationFn: () => api<void>("/auth/logout", { method: "POST" }),
+    onSuccess: loggedOut,
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 401) loggedOut();
+    },
+  });
+  return (
+    <div className="account-actions">
+      <div className="sidebar-account">
+        <span className="account-icon"><UserRound aria-hidden="true" /></span>
+        <div>
+          <p>{user.display_name}</p>
+          <span>{roleLabels[user.role]}</span>
+        </div>
+      </div>
+      <ThemeControl user={user} />
+      <Button variant="ghost" className="logout-action" loading={logout.isPending} loadingLabel="正在退出…"
+        onClick={() => logout.mutate()}>
+        <LogOut aria-hidden="true" />退出登录
+      </Button>
+      {logout.error && <p className="field-error" role="alert">{errorMessage(logout.error)}</p>}
+    </div>
+  );
+}
+
+export function AppShell({ user, children }: { user: User; children: ReactNode }) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  const previousPath = useRef(pathname);
+
+  useEffect(() => {
+    if (pathname !== previousPath.current) {
+      previousPath.current = pathname;
+      main.current?.scrollTo(0, 0);
+      main.current?.focus({ preventScroll: true });
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    const desktop = matchMedia("(min-width: 1200px)");
+    const closeOnDesktop = () => { if (desktop.matches) setMobileOpen(false); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
+
+  return (
+    <div className="app-shell">
+      <SkipLink />
+      <aside className="sidebar" aria-label="应用侧栏">
+        <div className="sidebar-brand"><Brand /></div>
+        <Navigation user={user} />
+        <AccountActions user={user} />
+      </aside>
+      <header className="mobile-header">
+        <Drawer
+          open={mobileOpen}
+          onOpenChange={setMobileOpen}
+          side="left"
+          title="主导航"
+          description="切换页面或管理当前会话。"
+          trigger={<Button variant="ghost" iconOnly aria-label="打开导航"><Menu aria-hidden="true" /></Button>}
+        >
+          <div className="mobile-navigation-body">
+            <Navigation user={user} close={() => setMobileOpen(false)} />
+            <AccountActions user={user} />
+          </div>
+        </Drawer>
+        <Brand />
+      </header>
+      <main id="main-content" className="main-scroll" ref={main} tabIndex={-1}>
+        <div className="content">{children}</div>
+      </main>
+    </div>
+  );
+}
+
+export function PublicShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="public-shell">
+      <SkipLink />
+      <header className="public-header"><Brand /><ThemeControl /></header>
+      <main id="main-content" className="public-main" tabIndex={-1}>{children}</main>
+    </div>
+  );
+}

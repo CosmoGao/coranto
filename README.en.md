@@ -6,7 +6,7 @@
 
 Named after the 17th-century *coranto* (*currents of news*, the direct forerunner of the modern *gazette*) and paired with the Chinese name **邸报** (*Dibao*, historical curated news dispatches for decision-makers).
 
-> Current status: **Initial planning completed; entering Phase 1 (MVP) detailed design and development.** See [`docs/plan.md`](./docs/plan.md) for the full plan.
+> Current status: **Phase 1 is in development. The self-hosted stack and local account management are available.** See [`docs/plan.md`](./docs/plan.md) for the full plan.
 
 ## Planned Capabilities
 
@@ -27,6 +27,23 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - **Frontend**: React + TypeScript (following the pinned `v1.0.0` UI & VI standard in [`docs/frontend-standard/`](./docs/frontend-standard/))
 - **Database & Queue**: PostgreSQL (`pgvector`) + Redis
 - **Deployment**: Self-hosted via Docker Compose
+
+## Run Coranto
+
+```bash
+cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+# Set CORANTO_SECRET_KEY in .env to the generated value.
+docker compose up -d --build --wait
+curl -fsS http://localhost:8080/api/v1/healthz
+curl -fsS http://localhost:8080/api/v1/readyz
+```
+
+Open `http://localhost:8080` to create the first administrator. Use System Administration to add members, change their daily token quotas, and disable accounts. Quotas follow UTC days, and `0` means unlimited.
+
+Before making a team instance reachable, complete setup and change the password in both `POSTGRES_PASSWORD` and `DATABASE_URL`. For HTTPS behind a reverse proxy, add the public origin to `CORANTO_ALLOWED_ORIGINS` and set `CORANTO_COOKIE_SECURE=true`.
+
+For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`. Browser acceptance tests require a separate empty local instance. In `frontend/`, run `npm ci`, `npx playwright install chromium`, then `npm run test:e2e`. Set `CORANTO_E2E_BASE_URL` to use a different local address.
 
 ## Roadmap
 
