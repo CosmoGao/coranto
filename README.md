@@ -6,7 +6,7 @@
 
 名字源于 17 世纪初欧洲最早的印刷新闻简报 *Coranto*（*currents of news*，现代 *Gazette* 的前身），中文取自中国历史上汇总多方讯息、供决策者阅览的「邸报」。
 
-> 当前状态：**立项规划完成，准备进入 Phase 1（MVP）架构细化与研发**。完整规划见 [`docs/plan.md`](./docs/plan.md)。
+> 当前状态：**Phase 1 开发中，已可自部署并管理本地账号**。完整规划见 [`docs/plan.md`](./docs/plan.md)。
 
 ## 核心特性（规划）
 
@@ -27,6 +27,23 @@
 - **前端**：React + TypeScript（遵循 [`docs/frontend-standard/`](./docs/frontend-standard/) `v1.0.0` 前端与 VI 规范）
 - **存储与检索**：PostgreSQL（含 `pgvector`）+ Redis
 - **部署**：Docker Compose 自部署
+
+## 启动邸报
+
+```bash
+cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+# 将生成值写入 .env 的 CORANTO_SECRET_KEY
+docker compose up -d --build --wait
+curl -fsS http://localhost:8080/api/v1/healthz
+curl -fsS http://localhost:8080/api/v1/readyz
+```
+
+打开 `http://localhost:8080` 创建首位管理员。在「系统管理」中可创建成员、调整日 Token 配额和停用账号。日配额按 UTC 日计算，`0` 表示不限。
+
+团队部署时，在开放入口前先完成初始化，并更换 `POSTGRES_PASSWORD` 与 `DATABASE_URL` 中对应的密码。通过 HTTPS 反向代理时，将实际访问来源加入 `CORANTO_ALLOWED_ORIGINS` 并设置 `CORANTO_COOKIE_SECURE=true`。
+
+开发时运行 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait` 启动 Vite 热更新。浏览器验收使用另一个空白本地实例。在 `frontend/` 中运行 `npm ci`、`npx playwright install chromium` 与 `npm run test:e2e`；可通过 `CORANTO_E2E_BASE_URL` 指定该实例的本地地址。
 
 ## 实施路线图
 

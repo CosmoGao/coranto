@@ -1,0 +1,29 @@
+services:
+  postgres:
+    ports: ["127.0.0.1:${CORANTO_DEV_POSTGRES_PORT:-5432}:5432"]
+  redis:
+    ports: ["127.0.0.1:${CORANTO_DEV_REDIS_PORT:-6379}:6379"]
+  backend:
+    command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --reload --no-access-log"]
+    environment:
+      CORANTO_ENV: development
+    volumes:
+      - ./backend/app:/app/app:ro
+  worker:
+    environment:
+      CORANTO_ENV: development
+    volumes:
+      - ./backend/app:/app/app:ro
+  web:
+    build:
+      target: build
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "80", "--strictPort"]
+    environment:
+      CORANTO_DEV_API_TARGET: http://backend:8000
+    volumes:
+      - ./frontend/src:/workspace/frontend/src:ro
+      - ./frontend/index.html:/workspace/frontend/index.html:ro
+      - ./frontend/vite.config.ts:/workspace/frontend/vite.config.ts:ro
+      - ./docs/frontend-standard/tokens.css:/workspace/docs/frontend-standard/tokens.css:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1/api/v1/healthz').then(r=>{if(!r.ok)process.exitCode=1})"]

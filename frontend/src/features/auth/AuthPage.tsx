@@ -1,0 +1,102 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { sessionKey, setupKey, type User } from "../../api/accounts";
+import { api, ApiError, errorMessage } from "../../api/client";
+import { PublicShell } from "../../components/layout/AppShell";
+import { Button } from "../../components/ui/Button";
+import { Field, Input } from "../../components/ui/Fields";
+import { FormError } from "../../components/ui/Surfaces";
+
+const fieldDefinitions = {
+  display_name: { label: "显示名称", autoComplete: "name", maxLength: 128 },
+  username: { label: "用户名", autoComplete: "username", maxLength: 64, help: "使用英文字母、数字、点、下划线或连字符。" },
+  email: { label: "邮箱", autoComplete: "email", maxLength: 255, type: "email" },
+  identifier: { label: "邮箱或用户名", autoComplete: "username", maxLength: 255 },
+  password: { label: "密码", autoComplete: "current-password", maxLength: 256, type: "password" },
+};
+type FieldName = keyof typeof fieldDefinitions;
+const empty = { display_name: "", username: "", email: "", identifier: "", password: "" };
+
+export function AuthPage({ setup }: { setup: boolean }) {
+  const query = useQueryClient();
+  const [draft, setDraft] = useState(empty);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const submit = useMutation({
+    mutationFn: (data: object) => api<User>(setup ? "/auth/setup" : "/auth/login", {
+      method: "POST", body: data,
+    }),
+    onSuccess: (user) => {
+      query.setQueryData(setupKey, { initialized: true });
+      query.setQueryData(sessionKey, user);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError) {
+        setFieldErrors(error.code === "INVALID_LOGIN" ? { password: "请核对登录信息后重试。" } : error.fields);
+        if (error.code === "SETUP_COMPLETE") void query.invalidateQueries({ queryKey: setupKey });
+      }
+    },
+  });
+
+  const dirty = Object.values(draft).some(Boolean);
+  useEffect(() => {
+    if (!dirty) return;
+    const protectDraft = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", protectDraft);
+    return () => window.removeEventListener("beforeunload", protectDraft);
+  }, [dirty]);
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submit.isPending) return;
+    setFieldErrors({});
+    const { display_name, username, email, identifier, password } = draft;
+    submit.mutate(setup ? { display_name, username, email, password } : { identifier, password });
+  }
+
+  const fields: FieldName[] = setup ? ["display_name", "username", "email", "password"] : ["identifier", "password"];
+
+  return (
+    <PublicShell>
+      <form className="auth-form card" noValidate onSubmit={save} aria-labelledby="auth-title">
+        <div className="auth-heading">
+          <h1 id="auth-title">{setup ? "创建管理员" : "登录邸报"}</h1>
+          {setup && <p>创建首个账号后，即可邀请成员并分配日配额。</p>}
+        </div>
+        <div className="auth-fields form-fields">
+          <FormError message={submit.error ? errorMessage(submit.error) : undefined} />
+          {fields.map((name) => {
+            const { label, autoComplete, maxLength, ...spec } = fieldDefinitions[name];
+            const help = setup && name === "password" ? "至少 12 个字符。" : "help" in spec ? spec.help : undefined;
+            return (
+              <Field key={name} label={label} required help={help} error={fieldErrors[name]}>
+                {(props) => (
+                  <Input
+                    {...props}
+                    name={name}
+                    value={draft[name]}
+                    type={"type" in spec ? spec.type : "text"}
+                    autoComplete={setup && name === "password" ? "new-password" : autoComplete}
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={maxLength}
+                    required
+                    onChange={(event) => {
+                      setDraft({ ...draft, [name]: event.target.value });
+                      if (fieldErrors[name]) setFieldErrors({ ...fieldErrors, [name]: "" });
+                    }}
+                  />
+                )}
+              </Field>
+            );
+          })}
+        </div>
+        <div className="form-actions auth-actions">
+          <Button type="submit" loading={submit.isPending} loadingLabel={setup ? "正在创建…" : "正在登录…"}>
+            {setup ? "创建管理员" : "登录"}<ArrowRight aria-hidden="true" />
+          </Button>
+        </div>
+      </form>
+    </PublicShell>
+  );
+}

@@ -1,0 +1,83 @@
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+TABLES = {
+    "users",
+    "user_sessions",
+    "llm_providers",
+    "search_providers",
+    "sources",
+    "extractor_specs",
+    "subscription_groups",
+    "subscriptions",
+    "articles",
+    "article_enrichments",
+    "article_translations",
+    "tags",
+    "article_tags",
+    "user_article_states",
+    "basket_items",
+    "report_templates",
+    "reports",
+    "report_articles",
+    "job_runs",
+    "llm_usage_logs",
+}
+
+
+async def test_clean_schema_seed_and_scope_constraints(app):
+    async with app.state.engine.connect() as connection:
+        rows = await connection.scalars(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        )
+        assert set(rows) - {"alembic_version"} == TABLES
+        extensions = await connection.scalars(text("SELECT extname FROM pg_extension"))
+        assert {"vector", "pg_trgm"} <= set(extensions)
+        templates = await connection.scalars(
+            text("SELECT slug FROM report_templates WHERE is_system AND user_id IS NULL")
+        )
+        assert set(templates) == {
+            "daily-brief",
+            "weekly-digest",
+            "deep-synthesis",
+            "viewpoint-matrix",
+        }
+
+    async with app.state.engine.begin() as connection:
+        insert_source = text("""
+            INSERT INTO sources
+                (id, source_type, visibility, title, canonical_locator, encrypted_credentials)
+            VALUES (gen_random_uuid(), 'rss', :visibility, '证据样本',
+                    'https://fixture.example', :credential)
+            RETURNING id
+        """)
+        with pytest.raises(IntegrityError):
+            async with connection.begin_nested():
+                await connection.execute(
+                    insert_source, {"visibility": "private", "credential": None}
+                )
+        with pytest.raises(IntegrityError):
+            async with connection.begin_nested():
+                await connection.execute(
+                    insert_source, {"visibility": "shared", "credential": "fixture"}
+                )
+        source_id = await connection.scalar(
+            insert_source, {"visibility": "shared", "credential": None}
+        )
+        with pytest.raises(IntegrityError):
+            async with connection.begin_nested():
+                await connection.execute(
+                    insert_source, {"visibility": "shared", "credential": None}
+                )
+        with pytest.raises(IntegrityError):
+            async with connection.begin_nested():
+                await connection.execute(
+                    text("""
+                    INSERT INTO articles (id, source_id, visibility, original_url, canonical_url,
+                                          canonical_url_hash, content_hash, title)
+                    VALUES (gen_random_uuid(), :source, 'private', 'https://fixture.example',
+                            'https://fixture.example', repeat('a', 64), repeat('b', 64), '样本')
+                """),
+                    {"source": source_id},
+                )
