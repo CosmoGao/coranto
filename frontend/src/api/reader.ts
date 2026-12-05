@@ -64,6 +64,21 @@ export type ReaderFilters = {
   is_read: string;
   is_starred: string;
 };
+export type ArticleFilters = {
+  q?: string;
+  source_id?: string[] | string;
+  group_id?: string;
+  tag_ids?: string[] | string;
+  tag_mode?: "or" | "and";
+  exclude_tag_ids?: string[];
+  date_from?: string;
+  date_to?: string;
+  date_field?: "published_at" | "fetched_at";
+  is_read?: boolean | string;
+  is_starred?: boolean | string;
+  min_importance?: number;
+  in_basket?: boolean;
+};
 
 export const tagsKey = (userId: string) => ["tags", userId] as const;
 export const readerKey = (userId: string) => ["reader", userId] as const;
@@ -76,13 +91,17 @@ export const tagQuery = (userId: string) => ({
   retry: false,
 });
 
-export function listQuery(user: User, filters: ReaderFilters, sort: ArticleSort, page: number, size: number) {
+export function listQuery(user: User, filters: ArticleFilters, sort: ArticleSort, page: number, size: number) {
   return {
     queryKey: [...readerLists(user.id), user.preferred_lang, filters, sort, page, size],
     queryFn: ({ signal }: { signal: AbortSignal }) => {
       const params = new URLSearchParams({ sort, page: String(page), page_size: String(size) });
       for (const [key, value] of Object.entries(filters)) {
-        if (value) params.set(key, value);
+        if (Array.isArray(value)) {
+          for (const id of value) params.append(key, id);
+        } else if (value !== undefined && value !== "") {
+          params.set(key, String(value));
+        }
       }
       return api<Page<Article>>(`/articles?${params}`, { signal });
     },

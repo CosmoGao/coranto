@@ -82,6 +82,9 @@
 .theme-control { min-width: 0; }
 .theme-control .field-error { margin-top: var(--space-1); }
 .mobile-header { display: none; }
+.basket-trigger { justify-items: start; text-align: start; }
+.basket-trigger-mobile { margin-inline-start: auto; }
+.basket-count { font-weight: var(--font-weight-heading); }
 .mobile-navigation-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
 .main-scroll { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .content {
@@ -98,7 +101,6 @@
   gap: var(--space-3);
 }
 .page-header p { color: var(--color-text-muted); margin-top: var(--space-1); }
-.workspace-placeholder { margin-top: var(--space-5); }
 
 .public-shell { grid-template-rows: var(--header-h) minmax(0, 1fr); }
 .public-header {

@@ -1,7 +1,8 @@
 import asyncio
 import re
 import socket
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 
 import httpx
@@ -199,6 +200,39 @@ class SafeHttpClient:
             # 上游 URL、响应正文和传输异常均可能包含私有凭据。
             raise _upstream_error() from None
 
+    @asynccontextmanager
+    async def stream(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Headers | None = None,
+        json=None,
+        total_seconds: int,
+    ) -> AsyncIterator[httpx.Response]:
+        # 流式模型调用禁止重定向，连接仍使用与采集相同的目标校验和 IP 钉扎。
+        try:
+            async with asyncio.timeout(total_seconds), AsyncExitStack() as stack:
+                target = self.validate_url(url)
+                addresses = await self.validate_target(target)
+                request = httpx.Request(method, target, headers=headers, json=json)
+                stream_timeout = httpx.Timeout(min(90, total_seconds), connect=10)
+                for index, address in enumerate(addresses):
+                    try:
+                        response = await stack.enter_async_context(
+                            self._pinned_response(request, address, stream_timeout=stream_timeout)
+                        )
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        if index == len(addresses) - 1:
+                            raise
+                    else:
+                        break
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise _upstream_error()
+                yield response
+        except (TimeoutError, httpx.RequestError, httpx.InvalidURL):
+            raise _upstream_error() from None
+
     async def _follow(
         self, method, raw_url, headers, content, json, target_allowed
     ) -> httpx.Response:
@@ -251,12 +285,21 @@ class SafeHttpClient:
                     raise
         raise RuntimeError("没有已验证的目标地址")
 
-    async def _read(self, request: httpx.Request, address: Address) -> httpx.Response:
+    @asynccontextmanager
+    async def _pinned_response(
+        self,
+        request: httpx.Request,
+        address: Address,
+        *,
+        stream_timeout: httpx.Timeout | None = None,
+    ):
         headers = request.headers.copy()
         headers["Host"] = request.url.netloc.decode()
         headers["Accept-Encoding"] = "identity"
         # 每跳独立连接，防止跨主机复用已建立的 TLS 会话。
-        async with httpx.AsyncClient(trust_env=False, timeout=self.timeout) as client:
+        async with httpx.AsyncClient(
+            trust_env=False, timeout=stream_timeout or self.timeout
+        ) as client:
             pinned = client.build_request(
                 request.method,
                 request.url.copy_with(host=str(address)),
@@ -266,28 +309,32 @@ class SafeHttpClient:
             )
             response = await client.send(pinned, stream=True, follow_redirects=False)
             try:
-                body = bytearray()
-                skip_body = (
-                    request.method == "HEAD"
-                    or response.status_code in {204, 304}
-                    or (response.status_code in REDIRECTS and "location" in response.headers)
-                )
-                if not skip_body:
-                    if response.headers.get("content-encoding", "identity").lower() != "identity":
-                        raise _upstream_error()
-                    declared = response.headers.get("content-length", "")
-                    if declared.isdecimal() and int(declared) > self.max_bytes:
-                        raise AppError(502, "RESPONSE_TOO_LARGE", "上游响应超出体积上限。")
-                    async for chunk in response.aiter_raw():
-                        if len(body) + len(chunk) > self.max_bytes:
-                            raise AppError(502, "RESPONSE_TOO_LARGE", "上游响应超出体积上限。")
-                        body.extend(chunk)
-                headers = response.headers
-                if not body:
-                    headers = headers.copy()
-                    headers.pop("content-encoding", None)
-                return httpx.Response(
-                    response.status_code, headers=headers, content=bytes(body), request=request
-                )
+                yield response
             finally:
                 await response.aclose()
+
+    async def _read(self, request: httpx.Request, address: Address) -> httpx.Response:
+        async with self._pinned_response(request, address) as response:
+            body = bytearray()
+            skip_body = (
+                request.method == "HEAD"
+                or response.status_code in {204, 304}
+                or (response.status_code in REDIRECTS and "location" in response.headers)
+            )
+            if not skip_body:
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise _upstream_error()
+                declared = response.headers.get("content-length", "")
+                if declared.isdecimal() and int(declared) > self.max_bytes:
+                    raise AppError(502, "RESPONSE_TOO_LARGE", "上游响应超出体积上限。")
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > self.max_bytes:
+                        raise AppError(502, "RESPONSE_TOO_LARGE", "上游响应超出体积上限。")
+                    body.extend(chunk)
+            headers = response.headers
+            if not body:
+                headers = headers.copy()
+                headers.pop("content-encoding", None)
+            return httpx.Response(
+                response.status_code, headers=headers, content=bytes(body), request=request
+            )

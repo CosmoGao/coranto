@@ -88,6 +88,7 @@ class SecretRedactor:
                 re.sub(r"([^\w\s])", r"\\\1", value),
             )
         }
+        self.variants = tuple(variants)
         self.pattern = (
             re.compile(
                 "|".join(re.escape(value) for value in sorted(variants, key=len, reverse=True))
@@ -95,10 +96,30 @@ class SecretRedactor:
             if variants
             else None
         )
+        self.overlap = max((len(value) - 1 for value in variants), default=0)
 
     def __call__(self, value: str) -> str:
         value = value.replace("\0", "")
         return self.pattern.sub("[已隐藏]", value) if self.pattern else value
+
+    def redact_chunk(self, value: str) -> tuple[str, str]:
+        """保留可能与下个模型片段拼成凭据的尾部。"""
+        value = value.replace("\0", "")
+        boundary = len(value)
+        for index in range(max(0, boundary - self.overlap), boundary):
+            partial = value[index:]
+            if any(
+                len(partial) < len(secret) and secret.startswith(partial)
+                for secret in self.variants
+            ):
+                boundary = index
+                break
+        if self.pattern and boundary:
+            for match in self.pattern.finditer(value):
+                if match.start() >= boundary:
+                    break
+                boundary = max(boundary, match.end())
+        return self(value[:boundary]), value[boundary:]
 
 
 def credential_values(data: dict) -> list[str]:

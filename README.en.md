@@ -6,20 +6,15 @@
 
 Named after the 17th-century *coranto* (*currents of news*, the direct forerunner of the modern *gazette*) and paired with the Chinese name **邸报** (*Dibao*, historical curated news dispatches for decision-makers).
 
-> Current status: **Phase 1 is in development. The self-hosted stack and local account management are available.** See [`docs/plan.md`](./docs/plan.md) for the full plan.
+> The **Phase 1 MVP** is available. See [`docs/plan.md`](./docs/plan.md) for the full plan.
 
-## Planned Capabilities
+## Core Features
 
-- **AI-Native by Architecture**: AI acts across the full lifecycle — generating and self-healing scrapers (*AI-as-Builder*), enriching incoming articles asynchronously (*AI-in-the-Pipeline*), and synthesizing cited reports (*AI-as-Analyst*), with planned MCP / REST API / CLI access for external AI agents.
-- **Multi-User Two-Layer Data Model**: Shared canonical fetching and baseline enrichment for public sources to avoid redundant crawl/token costs; strict per-user isolation for private source credentials, subscriptions, custom tag taxonomies, reading states, prompt templates, and reports.
-- **Multi-Source Ingestion & AI-Generated Scrapers**:
-  - RSS / Atom (with OPML import and full-text extraction)
-  - Web Search monitors (pluggable search providers)
-  - WeChat Official Accounts adapter (MVP via WeWe-RSS / RSSHub bridge protocol + single-article link import)
-  - AI-generated scrapers (declarative JSON/CSS extractor specs executed safely by default; isolated sandbox scripts for JS-heavy sites in later phases)
-- **Async AI Enrichment & Cost Guardrails**: Batched structured output for translated titles, concise summaries, key takeaways, suggested tags, and importance scores; full-text bilingual translation is on-demand or enabled per whitelisted source, paired with model routing and per-user quotas.
-- **Dual Views — Reader & Intelligence Wall**: Three-pane RSS-style reader (bilingual view, keyboard shortcuts, bulk actions) alongside a dashboard wall (grouped columns, live stream, trending tags, source health).
-- **Filtered Selection & Template-Driven Reports**: Multi-dimensional filtering (tags, date range, sources, keywords) with a cross-filter selection basket, generating streaming summary reports from reusable prompt templates or ad-hoc instructions with clickable inline citations (`[1]`), archived snapshots, and exports.
+- Public sources share fetching and baseline enrichment. Private sources, subscription groups, personal tags, reading states, prompt templates, and reports are isolated per user.
+- RSS and Atom support feed discovery, OPML import and export, and full-text extraction. Search sources use configurable providers.
+- Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
+- Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
+- The report workbench combines filters, a persistent selection basket, four built-in templates, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
 
 ## Tech Stack
 
@@ -39,9 +34,18 @@ curl -fsS http://localhost:8080/api/v1/healthz
 curl -fsS http://localhost:8080/api/v1/readyz
 ```
 
-Open `http://localhost:8080` to create the first administrator. Use System Administration to add members, change their daily token quotas, and disable accounts. Quotas follow UTC days, and `0` means unlimited.
+Open `http://localhost:8080` to create the first administrator. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
 
 Before making a team instance reachable, complete setup and change the password in both `POSTGRES_PASSWORD` and `DATABASE_URL`. For HTTPS behind a reverse proxy, add the public origin to `CORANTO_ALLOWED_ORIGINS` and set `CORANTO_COOKIE_SECURE=true`.
+
+## Generate a Report
+
+1. Add an RSS, Atom, or search source. After ingestion, press `B` with an open article in the desktop Reader or use the basket action on the article or the Intelligence Wall.
+2. Open Selection and Reports. Combine required, optional, and excluded tags with date, source, keyword, and reading-state filters. Add selected results to the same basket across searches. The basket persists per account and defaults to 200 articles. Set `CORANTO_BASKET_LIMIT` to change the limit.
+3. Choose a prompt template and optionally add instructions, or generate using instructions alone. Reports with more than 15 articles or material over the context budget automatically summarize batches and synthesize the full set. You can see progress and cancel generation.
+4. Open an inline citation such as `[1]` to inspect its title, source, and summary and jump to the article. Report History preserves the original template and article snapshots. Citations and Markdown exports stay available after an article is removed.
+
+## Local Development
 
 For Vite hot reload, run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`. Browser acceptance tests require a separate empty local instance. In `frontend/`, run `npm ci`, `npx playwright install chromium`, then `npm run test:e2e`. Set `CORANTO_E2E_BASE_URL` to use a different local address.
 

@@ -25,6 +25,12 @@ export async function api<T>(path: string, { method = "GET", body, signal }: Req
     body: multipart ? body : body ? JSON.stringify(body) : undefined,
     signal,
   });
+  await requireOk(response);
+  if (response.status === 204) return undefined as T;
+  return response.json();
+}
+
+export async function requireOk(response: Response) {
   if (!response.ok) {
     const data = await response.json().catch(() => null);
     throw new ApiError(
@@ -34,8 +40,6 @@ export async function api<T>(path: string, { method = "GET", body, signal }: Req
       data?.error?.details?.fields,
     );
   }
-  if (response.status === 204) return undefined as T;
-  return response.json();
 }
 
 export function errorMessage(error: unknown) {

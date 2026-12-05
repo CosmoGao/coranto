@@ -114,13 +114,15 @@ class Quota:
             )
         )
 
-    async def _check(self, db: AsyncSession, charge: Charge) -> tuple[int | None, int]:
+    async def _check(
+        self, db: AsyncSession, charge: Charge, estimate: int = 0
+    ) -> tuple[int | None, int]:
         limit, used = await self._budget(db, charge)
-        if limit is not None and used >= limit:
+        if limit is not None and (used >= limit or used + estimate > limit):
             await self._record(db, charge, "quota_blocked")
             await db.commit()
             message = (
-                "今日个人 Token 配额已用尽，请明日重试或联系管理员。"
+                "今日个人 Token 配额不足，请明日重试或联系管理员。"
                 if charge.user_id
                 else "今日共享加工 Token 预算已用尽。"
             )
@@ -132,16 +134,18 @@ class Quota:
             )
         return limit, used
 
-    async def check(self, charge: Charge) -> None:
+    async def check(self, charge: Charge, *, estimate: int = 0) -> None:
         async with self.sessions() as db:
-            await self._check(db, charge)
+            await self._check(db, charge, estimate)
 
-    async def reserve(self, charge: Charge, estimate: int) -> UUID | None:
+    async def reserve(
+        self, charge: Charge, estimate: int, *, ttl: timedelta = RESERVATION_TTL
+    ) -> UUID | None:
         deadline = monotonic() + 32
         while True:
             async with self.sessions() as db:
                 await self._lock(db, charge)
-                limit, used = await self._check(db, charge)
+                limit, used = await self._check(db, charge, estimate if charge.report_id else 0)
                 if limit is None:
                     return None
                 now = datetime.now(UTC)
@@ -163,7 +167,7 @@ class Quota:
                             id=reservation,
                             budget_key=charge.budget_key,
                             tokens=min(estimate, remaining),
-                            expires_at=now + RESERVATION_TTL,
+                            expires_at=now + ttl,
                         )
                     )
                     await db.commit()

@@ -7,6 +7,7 @@ import { formatTime } from "../../api/sources";
 import { wallQuery, type GroupBy, type MetricKey, type WallCard, type WallColumns, type WallOverview } from "../../api/wall";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Surfaces";
+import { BasketAction } from "../reports/Basket";
 import { WallArticle, WallArticleDrawer, type OpenArticle } from "./WallArticle";
 import { WallQueryContent } from "./WallQueryContent";
 import { WallHealthPanel, WallStreamPanel, WallTrendsPanel } from "./WallSidePanels";
@@ -123,6 +124,7 @@ export function WallPage({ user }: { user: User }) {
       </div>
     </div>
     <WallArticleDrawer user={user} article={article} close={() => setArticle(null)}
+      actions={article ? <BasketAction id={article.id} title={article.title_translated || article.title} /> : undefined}
       focusOnClose={() => opener.current?.isConnected ? opener.current : heading.current} />
   </div>;
 }

@@ -1,13 +1,13 @@
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, or_, select
+from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.core.errors import AppError
 from app.models.accounts import User
-from app.models.reader import ArticleEnrichment, ArticleTag, Tag
+from app.models.reader import ArticleEnrichment, ArticleTag, BasketItem, Tag
 from app.models.sources import Article, Source, Subscription, UserArticleState
 from app.schemas.reader import (
     ArticleFilter,
@@ -15,6 +15,7 @@ from app.schemas.reader import (
     ArticleSort,
     ArticleState,
     ArticleStatePatch,
+    date_boundary,
 )
 from app.schemas.sources import Page
 from app.services.ai.language import locale_key
@@ -81,27 +82,54 @@ def _filtered(user: User, filters: ArticleFilter):
         query = query.where(Article.source_id.in_(filters.source_id))
     if filters.group_id:
         query = query.where(Subscription.group_id == filters.group_id)
-    if filters.tag_ids:
+    if filters.tag_ids or filters.exclude_tag_ids:
         tagged = (
-            select(ArticleTag.article_id)
+            select(ArticleTag.tag_id)
             .join(Tag, Tag.id == ArticleTag.tag_id)
             .where(
                 ArticleTag.article_id == Article.id,
                 ArticleTag.user_id == user.id,
                 Tag.user_id == user.id,
-                Tag.id.in_(filters.tag_ids),
             )
         )
-        query = query.where(tagged.exists())
+        if filters.tag_ids:
+            included_ids = set(filters.tag_ids)
+            matching = tagged.where(Tag.id.in_(included_ids))
+            if filters.tag_mode == "and":
+                count = matching.with_only_columns(func.count(), maintain_column_froms=True)
+                query = query.where(count.scalar_subquery() == len(included_ids))
+            else:
+                query = query.where(matching.exists())
+        if filters.exclude_tag_ids:
+            query = query.where(~tagged.where(Tag.id.in_(filters.exclude_tag_ids)).exists())
+    date_column = (
+        Article.published_at if filters.date_field == "published_at" else Article.fetched_at
+    )
+    if filters.date_from:
+        query = query.where(date_column >= date_boundary(filters.date_from))
+    if filters.date_to:
+        query = query.where(date_column <= date_boundary(filters.date_to, end=True))
     if filters.is_read is not None:
         query = query.where(S.is_read.is_(True) if filters.is_read else S.is_read.is_not(True))
     if filters.is_starred is not None:
         query = query.where(
             S.is_starred.is_(True) if filters.is_starred else S.is_starred.is_not(True)
         )
+    if filters.min_importance is not None:
+        query = query.where(ArticleEnrichment.importance_score >= filters.min_importance)
+    if filters.in_basket is not None:
+        in_basket = (
+            select(BasketItem.id)
+            .where(BasketItem.article_id == Article.id, BasketItem.user_id == user.id)
+            .exists()
+        )
+        query = query.where(in_basket if filters.in_basket else ~in_basket)
     if term := filters.q.strip():
         query = query.where(
             or_(
+                Article.search_tsv.op("@@")(
+                    func.plainto_tsquery(literal_column("'simple'::regconfig"), term)
+                ),
                 *[
                     column.icontains(term, autoescape=True)
                     for column in (
@@ -110,7 +138,7 @@ def _filtered(user: User, filters: ArticleFilter):
                         ArticleEnrichment.one_liner,
                         Article.content_text,
                     )
-                ]
+                ],
             )
         )
     return query

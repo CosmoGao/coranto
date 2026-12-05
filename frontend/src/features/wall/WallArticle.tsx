@@ -9,6 +9,7 @@ import type { WallCard } from "../../api/wall";
 import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge } from "../../components/ui/Surfaces";
+import { BasketAction, useBasket } from "../reports/Basket";
 import { WallQueryContent } from "./WallQueryContent";
 
 export type OpenArticle = (article: WallCard, trigger: HTMLButtonElement) => void;
@@ -17,6 +18,7 @@ export function WallArticle({ article, open, compact = false }: {
   article: WallCard; open: OpenArticle; compact?: boolean;
 }) {
   const title = article.title_translated || article.title;
+  const basket = useBasket();
   const fetched = compact ? article.fetched_at : article.published_at ?? article.fetched_at;
   return <article className="wall-article" data-compact={compact || undefined}>
     <p className="wall-line">
@@ -35,10 +37,11 @@ export function WallArticle({ article, open, compact = false }: {
       {!compact && <>
         <span className="muted">{article.state.is_read ? "已读" : "未读"}</span>
         {article.state.is_starred && <Badge><Bookmark aria-hidden="true" />已收藏</Badge>}
-        {article.in_basket && <Badge>已选材</Badge>}
+        {(basket.query.data ? basket.ids.has(article.id) : article.in_basket) && <Badge>已选材</Badge>}
         {article.tags.map((tag) => <Badge key={tag.id}>{tag.name}</Badge>)}
       </>}
     </div>
+    <BasketAction id={article.id} title={title} compact />
   </article>;
 }
 

@@ -125,6 +125,7 @@
   cursor: pointer;
 }
 .wall-article-title::after { content: ""; position: absolute; inset: 0; }
+.wall-article > .button { position: relative; z-index: 1; justify-self: start; }
 .wall-article-title:focus-visible { outline: none; }
 .wall-chips:empty { display: none; }
 .wall-chips .badge { min-width: 0; max-width: 100%; white-space: normal; }
