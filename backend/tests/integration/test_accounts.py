@@ -2,8 +2,13 @@ import asyncio
 from hashlib import sha256
 from uuid import UUID
 
+import pytest
+from pydantic import ValidationError
 from sqlalchemy import select, text
 
+from app.api.v1 import health
+from app.core.buildinfo import get_build_info
+from app.core.config import Settings
 from app.core.security import COOKIE_NAME
 from app.models.accounts import User, UserSession
 
@@ -102,7 +107,7 @@ async def test_permissions_logout_disable_and_reenable(app, new_client):
 
 
 async def test_csrf_secure_cookie_preferences_and_last_admin(new_client):
-    async with new_client(https=True) as admin, new_client() as second:
+    async with new_client(origin="https://coranto.example.com") as admin, new_client() as second:
         denied = await admin.post(
             f"{AUTH}/setup", json=ADMIN, headers={"Origin": "https://elsewhere.example"}
         )
@@ -146,6 +151,58 @@ async def test_csrf_secure_cookie_preferences_and_last_admin(new_client):
         assert (await admin.get(f"{AUTH}/me")).status_code == 401
 
 
+@pytest.mark.parametrize("port", ["", ":5443"])
+async def test_https_proxy_origin_cors_and_secure_cookie(new_client, port):
+    origin = f"https://coranto.example.com{port}"
+    denied_origin = "https://coranto.example.com:8443"
+    async with new_client(origin=origin) as client:
+        for request_origin, status in [(origin, 200), (denied_origin, 400)]:
+            preflight = await client.options(
+                f"{AUTH}/setup",
+                headers={
+                    "Origin": request_origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Content-Type",
+                },
+            )
+            assert preflight.status_code == status
+            if status == 200:
+                assert preflight.headers["access-control-allow-origin"] == origin
+                assert preflight.headers["access-control-allow-credentials"] == "true"
+            else:
+                assert "access-control-allow-origin" not in preflight.headers
+
+        rejected = await client.post(f"{AUTH}/setup", json=ADMIN, headers={"Origin": denied_origin})
+        assert rejected.status_code == 403
+        assert rejected.json()["error"]["code"] == "CSRF_REJECTED"
+        response = await setup(client)
+        assert response.status_code == 201
+        assert "Secure" in response.headers["set-cookie"]
+        assert response.headers["access-control-allow-origin"] == origin
+        assert (await client.get(f"{AUTH}/me")).status_code == 200
+
+
+@pytest.mark.parametrize("raw", ["", "  \t  "])
+def test_optional_previous_key_accepts_blank_env(monkeypatch, raw):
+    monkeypatch.setenv("CORANTO_SECRET_KEY_PREVIOUS", raw)
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+asyncpg://localhost/coranto",
+        coranto_secret_key="fixture-key-" + "a" * 32,
+    )
+    assert settings.coranto_secret_key_previous is None
+
+
+@pytest.mark.parametrize("key", ["", "a" * 31, "change-me-" + "a" * 32])
+def test_current_key_remains_required_and_strong(key):
+    with pytest.raises(ValidationError, match="coranto_secret_key"):
+        Settings(
+            _env_file=None,
+            database_url="postgresql+asyncpg://localhost/coranto",
+            coranto_secret_key=key,
+        )
+
+
 async def test_user_search_conflict_and_utc_usage(app, new_client):
     async with new_client() as admin:
         assert (await setup(admin)).status_code == 201
@@ -185,7 +242,20 @@ async def test_user_search_conflict_and_utc_usage(app, new_client):
 async def test_health_and_atomic_login_rate_limit(new_client, monkeypatch):
     monkeypatch.setattr("app.core.security.LOGIN_ATTEMPTS", 1)
     async with new_client() as client:
-        assert (await client.get("/api/v1/healthz")).status_code == 200
-        assert (await client.get("/api/v1/readyz")).status_code == 200
+        for path in ("/api/v1/healthz", "/api/v1/readyz"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert response.json() == {"status": "ok"}
         assert (await login(client, "sample", "fake-password")).status_code == 401
         assert (await login(client, "sample", "fake-password")).status_code == 429
+
+
+async def test_version_is_public_and_uncacheable(new_client, monkeypatch, tmp_path):
+    path = tmp_path / "buildinfo.json"
+    path.write_text('{"version":"main","commit":"ABCDEF0123","path":"/builder"}', encoding="utf-8")
+    monkeypatch.setattr(health, "get_build_info", lambda: get_build_info(path))
+    async with new_client() as client:
+        response = await client.get("/api/v1/version")
+        assert response.status_code == 200
+        assert response.json() == {"version": "main", "commit": "abcdef0"}
+        assert response.headers["cache-control"] == "no-store"

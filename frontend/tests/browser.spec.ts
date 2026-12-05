@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { chromium, devices, expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { formatBuildVersion } from "../src/api/system";
 
 const founder = {
   display_name: "邸报管理员",
@@ -128,6 +129,44 @@ async function verifyFooter(page: Page, scope: Locator, lastField: Locator, save
   expect(button.x).toBeGreaterThanOrEqual(0);
 }
 
+async function verifyVersion(page: Page, label: Locator, expected: string) {
+  await expect(label).toHaveText(expected);
+  await expect(label).toBeInViewport({ ratio: 1 });
+  const overflow = await page.evaluate(() => {
+    const shell = document.querySelector(".app-shell, .public-shell")!;
+    return {
+      x: document.documentElement.scrollWidth - innerWidth,
+      y: shell.scrollHeight - shell.clientHeight,
+      scroll: window.scrollY + document.body.scrollTop,
+    };
+  });
+  expect(overflow.x).toBeLessThanOrEqual(1);
+  expect(overflow.y).toBeLessThanOrEqual(1);
+  expect(overflow.scroll).toBe(0);
+  expect(await label.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+}
+
+async function publicVersion(page: Page, expected: string) {
+  const label = page.getByTestId("public-build-version");
+  await verifyVersion(page, label, expected);
+  const footer = (await label.boundingBox())!;
+  const submit = page.locator(".auth-actions button[type=submit]");
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  const button = (await submit.boundingBox())!;
+  expect(button.y + button.height).toBeLessThanOrEqual(footer.y);
+}
+
+async function publicVersionOnMobile(page: Page, info: TestInfo, route: string, expected: string) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const value of ["light", "dark"] as const) {
+    await publicTheme(page, value);
+    await publicVersion(page, expected);
+    await scan(page);
+    await saveImage(page, info, `${route}-${value}-390x844`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
 async function scan(page: Page) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
@@ -139,7 +178,7 @@ type Tabs = {
   setZoom: (id: number, zoom: number) => Promise<void>;
 };
 
-async function checkBrowserZoom(page: Page, origin: string, info: TestInfo) {
+async function checkBrowserZoom(page: Page, origin: string, info: TestInfo, expectedVersion: string) {
   const path = info.outputPath("zoom-extension");
   await mkdir(path, { recursive: true });
   await writeFile(join(path, "manifest.json"), JSON.stringify({
@@ -172,7 +211,11 @@ async function checkBrowserZoom(page: Page, origin: string, info: TestInfo) {
       await expect.poll(() => zoomPage.evaluate(() => devicePixelRatio)).toBeCloseTo(initial.scale * zoom);
       expect(Math.abs(await zoomPage.evaluate(() => innerWidth) - initial.width / zoom)).toBeLessThan(3);
       await zoomPage.getByRole("button", { name: "打开导航" }).click();
-      await expect(zoomPage.getByRole("link", { name: "系统管理" })).toHaveAttribute("aria-current", "page");
+      const current = zoomPage.getByRole("link", { name: "系统管理" });
+      await expect(current).toHaveAttribute("aria-current", "page");
+      await current.focus();
+      await expect(current).toBeInViewport({ ratio: 1 });
+      await verifyVersion(zoomPage, zoomPage.getByTestId("mobile-build-version"), expectedVersion);
       await zoomPage.keyboard.press("Escape");
       await expect(zoomPage.getByRole("button", { name: "打开导航" })).toBeFocused();
       await zoomPage.getByRole("button", { name: "新建用户" }).click();
@@ -195,6 +238,11 @@ async function checkBrowserZoom(page: Page, origin: string, info: TestInfo) {
 test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动和键盘", async ({ page, baseURL }, info) => {
   const origin = new URL(baseURL!).origin;
   expect(["localhost", "127.0.0.1", "[::1]"]).toContain(new URL(origin).hostname);
+  const version = await page.request.get("/api/v1/version");
+  expect(version.ok()).toBeTruthy();
+  expect(version.headers()["cache-control"]).toBe("no-store");
+  const expectedVersion = formatBuildVersion(await version.json());
+  expect(expectedVersion).not.toBe("Coranto");
 
   const browserErrors: string[] = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -210,6 +258,7 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await page.goto("/");
     await expect(page).toHaveURL(/\/setup$/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("创建管理员");
+    await publicVersion(page, expectedVersion);
     await saveImage(page, info, "setup-light-1440x900");
     await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "跳到主内容" })).toBeFocused();
@@ -217,8 +266,10 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await expect(page.locator("main")).toBeFocused();
     await scan(page);
     await publicTheme(page, "dark");
+    await publicVersion(page, expectedVersion);
     await saveImage(page, info, "setup-dark-1440x900");
     await scan(page);
+    await publicVersionOnMobile(page, info, "setup", expectedVersion);
     await publicTheme(page, "light");
     const submit = page.getByRole("button", { name: "创建管理员" });
     await tabTo(page, submit);
@@ -329,6 +380,17 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
       for (const value of ["light", "dark"] as const) {
         await theme(page, value);
         await saveImage(page, info, `admin-${value}-${width}x${height}`);
+        if (width >= 1200) {
+          await verifyVersion(page, page.getByTestId("sidebar-build-version"), expectedVersion);
+        } else {
+          const trigger = page.getByRole("button", { name: "打开导航" });
+          await trigger.press("Enter");
+          await verifyVersion(page, page.getByTestId("mobile-build-version"), expectedVersion);
+          if (width === 390) await scan(page);
+          await saveImage(page, info, `navigation-${value}-${width}x${height}`);
+          await page.keyboard.press("Escape");
+          await expect(trigger).toBeFocused();
+        }
         if (width === 1440 || width === 390) {
           await scan(page);
           await page.getByRole("button", { name: "新建用户" }).click();
@@ -341,7 +403,7 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
         }
       }
     }
-    await checkBrowserZoom(page, origin, info);
+    await checkBrowserZoom(page, origin, info, expectedVersion);
   });
 
   await test.step("检查粗指针尺寸与键盘占用空间时的表单", async () => {
@@ -373,9 +435,15 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByRole("heading", { name: "登录邸报" })).toBeVisible();
+    await publicVersion(page, expectedVersion);
     await saveImage(page, info, "login-dark-1440x900");
+    await scan(page);
     await publicTheme(page, "light");
+    await publicVersion(page, expectedVersion);
     await saveImage(page, info, "login-light-1440x900");
+    await scan(page);
+    await publicVersionOnMobile(page, info, "login", expectedVersion);
+    await publicTheme(page, "light");
     await typeAt(page, page.getByLabel("邮箱或用户名"), member.username);
     await typeAt(page, page.getByLabel("密码"), member.password);
     await tabTo(page, page.getByRole("button", { name: "登录", exact: true }));

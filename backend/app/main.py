@@ -47,9 +47,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
+        path = request.url.path
         request.state.request_id = f"req_{uuid7().hex}"
         try:
-            if request.method in WRITES and request.url.path.startswith("/api/"):
+            if request.method in WRITES and path.startswith("/api/"):
                 check_origin(request, settings)
             response = await call_next(request)
         except AppError as error:
@@ -66,7 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request, AppError(500, "INTERNAL_ERROR", "请求未能完成，请稍后重试。")
             )
         response.headers["X-Request-ID"] = request.state.request_id
-        if request.url.path.startswith(
+        if path == "/api/v1/version" or path.startswith(
             (
                 "/api/v1/auth/",
                 "/api/v1/admin/",
