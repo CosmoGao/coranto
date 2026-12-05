@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Field, Input } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
-import { Badge, Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
+import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
 
@@ -153,17 +153,19 @@ export function LLMProviders({ userId }: { userId: string }) {
       {list.isError && <EmptyState icon={CircleAlert} title="无法加载模型服务" description={errorMessage(list.error)}
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
       {list.data?.length === 0 && <EmptyState icon={Plug} title="暂无模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
-      {!!list.data?.length && <Table label="模型服务列表" caption="OpenAI 兼容模型服务">
-        <thead><tr><th scope="col">服务</th><th scope="col">模型</th><th scope="col">凭据</th><th scope="col">操作</th></tr></thead>
-        <tbody>{list.data.map((provider) => <tr key={provider.id}>
-          <td><strong>{provider.name}</strong><div className="muted">{provider.base_url}</div>
+      {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="模型服务列表">
+        {list.data.map((provider) => <li key={provider.id}>
+          <div>
+            <strong>{provider.name}</strong>
+            <div className="muted">{provider.base_url}</div>
             <div className="llm-actions"><Badge>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
               {provider.is_default && <Badge tone="info">全局默认</Badge>}</div>
-          </td>
-          <td><div>轻量 · {provider.light_model}</div><div>推理 · {provider.reasoning_model}</div></td>
-          <td>{provider.credential_configured ? "已配置" : "未配置"}
-            {provider.credential_updated_at && <div className="muted">{formatTime(provider.credential_updated_at)}</div>}</td>
-          <td>
+          </div>
+          <div><p>轻量 · {provider.light_model}</p><p>推理 · {provider.reasoning_model}</p></div>
+          <div><p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
+            {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
+          </div>
+          <div>
             <div className="llm-actions">
               <Button variant="secondary" size="compact" loading={probes[provider.id]?.busy} loadingLabel="正在测试…"
                 onClick={() => void testProvider(provider)}>测试连接</Button>
@@ -175,9 +177,9 @@ export function LLMProviders({ userId }: { userId: string }) {
             {probes[provider.id]?.error && <p className="field-error" role="status">{probes[provider.id]?.error}</p>}
             {probes[provider.id]?.latency !== undefined && <p className="llm-probe-ok" role="status">
               连接成功 · {probes[provider.id]?.latency} ms</p>}
-          </td>
-        </tr>)}</tbody>
-      </Table>}
+          </div>
+        </li>)}
+      </ul>}
     </Card>
     {operation?.kind === "edit" && <ProviderEditor provider={operation.provider} close={() => setOperation(null)}
       saved={() => saved("模型服务已保存")} focusOnClose={() => opener.current} />}

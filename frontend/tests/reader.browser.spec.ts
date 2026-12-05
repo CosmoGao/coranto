@@ -121,7 +121,7 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   await page.getByRole("checkbox", { name: "设为全局默认" }).check();
   await page.getByRole("button", { name: "保存模型服务" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByRole("cell", { name: /已配置/ })).toBeVisible();
+  await expect(page.getByText("凭据已配置", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "编辑 本地模型验收" }).click();
   await expect(page.getByLabel("API Key")).toHaveValue("");
   await page.keyboard.press("Escape");
@@ -278,15 +278,32 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
       if (width === 390) await scan(page);
       await page.goto("/admin?tab=llm-providers");
       await expect(page.getByRole("heading", { name: "LLM Provider 配置" })).toBeVisible();
-      await expect(page.getByRole("cell", { name: /^本地模型验收/ })).toBeVisible();
+      await expect(page.getByText("本地模型验收", { exact: true })).toBeVisible();
       await checkLayout(page);
       await photo(page, info, "provider-" + theme + "-" + width);
+      if (width < 768) {
+        const probe = page.getByRole("button", { name: "测试连接", exact: true });
+        await probe.scrollIntoViewIfNeeded();
+        const bounds = (await probe.boundingBox())!;
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+        await photo(page, info, "provider-actions-" + theme + "-" + width);
+      }
       if (width === 390) await scan(page);
       await page.goto("/admin?tab=llm-usage");
       await expect(page.getByRole("heading", { name: "Token 用量审计" })).toBeVisible();
       await expect(page.getByRole("cell", { name: /全文翻译/ }).first()).toBeVisible();
       await checkLayout(page);
       await photo(page, info, "usage-" + theme + "-" + width);
+      if (width <= 390) {
+        const usageLog = page.getByRole("region", { name: "用量记录" });
+        await usageLog.scrollIntoViewIfNeeded();
+        expect(await usageLog.evaluate((element) => {
+          element.scrollLeft = element.scrollWidth;
+          return element.scrollLeft;
+        })).toBeGreaterThan(0);
+        await photo(page, info, "usage-records-" + theme + "-" + width);
+      }
       if (width === 1440 || width === 390) await scan(page);
     }
   }

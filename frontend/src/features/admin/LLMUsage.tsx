@@ -132,6 +132,7 @@ export function LLMUsage({ userId }: { userId: string }) {
             </tr>)}</tbody>
           </Table>
         </details>}
+        {!!audit.data.items.length && <p className="usage-overflow-hint">横向滚动用量表可查看全部列。</p>}
         {audit.data.items.length ? <Table label="用量记录" caption="模型调用及配额拦截记录">
           <thead><tr><th scope="col">时间（本地）</th><th scope="col">计费方</th><th scope="col">任务 / 模型</th>
             <th scope="col" className="number">输入 / 输出 / 总 Token</th><th scope="col">结果</th></tr></thead>
