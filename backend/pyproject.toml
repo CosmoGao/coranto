@@ -18,6 +18,14 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0,<2.1",
     "uuid6>=2024.7.10",
     "uvicorn>=0.34,<1",
+    "feedparser>=6.0.12,<7",
+    "trafilatura>=2,<3",
+    "readability-lxml>=0.8.4,<1",
+    "markdownify>=1.2,<2",
+    "markdown-it-py>=4,<5",
+    "defusedxml>=0.7.1,<1",
+    "python-multipart>=0.0.22,<1",
+    "lxml>=5,<7",
 ]
 
 [dependency-groups]

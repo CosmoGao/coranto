@@ -3,7 +3,7 @@ import { BookOpen, FileText, LayoutGrid, LogOut, Menu, Rss, Settings, Tags, User
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
 import brand from "../../../../docs/frontend-standard/project-brand.json";
-import { adminKey, roleLabels, sessionKey, type User } from "../../api/accounts";
+import { roleLabels, sessionKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Overlay";
@@ -30,7 +30,7 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   return (
     <nav className="navigation" aria-label="主导航">
       {navigation.filter((item) => !item.admin || user.role === "admin").map(({ label, path, icon: Icon }) => (
-        <NavLink key={path} to={path} end onClick={close}>
+        <NavLink key={path} to={path} end={path !== "/sources"} onClick={close}>
           <Icon aria-hidden="true" /><span>{label}</span>
         </NavLink>
       ))}
@@ -41,7 +41,8 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
 function AccountActions({ user }: { user: User }) {
   const query = useQueryClient();
   const loggedOut = () => {
-    query.removeQueries({ queryKey: adminKey });
+    query.removeQueries({ queryKey: ["admin"] });
+    query.removeQueries({ queryKey: ["sources"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({
@@ -70,7 +71,7 @@ function AccountActions({ user }: { user: User }) {
   );
 }
 
-export function AppShell({ user, children }: { user: User; children: ReactNode }) {
+export function AppShell({ user, children, fixedForm = false }: { user: User; children: ReactNode; fixedForm?: boolean }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const main = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
@@ -115,8 +116,8 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
         </Drawer>
         <Brand />
       </header>
-      <main id="main-content" className="main-scroll" ref={main} tabIndex={-1}>
-        <div className="content">{children}</div>
+      <main id="main-content" className={fixedForm ? "main-scroll fixed-form-main" : "main-scroll"} ref={main} tabIndex={-1}>
+        {fixedForm ? children : <div className="content">{children}</div>}
       </main>
     </div>
   );

@@ -1,7 +1,7 @@
 import asyncio
 import re
 import socket
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 
 import httpx
@@ -11,6 +11,7 @@ from app.core.errors import AppError
 
 Address = IPv4Address | IPv6Address
 Headers = Mapping[str, str] | Sequence[tuple[str, str]] | httpx.Headers
+TargetPolicy = Callable[[httpx.URL], bool]
 HOSTNAME = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
 )
@@ -82,12 +83,12 @@ def _host_key(host: str) -> str:
     return host.lower().removesuffix(".")
 
 
-def _validate_url(raw: str) -> httpx.URL:
+def validate_http_url(raw: str, provider_hosts: frozenset[str] = frozenset()) -> httpx.URL:
     try:
         url = httpx.URL(raw)
     except (httpx.InvalidURL, ValueError):
         raise _blocked() from None
-    host = _host_key(url.host)
+    host = _host_key(url.raw_host.decode())
     authority = raw.partition("://")[2].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     if (
         url.scheme not in ("http", "https")
@@ -96,7 +97,7 @@ def _validate_url(raw: str) -> httpx.URL:
         or "\\" in raw
         or "%" in host
         or host in METADATA_HOSTS
-        or (url.port is not None and url.port not in (80, 443))
+        or (url.port is not None and url.port not in (80, 443) and host not in provider_hosts)
     ):
         raise _blocked()
     try:
@@ -158,8 +159,26 @@ class SafeHttpClient:
         )
         return client
 
-    async def get(self, url: str, *, headers: Headers | None = None) -> httpx.Response:
-        return await self.request("GET", url, headers=headers)
+    def validate_url(self, url: str) -> httpx.URL:
+        return validate_http_url(url, self._provider_hosts)
+
+    async def validate_target(self, url: httpx.URL) -> tuple[Address, ...]:
+        port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+        host = url.raw_host.decode()
+        addresses = tuple(_normalized_address(ip) for ip in await _resolve(host, port))
+        allow_local = _host_key(host) in self._provider_hosts
+        if not addresses or any(not _allowed(address, allow_local) for address in addresses):
+            raise _blocked()
+        return addresses
+
+    async def get(
+        self,
+        url: str,
+        *,
+        headers: Headers | None = None,
+        target_allowed: TargetPolicy | None = None,
+    ) -> httpx.Response:
+        return await self.request("GET", url, headers=headers, target_allowed=target_allowed)
 
     async def request(
         self,
@@ -169,27 +188,25 @@ class SafeHttpClient:
         headers: Headers | None = None,
         content: bytes | None = None,
         json=None,
+        target_allowed: TargetPolicy | None = None,
     ) -> httpx.Response:
         try:
             async with asyncio.timeout(self.total_timeout):
                 return await self._follow(
-                    method.upper(), url, httpx.Headers(headers), content, json
+                    method.upper(), url, httpx.Headers(headers), content, json, target_allowed
                 )
         except (TimeoutError, httpx.RequestError, httpx.InvalidURL):
             # 上游 URL、响应正文和传输异常均可能包含私有凭据。
             raise _upstream_error() from None
 
-    async def _follow(self, method, raw_url, headers, content, json) -> httpx.Response:
+    async def _follow(
+        self, method, raw_url, headers, content, json, target_allowed
+    ) -> httpx.Response:
         for hop in range(self.max_redirects + 1):
-            url = _validate_url(str(raw_url))
-            port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-            addresses = tuple(
-                _normalized_address(ip) for ip in await _resolve(url.raw_host.decode(), port)
-            )
-            allow_local = _host_key(url.raw_host.decode()) in self._provider_hosts
-            if not addresses or any(not _allowed(address, allow_local) for address in addresses):
+            url = self.validate_url(str(raw_url))
+            if target_allowed is not None and not target_allowed(url):
                 raise _blocked()
-
+            addresses = await self.validate_target(url)
             request = httpx.Request(method, url, headers=headers, content=content, json=json)
             response = await self._dial(request, addresses)
             if response.status_code not in REDIRECTS or "location" not in response.headers:
@@ -202,11 +219,11 @@ class SafeHttpClient:
             if location.startswith("//"):
                 location = f"{url.scheme}:{location}"
             if httpx.URL(location).is_absolute_url:
-                target = _validate_url(location)
+                target = self.validate_url(location)
             else:
                 if "\\" in location:
                     raise _blocked()
-                target = _validate_url(str(url.join(location)))
+                target = self.validate_url(str(url.join(location)))
 
             if (
                 response.status_code == 303

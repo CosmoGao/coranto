@@ -8,7 +8,9 @@ from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import Admin, get_identity, hash_password, require_admin, revoke_sessions
 from app.models.accounts import User
+from app.models.providers import SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
+from app.schemas.sources import ProviderCreate, ProviderPatch, ProviderTestResult, ProviderView
 from app.services.auth_service import (
     add_account,
     flush_account,
@@ -16,6 +18,14 @@ from app.services.auth_service import (
     lock_user,
     usage_today,
     user_view,
+)
+from app.services.ingest.search import ADAPTERS
+from app.services.search_provider_service import (
+    delete_provider,
+    get_provider,
+    provider_view,
+    save_provider,
+    test_provider,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -138,3 +148,54 @@ async def update_user(
     result = await user_view(db, user)
     await db.commit()
     return result
+
+
+@router.get("/search-providers")
+async def list_search_providers(_identity: Admin, db: DB) -> list[ProviderView]:
+    providers = await db.scalars(
+        select(SearchProvider)
+        .where(SearchProvider.provider_type.in_(ADAPTERS))
+        .order_by(SearchProvider.is_default.desc(), SearchProvider.name)
+    )
+    return [provider_view(provider) for provider in providers]
+
+
+@router.post("/search-providers", status_code=201)
+async def create_search_provider(
+    data: ProviderCreate,
+    request: Request,
+    _identity: Admin,
+    db: DB,
+) -> ProviderView:
+    return provider_view(await save_provider(db, request.app.state.settings, data))
+
+
+@router.get("/search-providers/{provider_id}")
+async def read_search_provider(provider_id: UUID, _identity: Admin, db: DB) -> ProviderView:
+    return provider_view(await get_provider(db, provider_id))
+
+
+@router.patch("/search-providers/{provider_id}")
+async def update_search_provider(
+    provider_id: UUID,
+    data: ProviderPatch,
+    request: Request,
+    _identity: Admin,
+    db: DB,
+) -> ProviderView:
+    return provider_view(await save_provider(db, request.app.state.settings, data, provider_id))
+
+
+@router.delete("/search-providers/{provider_id}", status_code=204)
+async def remove_search_provider(provider_id: UUID, _identity: Admin, db: DB) -> None:
+    await delete_provider(db, provider_id)
+
+
+@router.post("/search-providers/{provider_id}/test")
+async def probe_search_provider(
+    provider_id: UUID,
+    request: Request,
+    _identity: Admin,
+    db: DB,
+) -> ProviderTestResult:
+    return await test_provider(await get_provider(db, provider_id), request.app.state.settings)
