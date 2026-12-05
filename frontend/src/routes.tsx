@@ -15,6 +15,9 @@ const AdminPage = lazy(async () => ({ default: (await import("./features/admin/A
 const SourcesPage = lazy(async () => ({ default: (await import("./features/sources/SourcesPage")).SourcesPage }));
 const SourceEditor = lazy(async () => ({ default: (await import("./features/sources/SourceEditor")).SourceEditor }));
 
+const ReaderPage = lazy(async () => ({ default: (await import("./features/reader/ReaderPage")).ReaderPage }));
+const TagsPage = lazy(async () => ({ default: (await import("./features/tags/TagsPage")).TagsPage }));
+
 export function AppRoutes() {
   const location = useLocation();
   const session = useQuery(sessionQuery);
@@ -27,7 +30,7 @@ export function AppRoutes() {
     : "/reader";
 
   if (user) {
-    const fixedForm = !!(matchPath("/sources/new", location.pathname) || matchPath("/sources/:id/edit", location.pathname));
+    const fixedForm = location.pathname === "/reader" || !!(matchPath("/sources/new", location.pathname) || matchPath("/sources/:id/edit", location.pathname));
     return (
       <Routes>
         <Route path="/" element={<Navigate to="/reader" replace />} />
@@ -36,7 +39,7 @@ export function AppRoutes() {
         <Route path="*" element={
           <AppShell user={user} fixedForm={fixedForm}>
             <Routes>
-              <Route path="/reader" element={<WorkspacePlaceholder section="reader" />} />
+              <Route path="/reader" element={<Suspense fallback={<Skeleton label="正在加载阅读器…" />}><ReaderPage user={user} /></Suspense>} />
               <Route path="/wall" element={<WorkspacePlaceholder section="wall" />} />
               <Route path="/reports" element={<WorkspacePlaceholder section="reports" />} />
               <Route path="/sources" element={<Suspense fallback={<Skeleton label="正在加载信息源…" />}>
@@ -48,7 +51,7 @@ export function AppRoutes() {
               <Route path="/sources/:id/edit" element={<Suspense fallback={<Skeleton label="正在加载信息源表单…" />}>
                 <SourceEditor user={user} />
               </Suspense>} />
-              <Route path="/tags" element={<WorkspacePlaceholder section="tags" />} />
+              <Route path="/tags" element={<Suspense fallback={<Skeleton label="正在加载标签管理…" />}><TagsPage user={user} /></Suspense>} />
               <Route path="/admin" element={user.role === "admin"
                 ? <Suspense fallback={<Card><Skeleton label="正在加载管理页面…" /></Card>}><AdminPage user={user} /></Suspense>
                 : <PermissionPage />} />

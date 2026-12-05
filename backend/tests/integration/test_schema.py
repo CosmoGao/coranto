@@ -23,6 +23,7 @@ TABLES = {
     "report_articles",
     "job_runs",
     "llm_usage_logs",
+    "llm_quota_reservations",
 }
 
 

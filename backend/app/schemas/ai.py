@@ -1,0 +1,110 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+
+from app.schemas.accounts import InputModel
+
+ModelTier = Literal["light", "reasoning"]
+TaskType = Literal[
+    "enrich", "translate_full", "report_direct", "report_map", "report_reduce", "health_check"
+]
+UsageStatus = Literal["ok", "error", "quota_blocked"]
+ProviderName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
+ProviderURL = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)]
+ModelWindow = Annotated[int, Field(ge=4096, le=2**31 - 1, strict=True)]
+APIKey = Annotated[SecretStr, Field(min_length=1, max_length=4096)]
+
+
+class LLMProviderCreate(InputModel):
+    name: ProviderName
+    provider_type: Literal["openai_compatible"] = "openai_compatible"
+    base_url: ProviderURL
+    api_key: APIKey | None = None
+    light_model: ProviderName
+    reasoning_model: ProviderName
+    embedding_model: ProviderName | None = None
+    max_context_tokens: ModelWindow = 128000
+    is_default: bool = False
+    is_enabled: bool = True
+
+
+class LLMProviderPatch(InputModel):
+    name: ProviderName | None = None
+    base_url: ProviderURL | None = None
+    api_key: APIKey | None = None
+    clear_credentials: bool = False
+    light_model: ProviderName | None = None
+    reasoning_model: ProviderName | None = None
+    embedding_model: ProviderName | None = None
+    max_context_tokens: ModelWindow | None = None
+    is_default: bool | None = None
+    is_enabled: bool | None = None
+
+
+class LLMProviderView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    provider_type: Literal["openai_compatible"]
+    base_url: str
+    credential_configured: bool = False
+    credential_updated_at: datetime | None
+    light_model: str
+    reasoning_model: str
+    embedding_model: str | None
+    max_context_tokens: int
+    is_default: bool
+    is_enabled: bool
+    updated_at: datetime
+
+
+class UsageTotals(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    calls: int = 0
+    errors: int = 0
+    quota_blocked: int = 0
+
+
+class UsageView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    user_id: UUID | None
+    billed_scope: Literal["user", "system_shared"]
+    provider_id: UUID | None
+    task_type: TaskType
+    model_tier: ModelTier
+    model_name: str
+    article_id: UUID | None
+    report_id: UUID | None
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    latency_ms: int | None
+    status: UsageStatus
+    created_at: datetime
+
+
+class UsageSummary(UsageTotals):
+    user_id: UUID | None
+    billed_scope: Literal["user", "system_shared"]
+    task_type: TaskType
+    model_tier: ModelTier
+    day: str
+
+
+class UsagePage(BaseModel):
+    items: list[UsageView]
+    summary: UsageTotals
+    groups: list[UsageSummary]
+    page: int
+    page_size: int
+    total: int
+    has_next: bool

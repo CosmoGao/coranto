@@ -10,6 +10,7 @@ import "./styles/components.css";
 import "./styles/layout.css";
 import "./styles/admin.css";
 import "./styles/sources.css";
+import "./styles/reader.css";
 
 const queryClient = new QueryClient();
 const router = createBrowserRouter([{ path: "*", element: <AppRoutes /> }]);

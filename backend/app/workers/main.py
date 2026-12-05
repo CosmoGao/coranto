@@ -5,7 +5,21 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import make_engine
 from app.core.logging import configure_logging
-from app.workers.jobs import FETCH_TIMEOUT, RETRY_DELAYS, fetch_source_job, poll_due_sources_cron
+from app.services.ai.queue import (
+    ENRICH_RETRIES,
+    ENRICH_TIMEOUT,
+    TRANSLATE_RETRIES,
+    TRANSLATE_TIMEOUT,
+)
+from app.workers.ai_jobs import recover_ai_queue_cron
+from app.workers.jobs import (
+    FETCH_TIMEOUT,
+    RETRY_DELAYS,
+    enrich_article_job,
+    fetch_source_job,
+    poll_due_sources_cron,
+    translate_article_job,
+)
 
 
 async def startup(ctx):
@@ -27,8 +41,21 @@ class WorkerSettings:
     functions = [
         healthcheck_job,
         func(fetch_source_job, timeout=FETCH_TIMEOUT, max_tries=len(RETRY_DELAYS) + 1),
+        func(
+            enrich_article_job,
+            timeout=ENRICH_TIMEOUT,
+            max_tries=len(ENRICH_RETRIES) + 1,
+            keep_result=0,
+        ),
+        func(
+            translate_article_job,
+            timeout=TRANSLATE_TIMEOUT,
+            max_tries=len(TRANSLATE_RETRIES) + 1,
+            keep_result=0,
+        ),
     ]
     cron_jobs = [
+        cron(recover_ai_queue_cron, second=15, timeout=30, max_tries=1, unique=True),
         cron(poll_due_sources_cron, second=0, timeout=30, max_tries=1, unique=True),
     ]
     on_startup = startup

@@ -1,3 +1,5 @@
+from datetime import date
+from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -8,9 +10,19 @@ from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import Admin, get_identity, hash_password, require_admin, revoke_sessions
 from app.models.accounts import User
-from app.models.providers import SearchProvider
+from app.models.providers import LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
+from app.schemas.ai import (
+    LLMProviderCreate,
+    LLMProviderPatch,
+    LLMProviderView,
+    ModelTier,
+    TaskType,
+    UsagePage,
+)
 from app.schemas.sources import ProviderCreate, ProviderPatch, ProviderTestResult, ProviderView
+from app.services.ai import provider as llm
+from app.services.ai.quota import Quota, usage_page
 from app.services.auth_service import (
     add_account,
     flush_account,
@@ -199,3 +211,89 @@ async def probe_search_provider(
     db: DB,
 ) -> ProviderTestResult:
     return await test_provider(await get_provider(db, provider_id), request.app.state.settings)
+
+
+@router.get("/llm-providers")
+async def list_llm_providers(_identity: Admin, db: DB) -> list[LLMProviderView]:
+    providers = await db.scalars(
+        select(LLMProvider).order_by(LLMProvider.is_default.desc(), LLMProvider.name)
+    )
+    return [llm.provider_view(provider) for provider in providers]
+
+
+@router.post("/llm-providers", status_code=201)
+async def create_llm_provider(
+    data: LLMProviderCreate,
+    request: Request,
+    _identity: Admin,
+    db: DB,
+) -> LLMProviderView:
+    return llm.provider_view(await llm.save_provider(db, request.app.state.settings, data))
+
+
+@router.get("/llm-providers/{provider_id}")
+async def read_llm_provider(provider_id: UUID, _identity: Admin, db: DB) -> LLMProviderView:
+    return llm.provider_view(await llm.get_provider(db, provider_id))
+
+
+@router.patch("/llm-providers/{provider_id}")
+async def update_llm_provider(
+    provider_id: UUID,
+    data: LLMProviderPatch,
+    request: Request,
+    _identity: Admin,
+    db: DB,
+) -> LLMProviderView:
+    return llm.provider_view(
+        await llm.save_provider(db, request.app.state.settings, data, provider_id)
+    )
+
+
+@router.delete("/llm-providers/{provider_id}", status_code=204)
+async def remove_llm_provider(provider_id: UUID, _identity: Admin, db: DB) -> None:
+    await llm.delete_provider(db, provider_id)
+
+
+@router.post("/llm-providers/{provider_id}/test")
+async def probe_llm_provider(
+    provider_id: UUID,
+    request: Request,
+    identity: Admin,
+    db: DB,
+) -> ProviderTestResult:
+    state = request.app.state
+    provider = await llm.get_provider(db, provider_id)
+    await db.commit()
+    start = perf_counter()
+    await llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings)).probe(
+        identity.user.id
+    )
+    return ProviderTestResult(ok=True, latency_ms=round((perf_counter() - start) * 1000))
+
+
+@router.get("/llm-usage")
+async def llm_usage(
+    _identity: Admin,
+    db: DB,
+    user_id: UUID | None = None,
+    billed_scope: Literal["user", "system_shared"] | None = None,
+    task_type: TaskType | None = None,
+    model_tier: ModelTier | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> UsagePage:
+    if page_size not in (20, 50, 100):
+        raise AppError(422, "VALIDATION_ERROR", "每页条数须为 20、50 或 100。")
+    return await usage_page(
+        db,
+        user_id=user_id,
+        scope=billed_scope,
+        task_type=task_type,
+        model_tier=model_tier,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
+    )

@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.crypto import CredentialCipher, CredentialDecryptionError, credential_aad
 from app.core.errors import AppError
 from app.core.security import Identity
+from app.models.accounts import User
 from app.models.sources import (
     Article,
     JobRun,
@@ -134,7 +135,7 @@ def source_scope(user_id: UUID):
 
 def article_scope(user_id: UUID):
     return and_(
-        live_subscription(Article.source_id, user_id).correlate(Article),
+        live_subscription(Article.source_id, user_id).correlate(Article, User),
         or_(
             Article.visibility == "shared",
             and_(Article.visibility == "private", Article.owner_user_id == user_id),
