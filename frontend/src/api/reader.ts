@@ -1,0 +1,122 @@
+import type { User } from "./accounts";
+import { api } from "./client";
+import { sourcesKey, type Page, type Source } from "./sources";
+
+export type Tag = {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  slug: string;
+  color_token: string | null;
+  sort_order: number;
+  article_count: number;
+};
+export type ArticleTag = { id: string; name: string; origin: "ai" | "manual" };
+export type ArticleState = {
+  is_read: boolean;
+  is_starred: boolean;
+  read_at: string | null;
+  starred_at: string | null;
+  note: string | null;
+};
+export type Article = {
+  id: string;
+  source_id: string;
+  source_title: string;
+  title: string;
+  title_translated: string | null;
+  one_liner: string | null;
+  importance_score: number | null;
+  published_at: string | null;
+  fetched_at: string;
+  tags: ArticleTag[];
+  state: ArticleState;
+};
+export type WorkStatus = "pending" | "processing" | "completed" | "failed";
+export type Translation = {
+  status: WorkStatus | "not_requested" | "already_target_language";
+  target_lang: string;
+  segments_json: { index: number; original_md: string; translated_md: string }[];
+  translated_markdown: string | null;
+  completed_parts: number;
+  error_code: string | null;
+  error_message: string | null;
+};
+export type ArticleDetail = Article & {
+  author: string | null;
+  language: string | null;
+  original_url: string;
+  content_markdown: string;
+  enrichment: {
+    status: WorkStatus;
+    key_points: string[];
+    suggested_tags: string[];
+    error_message: string | null;
+  } | null;
+  translation: Translation;
+};
+export type ArticleSort = "published_desc" | "fetched_desc" | "importance_desc";
+export type ReaderFilters = {
+  q: string;
+  source_id: string;
+  group_id: string;
+  tag_ids: string;
+  is_read: string;
+  is_starred: string;
+};
+
+export const tagsKey = (userId: string) => ["tags", userId] as const;
+export const readerKey = (userId: string) => ["reader", userId] as const;
+export const readerLists = (userId: string) => [...readerKey(userId), "list"] as const;
+export const articleKey = (user: User, id: string) => [...readerKey(user.id), "article", user.preferred_lang, id] as const;
+
+export const tagQuery = (userId: string) => ({
+  queryKey: tagsKey(userId),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<Tag[]>("/tags", { signal }),
+  retry: false,
+});
+
+export function listQuery(user: User, filters: ReaderFilters, sort: ArticleSort, page: number, size: number) {
+  return {
+    queryKey: [...readerLists(user.id), user.preferred_lang, filters, sort, page, size],
+    queryFn: ({ signal }: { signal: AbortSignal }) => {
+      const params = new URLSearchParams({ sort, page: String(page), page_size: String(size) });
+      for (const [key, value] of Object.entries(filters)) {
+        if (value) params.set(key, value);
+      }
+      return api<Page<Article>>(`/articles?${params}`, { signal });
+    },
+    retry: false,
+  };
+}
+
+export const detailQuery = (user: User, id: string) => ({
+  queryKey: articleKey(user, id),
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<ArticleDetail>(`/articles/${id}`, { signal }),
+  retry: false,
+});
+
+export const readerSourcesQuery = (userId: string) => ({
+  queryKey: [...sourcesKey(userId), "reader"],
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    const sources: Source[] = [];
+    let page = 1;
+    while (true) {
+      const result = await api<Page<Source>>(`/sources?page_size=100&page=${page++}&sort=name_asc`, { signal });
+      sources.push(...result.items);
+      if (!result.has_next) return sources;
+    }
+  },
+  retry: false,
+});
+
+export function tagBranches(tags: Tag[], parent: string | null = null): Tag[] {
+  return tags.filter((tag) => tag.parent_id === parent);
+}
+
+export function tagOptions(tags: Tag[], parent: string | null = null, path = ""): { value: string; label: string }[] {
+  return tagBranches(tags, parent).flatMap((tag) => {
+    const label = path ? `${path} / ${tag.name}` : tag.name;
+    return [{ value: tag.id, label }, ...tagOptions(tags, tag.id, label)];
+  });
+}

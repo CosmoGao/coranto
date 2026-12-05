@@ -5,11 +5,16 @@ from urllib.parse import urlsplit
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from uuid6 import uuid7
 
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
-from app.models.sources import Article, Source
+from app.models.accounts import User
+from app.models.reader import ArticleEnrichment
+from app.models.sources import Article, Source, Subscription
 from app.schemas.sources import SearchSourceConfig
+from app.services.ai.language import DEFAULT_LANG, locale_key
+from app.services.ai.queue import AIQueueItem
 from app.services.ingest.extractor import (
     article_body,
     complete_feed_body,
@@ -241,9 +246,13 @@ async def capture_source(
     return captured
 
 
-async def save_articles(db: AsyncSession, source: Source, captured: Capture) -> int:
+async def save_articles(
+    db: AsyncSession,
+    source: Source,
+    captured: Capture,
+) -> tuple[int, list[AIQueueItem]]:
     if not captured.articles:
-        return 0
+        return 0, []
     hashes = {article["content_hash"] for article in captured.articles}
     seen = set(
         await db.scalars(
@@ -252,18 +261,33 @@ async def save_articles(db: AsyncSession, source: Source, captured: Capture) -> 
             )
         )
     )
-    new = 0
+    subscribers = select(User.preferred_lang).join(Subscription, Subscription.user_id == User.id)
+    subscribers = subscribers.where(
+        User.is_active, Subscription.source_id == source.id, Subscription.deleted_at.is_(None)
+    )
+    if source.owner_user_id is not None:
+        subscribers = subscribers.where(User.id == source.owner_user_id)
+    languages = sorted({locale_key(lang) for lang in await db.scalars(subscribers)})
+
+    new = []
     for data in captured.articles:
         if data["content_hash"] in seen:
             continue
-        db.add(
-            Article(
-                **data,
-                source_id=source.id,
-                visibility=source.visibility,
-                owner_user_id=source.owner_user_id,
-            )
+        article = Article(
+            id=uuid7(),
+            **data,
+            source_id=source.id,
+            visibility=source.visibility,
+            owner_user_id=source.owner_user_id,
         )
+        db.add(article)
         seen.add(data["content_hash"])
-        new += 1
-    return new
+        new.append(article.id)
+
+    if new:
+        await db.flush()
+    pending = [(article_id, lang) for article_id in new for lang in (languages or [DEFAULT_LANG])]
+    db.add_all(
+        ArticleEnrichment(article_id=article_id, target_lang=lang) for article_id, lang in pending
+    )
+    return len(new), pending

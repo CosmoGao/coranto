@@ -11,12 +11,13 @@ type OverlayProps = {
   children: ReactNode;
   trigger?: ReactElement;
   side?: "left" | "right";
+  className?: string;
   focusOnClose?: () => HTMLElement | null;
   focusOnOpen?: () => HTMLElement | null;
 };
 
 function Overlay({
-  open, onOpenChange, title, description, trigger, side, focusOnClose, focusOnOpen, children,
+  open, onOpenChange, title, description, trigger, side, focusOnClose, focusOnOpen, children, className = "",
 }: OverlayProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -24,7 +25,7 @@ function Overlay({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="overlay-backdrop" />
         <DialogPrimitive.Content
-          className={side ? "overlay-panel drawer" : "overlay-panel dialog"}
+          className={`overlay-panel ${side ? "drawer" : "dialog"} ${className}`}
           data-side={side}
           onOpenAutoFocus={(event) => {
             const target = focusOnOpen?.();

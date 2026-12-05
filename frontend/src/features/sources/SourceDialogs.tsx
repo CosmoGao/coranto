@@ -73,6 +73,7 @@ export function SubscriptionDialog({ close, focusOnClose, source, groups, saved 
   const [title, setTitle] = useState(sub.custom_title ?? "");
   const [group, setGroup] = useState(sub.group_id ?? "none");
   const [mute, setMute] = useState(sub.is_muted);
+  const [autoTranslate, setAutoTranslate] = useState(sub.auto_translate_full);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -83,7 +84,8 @@ export function SubscriptionDialog({ close, focusOnClose, source, groups, saved 
     setError("");
     try {
       await api("/subscriptions/" + sub.id, {
-        method: "PATCH", body: { custom_title: title.trim() || null, group_id: group === "none" ? null : group, is_muted: mute },
+        method: "PATCH", body: { custom_title: title.trim() || null, group_id: group === "none" ? null : group,
+          is_muted: mute, auto_translate_full: autoTranslate },
       });
       saved();
     } catch (error) {
@@ -106,6 +108,9 @@ export function SubscriptionDialog({ close, focusOnClose, source, groups, saved 
             options={[{ value: "none", label: "未分组" }, ...groups.map((item) => ({ value: item.id, label: item.name }))]} />}
         </Field>
         <Checkbox label="静默此订阅" checked={mute} onCheckedChange={(value) => setMute(value === true)} />
+        <Checkbox label="自动全文精翻" aria-describedby="auto-translate-help" checked={autoTranslate}
+          onCheckedChange={(value) => setAutoTranslate(value === true)} />
+        <p id="auto-translate-help" className="muted">开启后，新入库的外文文章会尝试自动全文翻译，消耗个人 Token 配额。</p>
       </form>
       <div className="form-actions">
         <Button variant="secondary" disabled={busy} onClick={close}>取消</Button>

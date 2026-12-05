@@ -43,6 +43,8 @@ function AccountActions({ user }: { user: User }) {
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
     query.removeQueries({ queryKey: ["sources"] });
+    query.removeQueries({ queryKey: ["reader"] });
+    query.removeQueries({ queryKey: ["tags"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({

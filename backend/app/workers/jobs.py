@@ -12,6 +12,7 @@ from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.sources import Article, JobRun, Source
 from app.schemas.sources import SearchSourceConfig
+from app.services.ai.queue import AIQueueItem, enqueue_ai
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
 from app.services.search_provider_service import adapter_for, enabled_provider
 from app.services.source_service import (
@@ -21,6 +22,8 @@ from app.services.source_service import (
     recent_runs,
     source_credentials,
 )
+from app.workers.ai_jobs import enrich_article_job as enrich_article_job
+from app.workers.ai_jobs import translate_article_job as translate_article_job
 
 RETRY_DELAYS = (30, 120, 300)
 FETCH_TIMEOUT = 90
@@ -162,7 +165,7 @@ async def _capture(ctx, source: Source) -> Capture:
 
 async def _finish(
     db: AsyncSession, snapshot: Source, run: JobRun, captured: Capture, error: AppError | None
-) -> int | None:
+) -> tuple[int | None, list[AIQueueItem]]:
     run = await db.get(JobRun, run.id)
     now = datetime.now(UTC)
     run.finished_at = now
@@ -176,9 +179,10 @@ async def _finish(
             source.next_fetch_at = min(source.next_fetch_at or now, now)
         run.status = "skipped"
         await db.commit()
-        return None
+        return None, []
 
     retry = None
+    pending = []
     interval = timedelta(minutes=source.fetch_interval_minutes)
     if error is not None:
         run.status = "failed"
@@ -195,7 +199,7 @@ async def _finish(
     else:
         run.status = "skipped" if captured.not_modified else "succeeded"
         run.items_fetched = captured.items_fetched
-        run.items_new = await save_articles(db, source, captured)
+        run.items_new, pending = await save_articles(db, source, captured)
         source.last_success_at = now
         source.last_error_summary = None
         source.consecutive_failures = 0
@@ -206,7 +210,7 @@ async def _finish(
         interval if retry is None else timedelta(seconds=retry) + RECOVERY_LEASE
     )
     await db.commit()
-    return retry
+    return retry, pending
 
 
 async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
@@ -239,7 +243,8 @@ async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
             # 上游库的错误可能含正文、请求 URL 或凭据值。
             error = AppError(502, "FETCH_FAILED", "处理上游数据时发生错误。")
         async with ctx["sessions"]() as db:
-            retry = await _finish(db, source, run, captured, error)
+            retry, pending = await _finish(db, source, run, captured, error)
+        await enqueue_ai(ctx["redis"], "enrich", pending)
         if retry is not None:
             raise Retry(defer=retry)
     finally:

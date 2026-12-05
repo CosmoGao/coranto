@@ -1,0 +1,37 @@
+import type { Page } from "./sources";
+
+export type LLMProvider = {
+  id: string;
+  name: string;
+  base_url: string;
+  light_model: string;
+  reasoning_model: string;
+  embedding_model: string | null;
+  max_context_tokens: number;
+  is_default: boolean;
+  is_enabled: boolean;
+  credential_configured: boolean;
+  credential_updated_at: string | null;
+};
+export type UsageTask = "enrich" | "translate_full" | "report_direct" | "report_map" | "report_reduce" | "health_check";
+export type UsageTier = "light" | "reasoning";
+export type UsageScope = "user" | "system_shared";
+type UsageBucket = {
+  user_id: string | null;
+  billed_scope: UsageScope;
+  task_type: UsageTask;
+  model_tier: UsageTier;
+};
+type TokenCounts = { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+type UsageTotals = TokenCounts & { calls: number; errors: number; quota_blocked: number };
+export type UsageEntry = UsageBucket & TokenCounts & {
+  id: string;
+  model_name: string;
+  status: "ok" | "error" | "quota_blocked";
+  latency_ms: number | null;
+  created_at: string;
+};
+export type UsagePage = Page<UsageEntry> & {
+  summary: UsageTotals;
+  groups: (UsageBucket & UsageTotals & { day: string })[];
+};

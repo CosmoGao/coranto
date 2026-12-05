@@ -1,0 +1,221 @@
+from uuid import UUID
+
+from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from app.core.errors import AppError
+from app.models.accounts import User
+from app.models.reader import ArticleEnrichment, ArticleTag, Tag
+from app.models.sources import Article, Source, Subscription, UserArticleState
+from app.schemas.reader import (
+    ArticleFilter,
+    ArticleListItem,
+    ArticleSort,
+    ArticleState,
+    ArticleStatePatch,
+)
+from app.schemas.sources import Page
+from app.services.ai.language import locale_key
+from app.services.source_service import article_scope
+from app.services.tag_service import article_tags
+
+S = UserArticleState
+
+
+def _not_found() -> AppError:
+    return AppError(404, "NOT_FOUND", "找不到指定文章，请确认信息源仍在订阅中。")
+
+
+def _rows(user: User):
+    return (
+        select(
+            Article, func.coalesce(Subscription.custom_title, Source.title), ArticleEnrichment, S
+        )
+        .join(Source, Source.id == Article.source_id)
+        .join(
+            Subscription,
+            and_(
+                Subscription.user_id == user.id,
+                Subscription.source_id == Article.source_id,
+                Subscription.deleted_at.is_(None),
+            ),
+        )
+        .outerjoin(
+            ArticleEnrichment,
+            and_(
+                ArticleEnrichment.article_id == Article.id,
+                ArticleEnrichment.target_lang == locale_key(user.preferred_lang),
+            ),
+        )
+        .outerjoin(S, and_(S.user_id == user.id, S.article_id == Article.id))
+        .where(article_scope(user.id), Source.deleted_at.is_(None))
+    )
+
+
+def _filtered(user: User, filters: ArticleFilter):
+    query = _rows(user)
+    if filters.source_id:
+        query = query.where(Article.source_id.in_(filters.source_id))
+    if filters.group_id:
+        query = query.where(Subscription.group_id == filters.group_id)
+    if filters.tag_ids:
+        tagged = (
+            select(ArticleTag.article_id)
+            .join(Tag, Tag.id == ArticleTag.tag_id)
+            .where(
+                ArticleTag.article_id == Article.id,
+                ArticleTag.user_id == user.id,
+                Tag.user_id == user.id,
+                Tag.id.in_(filters.tag_ids),
+            )
+        )
+        query = query.where(tagged.exists())
+    if filters.is_read is not None:
+        query = query.where(S.is_read.is_(True) if filters.is_read else S.is_read.is_not(True))
+    if filters.is_starred is not None:
+        query = query.where(
+            S.is_starred.is_(True) if filters.is_starred else S.is_starred.is_not(True)
+        )
+    if term := filters.q.strip():
+        query = query.where(
+            or_(
+                *[
+                    column.icontains(term, autoescape=True)
+                    for column in (
+                        Article.title,
+                        ArticleEnrichment.title_translated,
+                        ArticleEnrichment.one_liner,
+                        Article.content_text,
+                    )
+                ]
+            )
+        )
+    return query
+
+
+async def article_row(db: AsyncSession, user: User, article_id: UUID):
+    row = (await db.execute(_rows(user).where(Article.id == article_id))).one_or_none()
+    if row is None:
+        raise _not_found()
+    return row
+
+
+def item_view(row, tags) -> ArticleListItem:
+    article, source_title, enriched, state = row
+    return ArticleListItem(
+        id=article.id,
+        source_id=article.source_id,
+        source_title=source_title,
+        title=article.title,
+        title_translated=enriched.title_translated if enriched else None,
+        one_liner=enriched.one_liner if enriched else None,
+        importance_score=enriched.importance_score if enriched else None,
+        published_at=article.published_at,
+        fetched_at=article.fetched_at,
+        state=ArticleState.model_validate(state) if state else ArticleState(),
+        tags=tags,
+    )
+
+
+async def list_articles(
+    db: AsyncSession,
+    user: User,
+    filters: ArticleFilter,
+    sort: ArticleSort,
+    page: int,
+    page_size: int,
+) -> Page[ArticleListItem]:
+    query = _filtered(user, filters)
+    published = func.coalesce(Article.published_at, Article.fetched_at).desc()
+    orders = {
+        "published_desc": (published,),
+        "fetched_desc": (Article.fetched_at.desc(),),
+        "importance_desc": (ArticleEnrichment.importance_score.desc().nulls_last(), published),
+    }
+    total = await db.scalar(query.with_only_columns(func.count(), maintain_column_froms=True)) or 0
+    rows = (
+        await db.execute(
+            query.options(
+                load_only(
+                    Article.id,
+                    Article.source_id,
+                    Article.title,
+                    Article.published_at,
+                    Article.fetched_at,
+                )
+            )
+            .order_by(*orders[sort], Article.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    tags = await article_tags(db, user.id, [article.id for article, *_ in rows])
+    return Page(
+        items=[item_view(row, tags.get(row[0].id, [])) for row in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        has_next=page * page_size < total,
+    )
+
+
+def _state_write(user_id: UUID, ids, data: ArticleStatePatch):
+    fields = ["user_id", "article_id", "updated_at"]
+    values = [literal(user_id), Article.id, func.now()]
+    changes = {"updated_at": func.now()}
+    if data.is_read is not None:
+        fields.extend(("is_read", "read_at"))
+        values.extend(
+            (
+                literal(data.is_read, Boolean),
+                func.now() if data.is_read else literal(None, DateTime),
+            )
+        )
+        changes["is_read"] = data.is_read
+        if data.is_read:
+            changes["read_at"] = func.coalesce(S.read_at, func.now())
+    if data.is_starred is not None:
+        fields.extend(("is_starred", "starred_at"))
+        values.extend(
+            (
+                literal(data.is_starred, Boolean),
+                func.now() if data.is_starred else literal(None, DateTime),
+            )
+        )
+        changes["is_starred"] = data.is_starred
+        changes["starred_at"] = func.coalesce(S.starred_at, func.now()) if data.is_starred else None
+    if "note" in data.model_fields_set:
+        fields.append("note")
+        values.append(literal(data.note, Text))
+        changes["note"] = data.note
+    return (
+        insert(S)
+        .from_select(fields, ids.with_only_columns(*values).order_by(Article.id))
+        .on_conflict_do_update(
+            index_elements=["user_id", "article_id"],
+            set_=changes,
+        )
+    )
+
+
+async def write_states(
+    db: AsyncSession,
+    user: User,
+    data: ArticleStatePatch,
+    *,
+    article_ids: list[UUID] | None = None,
+    filters: ArticleFilter | None = None,
+) -> int:
+    ids = _filtered(user, filters or ArticleFilter())
+    if article_ids is not None:
+        selections = set(article_ids)
+        ids = ids.where(Article.id.in_(selections))
+        found = await db.scalar(ids.with_only_columns(func.count(), maintain_column_froms=True))
+        if found != len(selections):
+            raise _not_found()
+    # 一次只写当前查询可见的文章，且只更新调用方明确修改的阅读态字段。
+    result = await db.execute(_state_write(user.id, ids, data))
+    await db.commit()
+    return result.rowcount

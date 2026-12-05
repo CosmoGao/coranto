@@ -1,0 +1,134 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import Field
+
+from app.core.db import DB
+from app.core.errors import AppError
+from app.core.security import SignedIn
+from app.models.sources import UserArticleState
+from app.schemas.reader import (
+    ArticleDetail,
+    ArticleFilter,
+    ArticleListItem,
+    ArticleSort,
+    ArticleState,
+    ArticleStatePatch,
+    ArticleTagPatch,
+    ArticleTagView,
+    BatchStatePatch,
+    EnrichmentView,
+    TranslationView,
+)
+from app.schemas.sources import Page
+from app.services.ai.language import locale_key
+from app.services.ai.queue import enqueue_ai
+from app.services.ai.quota import Quota
+from app.services.ai.translator import get_translation, request_translation, translation_view
+from app.services.article_service import article_row, item_view, list_articles, write_states
+from app.services.tag_service import article_tags, replace_article_tags
+
+router = APIRouter(prefix="/articles", tags=["articles"])
+
+
+class ArticleQuery(ArticleFilter):
+    sort: ArticleSort = "published_desc"
+    page: Annotated[int, Field(ge=1, le=2**31 - 1)] = 1
+    page_size: Annotated[int, Field(ge=1, le=100)] = 20
+
+
+@router.get("")
+async def list_items(
+    filters: Annotated[ArticleQuery, Query()],
+    identity: SignedIn,
+    db: DB,
+) -> Page[ArticleListItem]:
+    if filters.page_size not in (20, 50, 100):
+        raise AppError(422, "VALIDATION_ERROR", "每页条数须为 20、50 或 100。")
+    return await list_articles(
+        db, identity.user, filters, filters.sort, filters.page, filters.page_size
+    )
+
+
+@router.post("/batch-state")
+async def batch_state(data: BatchStatePatch, identity: SignedIn, db: DB) -> dict[str, int]:
+    count = await write_states(
+        db,
+        identity.user,
+        data,
+        article_ids=data.article_ids,
+        filters=data.filters,
+    )
+    return {"updated": count}
+
+
+@router.get("/{article_id}")
+async def detail(article_id: UUID, identity: SignedIn, db: DB) -> ArticleDetail:
+    row = await article_row(db, identity.user, article_id)
+    article, _, enrichment, _ = row
+    lang = locale_key(identity.user.preferred_lang)
+    translation = await get_translation(db, article_id, lang)
+    tags = await article_tags(db, identity.user.id, [article_id])
+    return ArticleDetail(
+        **item_view(row, tags.get(article_id, [])).model_dump(),
+        original_url=article.original_url,
+        author=article.author,
+        language=article.language,
+        content_markdown=article.content_markdown,
+        enrichment=EnrichmentView.model_validate(enrichment) if enrichment else None,
+        translation=translation_view(article, lang, translation),
+    )
+
+
+@router.patch("/{article_id}/state")
+async def update_state(
+    article_id: UUID,
+    data: ArticleStatePatch,
+    identity: SignedIn,
+    db: DB,
+) -> ArticleState:
+    if await write_states(db, identity.user, data, article_ids=[article_id]) == 0:
+        raise AppError(404, "NOT_FOUND", "找不到指定文章。")
+    state = await db.get(UserArticleState, (identity.user.id, article_id))
+    return ArticleState.model_validate(state)
+
+
+@router.put("/{article_id}/tags")
+async def edit_tags(
+    article_id: UUID,
+    data: ArticleTagPatch,
+    identity: SignedIn,
+    db: DB,
+) -> list[ArticleTagView]:
+    _, _, enrichment, _ = await article_row(db, identity.user, article_id)
+    suggestions = enrichment.suggested_tags if enrichment else []
+    return await replace_article_tags(db, identity.user.id, article_id, data, suggestions)
+
+
+@router.post("/{article_id}/translate", responses={202: {"model": TranslationView}})
+async def translate_request(
+    article_id: UUID,
+    identity: SignedIn,
+    db: DB,
+    request: Request,
+    response: Response,
+) -> TranslationView:
+    article, *_ = await article_row(db, identity.user, article_id)
+    state = request.app.state
+    result, dispatch = await request_translation(
+        db, article, identity.user, Quota(state.sessions, state.settings)
+    )
+    await db.commit()
+    if dispatch:
+        await enqueue_ai(state.redis, "translate", [(article_id, result.target_lang)])
+    if result.status in {"pending", "processing"}:
+        response.status_code = 202
+    return result
+
+
+@router.get("/{article_id}/translation")
+async def translation_status(article_id: UUID, identity: SignedIn, db: DB) -> TranslationView:
+    article, *_ = await article_row(db, identity.user, article_id)
+    lang = locale_key(identity.user.preferred_lang)
+    return translation_view(article, lang, await get_translation(db, article_id, lang))

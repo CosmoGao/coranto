@@ -1,0 +1,311 @@
+import AxeBuilder from "@axe-core/playwright";
+import { chromium, expect, test, type Page, type TestInfo } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+
+const FIXTURE = "local-llm-fixture-credential";
+
+async function photo(page: Page, info: TestInfo, name: string) {
+  await mkdir(info.outputPath("screenshots"), { recursive: true });
+  await page.screenshot({ path: info.outputPath("screenshots", name + ".png"), animations: "disabled" });
+}
+
+async function scan(page: Page) {
+  const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(violations.map(({ id, nodes }) => ({ id, nodes: nodes.map((node) => node.target) }))).toEqual([]);
+}
+
+async function checkLayout(page: Page, longReader = false) {
+  const layout = await page.evaluate((reader) => {
+    const main = document.querySelector("main")!;
+    const list = document.querySelector(".reader-list");
+    const scroller = reader && list ? list : main;
+    const header = document.querySelector(innerWidth < 1200 ? ".mobile-header" : ".sidebar-brand")!;
+    const before = header.getBoundingClientRect().top;
+    scroller.scrollTop = scroller.scrollHeight;
+    const scrollTop = scroller.scrollTop;
+    const shift = header.getBoundingClientRect().top - before;
+    scroller.scrollTop = 0;
+    return {
+      width: innerWidth, documentWidth: document.documentElement.scrollWidth,
+      contentWidth: main.scrollWidth, mainWidth: main.clientWidth,
+      bodyOverflow: getComputedStyle(document.body).overflowY, shift, scrollTop,
+      foreignScroll: document.scrollingElement?.scrollTop,
+      mainOverflow: getComputedStyle(main).overflowY,
+    };
+  }, longReader);
+  expect(layout.documentWidth).toBeLessThanOrEqual(layout.width + 1);
+  expect(layout.contentWidth).toBeLessThanOrEqual(layout.mainWidth + 1);
+  expect(layout.bodyOverflow).toBe("hidden");
+  expect(layout.shift).toBe(0);
+  expect(layout.foreignScroll).toBe(0);
+  if (longReader) {
+    expect(layout.mainOverflow).toBe("hidden");
+    expect(layout.scrollTop).toBeGreaterThan(0);
+  }
+}
+
+async function selectOption(page: Page, label: string, value: string) {
+  await page.getByRole("combobox", { name: label }).click();
+  await page.getByRole("option", { name: value, exact: true }).click();
+}
+
+
+async function nativeZoom(page: Page, baseURL: string, articlePath: string, info: TestInfo) {
+  const extension = info.outputPath("zoom-extension");
+  await mkdir(extension, { recursive: true });
+  await writeFile(extension + "/manifest.json", JSON.stringify({
+    name: "Coranto 阅读器缩放验收", version: "1.0", manifest_version: 3, permissions: ["tabs"],
+    background: { service_worker: "worker.js" },
+  }));
+  await writeFile(extension + "/worker.js", "chrome.runtime.onInstalled.addListener(() => {});");
+  const browser = await chromium.launchPersistentContext("", {
+    channel: "chromium", viewport: null,
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--window-size=1440,960"],
+  });
+  try {
+    await browser.addCookies(await page.context().cookies());
+    const zoomed = browser.pages()[0];
+    await zoomed.goto(baseURL + articlePath);
+    await expect(zoomed.getByRole("heading", { name: "观测台现场笔记 01" })).toBeVisible();
+    const extensionWorker = browser.serviceWorkers()[0] ?? await browser.waitForEvent("serviceworker");
+    const initial = await zoomed.evaluate(() => ({ width: innerWidth, ratio: devicePixelRatio }));
+    for (const factor of [2, 4]) {
+      await extensionWorker.evaluate(async ({ baseURL, factor }) => {
+        const { chrome } = globalThis as unknown as { chrome: { tabs: {
+          query: (options: object) => Promise<{ id: number; url?: string }[]>;
+          setZoom: (id: number, factor: number) => Promise<void>;
+        } } };
+        const target = (await chrome.tabs.query({})).find((tab) => tab.url?.startsWith(baseURL));
+        if (!target) throw new Error("缺少缩放验收页面");
+        await chrome.tabs.setZoom(target.id, factor);
+      }, { baseURL, factor });
+      await expect.poll(() => zoomed.evaluate(() => devicePixelRatio)).toBeCloseTo(initial.ratio * factor);
+      expect(Math.abs(await zoomed.evaluate(() => innerWidth) - initial.width / factor)).toBeLessThan(3);
+      await checkLayout(zoomed, true);
+      const drawer = zoomed.getByRole("dialog", { name: "文章详情" });
+      await expect(drawer.getByRole("heading", { name: "观测台现场笔记 01" })).toBeVisible();
+      await drawer.getByRole("button", { name: "双语对照", exact: true }).click();
+      await expect(drawer.locator(".reader-segment").first()).toContainText("观测记录译文");
+      for (const theme of ["light", "dark"] as const) {
+        await zoomed.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+        const capture = await browser.newCDPSession(zoomed);
+        const { data } = await capture.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+        await writeFile(info.outputPath("screenshots", "reader-" + theme + "-" + factor + "x.png"), Buffer.from(data, "base64"));
+        await capture.detach();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+test("模型配置、个人标签、异步翻译和阅读器响应式验收", async ({ page, baseURL }, info) => {
+  test.skip(process.env.CORANTO_READER_FIXTURES !== "1", "需启动独立数据库、Worker 和本地模型夹具。");
+  const origin = { Origin: baseURL! };
+  page.setDefaultTimeout(8000);
+  await page.goto("/login");
+  await page.getByLabel("邮箱或用户名").fill("fixture-reader");
+  await page.getByLabel(/^密码/).fill("fixture-reader-password");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "阅读器", exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "系统管理" }).click();
+  await page.getByRole("tab", { name: "LLM Provider 配置" }).click();
+  await expect(page.getByText("暂无模型服务")).toBeVisible();
+  await page.getByRole("button", { name: "新建模型服务" }).click();
+  await page.getByLabel("名称").fill("本地模型验收");
+  await page.getByLabel("API Base URL").fill(process.env.CORANTO_E2E_LLM_URL!);
+  await page.getByLabel("轻量模型").fill("fixture-light");
+  await page.getByLabel("推理模型").fill("fixture-reasoning");
+  await page.getByLabel("API Key").fill(FIXTURE);
+  await page.getByRole("checkbox", { name: "设为全局默认" }).check();
+  await page.getByRole("button", { name: "保存模型服务" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("凭据已配置", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "编辑 本地模型验收" }).click();
+  await expect(page.getByLabel("API Key")).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "编辑 本地模型验收" })).toBeFocused();
+  await page.getByRole("button", { name: "测试连接" }).click();
+  await expect(page.getByText(/连接成功/)).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(FIXTURE);
+  await page.getByRole("tab", { name: "Token 用量审计" }).click();
+  await selectOption(page, "任务类型", "连通测试");
+  await selectOption(page, "模型档位", "轻量");
+  await page.getByRole("button", { name: "应用", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "17 / 6 / 23", exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "标签管理" }).click();
+  await expect(page.getByText("暂无个人标签")).toBeVisible();
+  await selectOption(page, "AI 打标偏好", "仅匹配已有标签");
+  async function createTag(name: string, parent?: string) {
+    await page.getByRole("button", { name: "新建标签" }).click();
+    await page.getByLabel("标签名称").fill(name);
+    if (parent) await selectOption(page, "父标签", parent);
+    await page.getByRole("button", { name: "保存标签" }).click();
+    await expect(page.getByRole("button", { name: "编辑 " + name })).toBeVisible();
+  }
+  await createTag("研究资料");
+  await page.getByRole("button", { name: "编辑 研究资料" }).click();
+  await page.getByLabel("标签名称").fill("观测资料");
+  await page.getByRole("button", { name: "保存标签" }).click();
+  await createTag("观测日志", "观测资料");
+  await createTag("归档");
+  await page.getByRole("button", { name: "合并 观测日志" }).click();
+  await selectOption(page, "合并到", "归档");
+  await page.getByRole("dialog").getByRole("button", { name: "合并标签", exact: true }).click();
+  await expect(page.getByRole("button", { name: "编辑 观测日志" })).toHaveCount(0);
+  await page.getByRole("button", { name: "删除 观测资料" }).click();
+  await expect(page.getByRole("button", { name: "取消", exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "删除标签", exact: true }).click();
+  await expect(page.getByRole("button", { name: "编辑 观测资料" })).toHaveCount(0);
+
+  await page.getByRole("link", { name: "信息源", exact: true }).click();
+  await page.getByRole("button", { name: "订阅设置" }).click();
+  await page.getByRole("checkbox", { name: "自动全文精翻" }).check();
+  const subResponse = page.waitForResponse((response) =>
+    /\/subscriptions\/[a-f\d-]+$/i.test(response.url()) && response.request().method() === "PATCH");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  expect((await (await subResponse).json()).auto_translate_full).toBe(true);
+
+  await page.getByRole("link", { name: "阅读器", exact: true }).click();
+  const list = page.getByRole("region", { name: "文章列表" });
+  await expect(list.getByText("共 25 篇")).toBeVisible();
+  const first = list.getByRole("button", { name: /观测台现场笔记 01/ });
+  await first.focus();
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("region", { name: "文章详情" });
+  await expect(detail.getByRole("heading", { name: "观测台现场笔记 01", exact: true })).toBeVisible();
+  const articlePath = new URL(page.url()).pathname + new URL(page.url()).search;
+  await expect(detail.locator("[data-fixture-raw]")).toHaveCount(0);
+  await expect(detail.getByRole("table")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(detail.getByRole("heading", { name: "观测台现场笔记 02", exact: true })).toBeVisible();
+  await page.keyboard.press("k");
+  await expect(detail.getByRole("heading", { name: "观测台现场笔记 01", exact: true })).toBeVisible();
+  await page.keyboard.press("m");
+  await expect(detail.getByRole("button", { name: "标为未读", exact: true })).toBeVisible();
+  await page.keyboard.press("s");
+  await expect(detail.getByRole("button", { name: "取消收藏", exact: true })).toBeVisible();
+  const search = page.getByRole("textbox", { name: "搜索文章" });
+  await search.focus();
+  await page.keyboard.type("j");
+  await expect(search).toHaveValue("j");
+  await expect(page).toHaveURL(new RegExp(articlePath.replace(/[?]/g, "\\?") + "$"));
+  await search.clear();
+  await first.focus();
+  await page.keyboard.press("t");
+  await expect(page.getByRole("dialog", { name: "编辑文章标签" })).toBeVisible();
+  await page.keyboard.press("s");
+  await page.getByRole("checkbox", { name: "归档", exact: true }).check();
+  await page.getByRole("button", { name: "保存标签" }).click();
+  await expect(detail.getByLabel("当前标签").getByText("归档")).toBeVisible();
+  await expect(detail.getByRole("button", { name: "取消收藏", exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "采纳 天文" }).click();
+  await expect(detail.getByLabel("当前标签").getByText("天文")).toBeVisible();
+
+  await detail.getByRole("button", { name: "全文翻译", exact: true }).click();
+  await expect(detail.getByRole("status").filter({ hasText: /全文翻译已排队|正在翻译全文/ })).toBeVisible();
+  await expect(detail.getByRole("button", { name: "译文", exact: true })).toBeEnabled({ timeout: 20_000 });
+  await detail.getByRole("button", { name: "译文", exact: true }).click();
+  await expect(detail.getByText("观测记录译文，第 1 段。")).toBeVisible();
+  await detail.getByRole("button", { name: "双语对照", exact: true }).click();
+  await expect(detail.locator(".reader-segment").first()).toContainText("Field report");
+  await expect(detail.locator(".reader-segment").first()).toContainText("观测记录译文");
+  await scan(page);
+
+  await list.getByRole("checkbox", { name: /选择 观测台现场笔记 02/ }).check();
+  await list.getByRole("button", { name: "应用到已选" }).click();
+  await expect(page.getByText("已更新 1 篇文章")).toBeVisible();
+  await search.fill("无匹配搜索项");
+  await search.press("Enter");
+  await expect(list.getByText("没有匹配的文章")).toBeVisible();
+  await list.getByRole("button", { name: "清除筛选" }).click();
+  await expect(list.getByText("共 25 篇")).toBeVisible();
+
+  await page.route("**/api/v1/articles?*", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await route.fulfill({ status: 503, json: { error: { code: "REQUEST_ERROR", message: "本地夹具暂不可用。" } } });
+  });
+  await page.goto("/reader");
+  await expect(page.getByText("正在加载文章…", { exact: true })).toBeVisible();
+  await expect(page.getByText("无法加载文章", { exact: true })).toBeVisible();
+  await page.unroute("**/api/v1/articles?*");
+  await list.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(list.getByText("共 25 篇")).toBeVisible();
+
+  for (const theme of ["light", "dark"] as const) {
+    const response = await page.request.patch("/api/v1/auth/me/preferences", {
+      data: { theme_preference: theme }, headers: origin,
+    });
+    expect(response.ok()).toBe(true);
+    for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 800]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(width >= 1200 ? articlePath : "/reader");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(list.getByText("共 25 篇")).toBeVisible();
+      await checkLayout(page, true);
+      if (width >= 1200) {
+        await detail.getByRole("button", { name: "双语对照", exact: true }).click();
+        await detail.getByRole("button", { name: "原文", exact: true }).click();
+      }
+      await photo(page, info, "reader-" + theme + "-" + width);
+      if (width === 1440) await scan(page);
+      if (width < 1200) {
+        await page.getByRole("button", { name: "筛选与来源" }).click();
+        await expect(page.getByRole("dialog", { name: "筛选与来源" }).getByText("科学观察")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("button", { name: "筛选与来源" })).toBeFocused();
+        await first.click();
+        const drawer = page.getByRole("dialog", { name: "文章详情" });
+        await expect(drawer.getByRole("heading", { name: "观测台现场笔记 01" })).toBeVisible();
+        const box = (await drawer.boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(width + 1);
+        if (width < 768) expect(box.width).toBeGreaterThanOrEqual(width - 1);
+        await drawer.getByRole("button", { name: "双语对照", exact: true }).click();
+        await expect(drawer.locator(".reader-segment").first()).toContainText("观测记录译文");
+        await photo(page, info, "detail-" + theme + "-" + width);
+        if (width === 390) await scan(page);
+        await page.keyboard.press("Escape");
+        await expect(drawer).toHaveCount(0);
+        await expect(first).toBeFocused();
+      }
+      await page.goto("/tags");
+      await expect(page.getByRole("heading", { name: "标签管理" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "编辑 天文" })).toBeVisible();
+      await checkLayout(page);
+      await photo(page, info, "tags-" + theme + "-" + width);
+      if (width === 390) await scan(page);
+      await page.goto("/admin?tab=llm-providers");
+      await expect(page.getByRole("heading", { name: "LLM Provider 配置" })).toBeVisible();
+      await expect(page.getByText("本地模型验收", { exact: true })).toBeVisible();
+      await checkLayout(page);
+      await photo(page, info, "provider-" + theme + "-" + width);
+      if (width < 768) {
+        const probe = page.getByRole("button", { name: "测试连接", exact: true });
+        await probe.scrollIntoViewIfNeeded();
+        const bounds = (await probe.boundingBox())!;
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+        await photo(page, info, "provider-actions-" + theme + "-" + width);
+      }
+      if (width === 390) await scan(page);
+      await page.goto("/admin?tab=llm-usage");
+      await expect(page.getByRole("heading", { name: "Token 用量审计" })).toBeVisible();
+      await expect(page.getByRole("cell", { name: /全文翻译/ }).first()).toBeVisible();
+      await checkLayout(page);
+      await photo(page, info, "usage-" + theme + "-" + width);
+      if (width <= 390) {
+        const usageLog = page.getByRole("region", { name: "用量记录" });
+        await usageLog.scrollIntoViewIfNeeded();
+        expect(await usageLog.evaluate((element) => {
+          element.scrollLeft = element.scrollWidth;
+          return element.scrollLeft;
+        })).toBeGreaterThan(0);
+        await photo(page, info, "usage-records-" + theme + "-" + width);
+      }
+      if (width === 1440 || width === 390) await scan(page);
+    }
+  }
+  await nativeZoom(page, baseURL!, articlePath, info);
+});

@@ -12,6 +12,8 @@ import { useToast } from "../../components/ui/Feedback";
 import { Input, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
+import { LLMProviders } from "./LLMProviders";
+import { LLMUsage } from "./LLMUsage";
 import { SearchProviders } from "./SearchProviders";
 import { UserEditor } from "./UserEditor";
 
@@ -58,14 +60,16 @@ function AccountName({ user }: { user: User }) {
 const TABS = [
   { value: "users", label: "用户与日配额" },
   { value: "search-providers", label: "Search Provider 配置" },
+  { value: "llm-providers", label: "LLM Provider 配置" },
+  { value: "llm-usage", label: "Token 用量审计" },
 ] as const;
 
 export function AdminPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
-  const selected = params.get("tab") === "search-providers" ? 1 : 0;
+  const selected = Math.max(0, TABS.findIndex(({ value }) => value === params.get("tab")));
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   function select(index: number) {
-    setParams(index === 1 ? { tab: TABS[1].value } : {}, { replace: true });
+    setParams(index ? { tab: TABS[index].value } : {}, { replace: true });
   }
   function keyOnTab(event: KeyboardEvent, index: number) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -90,6 +94,12 @@ export function AdminPage({ user }: { user: User }) {
       </div>
       <div role="tabpanel" id="admin-panel-search-providers" aria-labelledby="admin-tab-search-providers" hidden={selected !== 1}>
         {selected === 1 && <SearchProviders userId={user.id} />}
+      </div>
+      <div role="tabpanel" id="admin-panel-llm-providers" aria-labelledby="admin-tab-llm-providers" hidden={selected !== 2}>
+        {selected === 2 && <LLMProviders userId={user.id} />}
+      </div>
+      <div role="tabpanel" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage" hidden={selected !== 3}>
+        {selected === 3 && <LLMUsage userId={user.id} />}
       </div>
     </div>
   );
