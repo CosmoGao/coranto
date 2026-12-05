@@ -255,6 +255,7 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
       if (width === 1440 || width === 320) await scan(page);
     }
     await page.goto("/sources/new");
+    await expect(page.getByRole("heading", { name: "新增信息源", exact: true })).toBeVisible();
     for (const value of ["light", "dark"] as const) {
       await setTheme(page, value);
       await checkFormLayout(page);
@@ -285,6 +286,7 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
   await expect(opener).toBeFocused();
 
   await page.goto("/admin?tab=search-providers");
+  await expect(page.getByRole("heading", { name: "Search Provider 配置", exact: true })).toBeVisible();
   for (const value of ["light", "dark"] as const) {
     await setTheme(page, value);
     await photo(page, info, "providers-1440-" + value);
