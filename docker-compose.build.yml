@@ -1,0 +1,16 @@
+x-local-backend: &local-backend
+  image: ${COMPOSE_PROJECT_NAME:-coranto}-backend:local
+  build:
+    context: ./backend
+
+services:
+  backend:
+    <<: *local-backend
+  worker:
+    <<: *local-backend
+    pull_policy: never
+  web:
+    image: ${COMPOSE_PROJECT_NAME:-coranto}-web:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile

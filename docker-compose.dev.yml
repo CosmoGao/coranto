@@ -1,21 +1,28 @@
+x-local-backend: &local-backend
+  image: ${COMPOSE_PROJECT_NAME:-coranto}-backend:local
+  build:
+    context: ./backend
+  environment:
+    CORANTO_ENV: development
+  volumes:
+    - ./backend/app:/app/app:ro
+
 services:
   postgres:
     ports: ["127.0.0.1:${CORANTO_DEV_POSTGRES_PORT:-5432}:5432"]
   redis:
     ports: ["127.0.0.1:${CORANTO_DEV_REDIS_PORT:-6379}:6379"]
   backend:
+    <<: *local-backend
     command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --reload --no-access-log"]
-    environment:
-      CORANTO_ENV: development
-    volumes:
-      - ./backend/app:/app/app:ro
   worker:
-    environment:
-      CORANTO_ENV: development
-    volumes:
-      - ./backend/app:/app/app:ro
+    <<: *local-backend
+    pull_policy: never
   web:
+    image: ${COMPOSE_PROJECT_NAME:-coranto}-web:dev
     build:
+      context: .
+      dockerfile: frontend/Dockerfile
       target: build
     command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "80", "--strictPort"]
     environment:

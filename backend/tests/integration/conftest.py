@@ -38,7 +38,9 @@ async def app():
             database_url=url,
             redis_url=test_redis,
             coranto_secret_key=secret,
-            coranto_allowed_origins=f"{ORIGIN},https://localhost",
+            coranto_allowed_origins=(
+                f"{ORIGIN},https://coranto.example.com:443,https://coranto.example.com:5443"
+            ),
         )
         process = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -68,12 +70,12 @@ async def app():
 
 @pytest.fixture
 def new_client(app):
-    def make(*, https=False):
+    def make(*, origin=ORIGIN):
         fake_ip = f"fixture-{uuid4().hex}"
         return AsyncClient(
             transport=ASGITransport(app=app, client=(fake_ip, 12345)),
-            base_url="https://localhost" if https else ORIGIN,
-            headers={"Origin": "https://localhost" if https else ORIGIN},
+            base_url=origin,
+            headers={"Origin": origin},
         )
 
     return make

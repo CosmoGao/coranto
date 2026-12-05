@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -88,3 +90,128 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
+
+  docker-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: 校验生产、源码构建和热更新 Compose 配置
+        run: |
+          docker compose --env-file .env.example config >/dev/null
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.build.yml config >/dev/null
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.dev.yml config >/dev/null
+      - name: 构建并验证双镜像
+        shell: bash
+        run: |
+          commit=$(git rev-parse HEAD)
+          docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-backend ./backend
+          docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -f frontend/Dockerfile -t coranto-web .
+          docker run --rm coranto-backend python -c '
+          import sys
+          from app.core.buildinfo import BUILD_INFO_PATH, BuildInfo, get_build_info
+
+          assert get_build_info() == BuildInfo("ci", sys.argv[1])
+          assert BUILD_INFO_PATH.stat().st_mode & 0o777 == 0o444
+          ' "${commit:0:7}"
+          docker run --rm coranto-web nginx -t
+
+  publish:
+    if: github.event_name == 'push' && !github.event.deleted
+    needs: [frontend-standard-check, backend-ci, frontend-ci, docker-check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: coranto-publish-${{ github.ref_type }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 解析版本和镜像标签
+        id: version
+        shell: bash
+        run: |
+          commit=$(git rev-parse HEAD)
+          release_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            version=main
+            is_release=false
+            tags=(main "sha-${commit:0:7}")
+          elif [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" =~ $release_pattern ]]; then
+            version="$GITHUB_REF_NAME"
+            is_release=true
+            minor="${version%.*}"
+            tags=("$version" "${minor#v}" latest)
+          else
+            printf 'publish=false\nis_release=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            printf 'publish=true\nis_release=%s\nversion=%s\ncommit=%s\n' "$is_release" "$version" "$commit"
+            for image in backend web; do
+              printf '%s_tags<<EOF\n' "$image"
+              printf "ghcr.io/cosmogao/coranto-$image:%s\n" "${tags[@]}"
+              printf 'EOF\n'
+            done
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        if: steps.version.outputs.publish == 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.version.outputs.publish == 'true'
+      - uses: docker/login-action@v3
+        if: steps.version.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: 发布后端与 Worker 共用镜像
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.backend_tags }}
+          build-args: |
+            CORANTO_VERSION=${{ steps.version.outputs.version }}
+            CORANTO_COMMIT=${{ steps.version.outputs.commit }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=coranto-backend
+          cache-to: type=gha,scope=coranto-backend,mode=max
+      - name: 发布 Web 镜像
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.web_tags }}
+          build-args: |
+            CORANTO_VERSION=${{ steps.version.outputs.version }}
+            CORANTO_COMMIT=${{ steps.version.outputs.commit }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=coranto-web
+          cache-to: type=gha,scope=coranto-web,mode=max
+      - name: 创建 GitHub Release
+        if: steps.version.outputs.is_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if state=$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease'); then
+            [[ "$state" == false ]]
+          else
+            gh release create "$GITHUB_REF_NAME" --title "Coranto $GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi

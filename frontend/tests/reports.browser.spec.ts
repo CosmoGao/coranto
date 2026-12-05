@@ -218,7 +218,9 @@ test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用�
   const stream = page.waitForResponse((response) => /\/api\/v1\/reports\/[^/]+\/stream$/.test(response.url()));
   await page.getByRole("button", { name: "生成报告", exact: true }).focus();
   await page.keyboard.press("Enter");
-  expect((await stream).headers()["content-type"]).toContain("text/event-stream");
+  const headers = (await stream).headers();
+  expect(headers["content-type"]).toContain("text/event-stream");
+  expect(headers["x-accel-buffering"]).toBe("no");
   const output = page.getByRole("region", { name: "报告生成预览" });
   await expect(output.getByText("观测记录已公开", { exact: true })).toBeVisible();
   await expect(output.getByText("报告已归档。")).toBeVisible();

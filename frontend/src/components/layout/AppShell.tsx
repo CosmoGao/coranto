@@ -1,10 +1,11 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, FileText, LayoutGrid, LogOut, Menu, Rss, Settings, Tags, UserRound } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
 import brand from "../../../../docs/frontend-standard/project-brand.json";
 import { roleLabels, sessionKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
+import { formatBuildVersion, versionQuery } from "../../api/system";
 import { BasketDrawer, BasketProvider, BasketTrigger } from "../../features/reports/Basket";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Overlay";
@@ -25,6 +26,11 @@ export function Brand() {
 
 export function SkipLink() {
   return <a className="skip-link" href="#main-content">跳到主内容</a>;
+}
+
+function useBuildVersionLabel() {
+  const { data, isSuccess } = useQuery(versionQuery);
+  return formatBuildVersion(isSuccess ? data : undefined);
 }
 
 function Navigation({ user, close }: { user: User; close?: () => void }) {
@@ -86,6 +92,7 @@ export function AppShell(props: ShellProps) {
 }
 
 function Shell({ user, children, fixedForm = false }: ShellProps) {
+  const versionLabel = useBuildVersionLabel();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [basketOpen, setBasketOpen] = useState(false);
   const basketOpener = useRef<HTMLButtonElement>(null);
@@ -119,6 +126,7 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
         <div className="sidebar-brand"><Brand /></div>
         <Navigation user={user} />
         <AccountActions user={user} basket={<BasketTrigger onClick={openBasket} />} />
+        <footer className="build-version" data-testid="sidebar-build-version" lang="en">{versionLabel}</footer>
       </aside>
       <header className="mobile-header">
         <Drawer
@@ -130,8 +138,11 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
           trigger={<Button variant="ghost" iconOnly aria-label="打开导航"><Menu aria-hidden="true" /></Button>}
         >
           <div className="mobile-navigation-body">
-            <Navigation user={user} close={() => setMobileOpen(false)} />
-            <AccountActions user={user} />
+            <div className="mobile-navigation-scroll">
+              <Navigation user={user} close={() => setMobileOpen(false)} />
+              <AccountActions user={user} />
+            </div>
+            <footer className="build-version" data-testid="mobile-build-version" lang="en">{versionLabel}</footer>
           </div>
         </Drawer>
         <Brand />
@@ -154,11 +165,13 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
 }
 
 export function PublicShell({ children }: { children: ReactNode }) {
+  const versionLabel = useBuildVersionLabel();
   return (
     <div className="public-shell">
       <SkipLink />
       <header className="public-header"><Brand /><ThemeControl /></header>
       <main id="main-content" className="public-main" tabIndex={-1}>{children}</main>
+      <footer className="build-version public-build-version" data-testid="public-build-version" lang="en">{versionLabel}</footer>
     </div>
   );
 }

@@ -231,10 +231,13 @@ def parse_events(response):
     return result
 
 
+@pytest.mark.parametrize(
+    "origin", ["https://coranto.example.com", "https://coranto.example.com:5443"]
+)
 async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_export(
-    app, new_client, model
+    app, new_client, model, origin
 ):
-    async with new_client() as admin, new_client() as member:
+    async with new_client(origin=origin) as admin, new_client() as member:
         await accounts(admin, member)
         await configure(admin, model)
         data = await seed(app)
@@ -291,6 +294,7 @@ async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_ex
         await admin.delete(BASKET + "/items/" + article_id)
         await admin.post(BASKET + "/items", json={"article_id": article_id})
         live = await admin.get(url + "/stream")
+        assert live.headers["access-control-allow-origin"] == origin
         events = parse_events(live)
         assert KEY not in live.text
         assert events[0][0] == "meta" and events[0][1]["synthesis_strategy"] == "direct"

@@ -49,6 +49,13 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL 需要使用 postgresql+asyncpg 协议")
         return value
 
+    @field_validator("coranto_secret_key_previous", mode="before")
+    @classmethod
+    def normalize_empty_previous_key(cls, value: str | SecretStr | None) -> str | SecretStr | None:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("coranto_secret_key", "coranto_secret_key_previous")
     @classmethod
     def require_real_key(cls, value: SecretStr | None) -> SecretStr | None:

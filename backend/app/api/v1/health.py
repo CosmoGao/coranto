@@ -3,6 +3,7 @@ import asyncio
 from fastapi import APIRouter, Request
 from sqlalchemy import text
 
+from app.core.buildinfo import BuildInfo, get_build_info
 from app.core.errors import AppError
 
 router = APIRouter(tags=["health"])
@@ -11,6 +12,11 @@ router = APIRouter(tags=["health"])
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/version")
+def version() -> BuildInfo:
+    return get_build_info()
 
 
 @router.get("/readyz")
