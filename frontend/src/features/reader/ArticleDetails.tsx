@@ -8,6 +8,7 @@ import { Button } from "../../components/ui/Button";
 import { Checkbox } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { BasketAction } from "../reports/Basket";
 
 export type UpdateState = Pick<Partial<ArticleState>, "is_read" | "is_starred">;
 const MODES = [
@@ -86,6 +87,7 @@ export function ReaderArticleDetail({
             onClick={() => onState({ is_starred: !article.state.is_starred })}>
             <Bookmark aria-hidden="true" />{article.state.is_starred ? "取消收藏" : "收藏"}
           </Button>
+          <BasketAction id={article.id} title={heading} />
           {link && <a className="reader-external" href={link} target="_blank" rel="noopener noreferrer">打开原网页 <ExternalLink aria-hidden="true" /></a>}
         </div>
       </header>

@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from uuid6 import uuid7
 
-from app.api.v1 import admin, articles, auth, health, sources, tags, wall
+from app.api.v1 import admin, articles, auth, basket, health, reports, sources, tags, wall
 from app.core.config import Settings, get_settings
 from app.core.db import make_engine
 from app.core.errors import AppError, add_error_handlers, error_response
@@ -75,9 +75,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "/api/v1/articles",
                 "/api/v1/tags",
                 "/api/v1/wall/",
+                "/api/v1/basket",
+                "/api/v1/report",
             )
         ):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     app.add_middleware(
@@ -95,6 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         articles.router,
         tags.router,
         wall.router,
+        basket.router,
+        reports.router,
     ):
         app.include_router(router, prefix="/api/v1")
     return app

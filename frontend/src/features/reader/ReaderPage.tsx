@@ -14,6 +14,7 @@ import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Input, Select } from "../../components/ui/Fields";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { useBasket } from "../reports/Basket";
 import { ArticleTagEditor, ReaderArticleDetail, type UpdateState } from "./ArticleDetails";
 import { ReaderFilterPane } from "./ReaderFilters";
 
@@ -69,6 +70,7 @@ function ArticleRow({ item, current, selected, disabled, toggle, onOpen, buttonR
 export function ReaderPage({ user }: { user: User }) {
   const client = useQueryClient();
   const notify = useToast();
+  const basket = useBasket();
   const desktop = useDesktop();
   const [params, setParams] = useSearchParams();
   const candidate = params.get("article") ?? "";
@@ -201,6 +203,9 @@ export function ReaderPage({ user }: { user: User }) {
     if (key === "t") {
       event.preventDefault();
       openEditor();
+    } else if (key === "b" && basket.available) {
+      event.preventDefault();
+      basket.toggle(detail.data.id);
     } else if ((key === "m" || key === "s") && !stateChange.isPending && !batchChange.isPending) {
       event.preventDefault();
       const article = detail.data;
@@ -246,7 +251,7 @@ export function ReaderPage({ user }: { user: User }) {
         </Drawer>}
         <details className="reader-shortcuts">
           <summary>快捷键</summary>
-          <p><kbd>J</kbd> 下一篇 · <kbd>K</kbd> 上一篇 · <kbd>M</kbd> 已读状态 · <kbd>S</kbd> 收藏 · <kbd>T</kbd> 标签</p>
+          <p><kbd>J</kbd> 下一篇 · <kbd>K</kbd> 上一篇 · <kbd>M</kbd> 已读状态 · <kbd>S</kbd> 收藏 · <kbd>B</kbd> 加入或移出选材篮 · <kbd>T</kbd> 标签</p>
         </details>
       </div>
     </header>
@@ -282,6 +287,9 @@ export function ReaderPage({ user }: { user: User }) {
               options={Object.entries(BATCH).map(([value, { label }]) => ({ value, label }))} />
             <Button variant="secondary" disabled={stateChange.isPending || !canSelect} loading={batchChange.isPending} loadingLabel="正在更新…"
               onClick={() => batchChange.mutate(items.filter((item) => checked.has(item.id)).map(({ id }) => id))}>应用到已选</Button>
+            <Button variant="secondary" disabled={!canSelect || !basket.available}
+              onClick={() => basket.change.mutate({ action: "add", ids: items.filter((item) => checked.has(item.id)).map(({ id }) => id) },
+                { onSuccess: () => setChecked(new Set()) })}>加入选材篮</Button>
           </div>}
           <FormError message={batchChange.error ? errorMessage(batchChange.error) : undefined} />
           {items.length ? <ul className="reader-rows">

@@ -9,7 +9,7 @@ import { useUserTheme } from "./components/layout/Theme";
 import { Button } from "./components/ui/Button";
 import { Card, EmptyState, Skeleton } from "./components/ui/Surfaces";
 import { AuthPage } from "./features/auth/AuthPage";
-import { PermissionPage, WorkspacePlaceholder } from "./features/WorkspacePages";
+import { PermissionPage } from "./features/WorkspacePages";
 
 const AdminPage = lazy(async () => ({ default: (await import("./features/admin/AdminPage")).AdminPage }));
 const SourcesPage = lazy(async () => ({ default: (await import("./features/sources/SourcesPage")).SourcesPage }));
@@ -18,6 +18,8 @@ const SourceEditor = lazy(async () => ({ default: (await import("./features/sour
 const ReaderPage = lazy(async () => ({ default: (await import("./features/reader/ReaderPage")).ReaderPage }));
 const TagsPage = lazy(async () => ({ default: (await import("./features/tags/TagsPage")).TagsPage }));
 const WallPage = lazy(async () => ({ default: (await import("./features/wall/WallPage")).WallPage }));
+const ReportsPage = lazy(async () => ({ default: (await import("./features/reports/ReportsPage")).ReportsPage }));
+const ReportDetail = lazy(async () => ({ default: (await import("./features/reports/ReportDetail")).ReportDetail }));
 
 export function AppRoutes() {
   const location = useLocation();
@@ -26,7 +28,7 @@ export function AppRoutes() {
   const user = session.data;
   useUserTheme(user);
   const from = location.state?.from;
-  const next = typeof from === "string" && /^\/(reader|wall|reports|tags|admin|sources(?:\/new|\/[\da-f-]{36}\/edit)?)$/.test(from)
+  const next = typeof from === "string" && /^\/(reader|wall|reports(?:\/[\da-f-]{36})?|tags|admin|sources(?:\/new|\/[\da-f-]{36}\/edit)?)(?:\?[^#\s]*)?(?:#[^\s]*)?$/i.test(from)
     ? from
     : "/reader";
 
@@ -42,7 +44,8 @@ export function AppRoutes() {
             <Routes>
               <Route path="/reader" element={<Suspense fallback={<Skeleton label="正在加载阅读器…" />}><ReaderPage user={user} /></Suspense>} />
               <Route path="/wall" element={<Suspense fallback={<Skeleton label="正在加载情报大屏…" />}><WallPage key={user.id} user={user} /></Suspense>} />
-              <Route path="/reports" element={<WorkspacePlaceholder section="reports" />} />
+              <Route path="/reports" element={<Suspense fallback={<Skeleton label="正在加载报告工作台…" />}><ReportsPage user={user} /></Suspense>} />
+              <Route path="/reports/:id" element={<Suspense fallback={<Skeleton label="正在加载报告详情…" />}><ReportDetail user={user} /></Suspense>} />
               <Route path="/sources" element={<Suspense fallback={<Skeleton label="正在加载信息源…" />}>
                 <SourcesPage user={user} />
               </Suspense>} />
@@ -83,5 +86,7 @@ export function AppRoutes() {
   if (location.pathname === "/login") {
     return <AuthPage key="login" setup={false} />;
   }
-  return <Navigate to="/login" replace state={{ from: location.pathname === "/setup" ? undefined : location.pathname }} />;
+  return <Navigate to="/login" replace state={{
+    from: location.pathname === "/setup" ? undefined : location.pathname + location.search + location.hash,
+  }} />;
 }

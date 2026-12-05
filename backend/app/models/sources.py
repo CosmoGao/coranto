@@ -1,8 +1,8 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CHAR, DateTime, ForeignKey, String, Text, func, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import CHAR, Computed, DateTime, ForeignKey, String, Text, func, text
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
 
@@ -92,6 +92,14 @@ class Article(Base):
     word_count: Mapped[int] = mapped_column(server_default=text("0"))
     lead_image_url: Mapped[str | None] = mapped_column(String(2048))
     raw_metadata: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    search_tsv: Mapped[str | None] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "to_tsvector('simple', coalesce(title, '') || ' ' || "
+            "left(coalesce(content_text, ''), 32768))"
+        ),
+        deferred=True,
+    )
 
 
 class UserArticleState(Base):

@@ -5,6 +5,7 @@ import { NavLink, useLocation } from "react-router";
 import brand from "../../../../docs/frontend-standard/project-brand.json";
 import { roleLabels, sessionKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
+import { BasketDrawer, BasketProvider, BasketTrigger } from "../../features/reports/Basket";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Overlay";
 import { ThemeControl } from "./Theme";
@@ -30,7 +31,7 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   return (
     <nav className="navigation" aria-label="主导航">
       {navigation.filter((item) => !item.admin || user.role === "admin").map(({ label, path, icon: Icon }) => (
-        <NavLink key={path} to={path} end={path !== "/sources"} onClick={close}>
+        <NavLink key={path} to={path} end={path !== "/sources" && path !== "/reports"} onClick={close}>
           <Icon aria-hidden="true" /><span>{label}</span>
         </NavLink>
       ))}
@@ -38,7 +39,7 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   );
 }
 
-function AccountActions({ user }: { user: User }) {
+function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
   const query = useQueryClient();
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
@@ -46,6 +47,9 @@ function AccountActions({ user }: { user: User }) {
     query.removeQueries({ queryKey: ["reader"] });
     query.removeQueries({ queryKey: ["tags"] });
     query.removeQueries({ queryKey: ["wall"] });
+    query.removeQueries({ queryKey: ["basket"] });
+    query.removeQueries({ queryKey: ["reports"] });
+    query.removeQueries({ queryKey: ["report-templates"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({
@@ -57,6 +61,7 @@ function AccountActions({ user }: { user: User }) {
   });
   return (
     <div className="account-actions">
+      {basket}
       <div className="sidebar-account">
         <span className="account-icon"><UserRound aria-hidden="true" /></span>
         <div>
@@ -74,11 +79,23 @@ function AccountActions({ user }: { user: User }) {
   );
 }
 
-export function AppShell({ user, children, fixedForm = false }: { user: User; children: ReactNode; fixedForm?: boolean }) {
+type ShellProps = { user: User; children: ReactNode; fixedForm?: boolean };
+
+export function AppShell(props: ShellProps) {
+  return <BasketProvider key={props.user.id} userId={props.user.id}><Shell {...props} /></BasketProvider>;
+}
+
+function Shell({ user, children, fixedForm = false }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [basketOpen, setBasketOpen] = useState(false);
+  const basketOpener = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const previousPath = useRef(pathname);
+  const openBasket = (button: HTMLButtonElement) => {
+    basketOpener.current = button;
+    setBasketOpen(true);
+  };
 
   useEffect(() => {
     if (pathname !== previousPath.current) {
@@ -101,7 +118,7 @@ export function AppShell({ user, children, fixedForm = false }: { user: User; ch
       <aside className="sidebar" aria-label="应用侧栏">
         <div className="sidebar-brand"><Brand /></div>
         <Navigation user={user} />
-        <AccountActions user={user} />
+        <AccountActions user={user} basket={<BasketTrigger onClick={openBasket} />} />
       </aside>
       <header className="mobile-header">
         <Drawer
@@ -118,10 +135,20 @@ export function AppShell({ user, children, fixedForm = false }: { user: User; ch
           </div>
         </Drawer>
         <Brand />
+        <BasketTrigger mobile onClick={openBasket} />
       </header>
       <main id="main-content" className={fixedForm ? "main-scroll fixed-form-main" : "main-scroll"} ref={main} tabIndex={-1}>
         {fixedForm ? children : <div className="content">{children}</div>}
       </main>
+      <BasketDrawer open={basketOpen} onOpenChange={setBasketOpen}
+        onNavigate={() => { basketOpener.current = null; setBasketOpen(false); }}
+        focusOnClose={() => {
+          if (basketOpener.current?.getClientRects().length) return basketOpener.current;
+          if (hash === "#report-generator") {
+            return document.getElementById("report-generator-heading") ?? main.current;
+          }
+          return main.current;
+        }} />
     </div>
   );
 }

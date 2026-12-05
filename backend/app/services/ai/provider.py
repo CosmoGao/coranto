@@ -1,10 +1,11 @@
 import json
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Annotated, Any
 from uuid import UUID
 
+import httpx
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +29,7 @@ from app.services.ai.quota import Charge, Quota, Tokens
 from app.services.ingest.urls import SecretRedactor
 
 PROVIDER_LOCK = text("SELECT pg_advisory_xact_lock(113013, 4)")
+STREAM_TIMEOUT = 120
 TokenCount = Annotated[int, Field(ge=0, le=2**31 - 1, strict=True)]
 CompletionText = Annotated[str, StringConstraints(min_length=1)]
 
@@ -202,6 +204,26 @@ def _clean(value: Any, redact: SecretRedactor) -> Any:
     return value
 
 
+async def _sse_data(response: httpx.Response, max_bytes: int) -> AsyncIterator[bytes]:
+    buffer = bytearray()
+    data = []
+    received = 0
+    async for chunk in response.aiter_raw():
+        received += len(chunk)
+        if received > max_bytes:
+            raise AppError(502, "RESPONSE_TOO_LARGE", "模型流式响应超出体积上限。")
+        lines = chunk.split(b"\n")
+        buffer.extend(lines[0])
+        for following in lines[1:]:
+            line = bytes(buffer).removesuffix(b"\r")
+            if line.startswith(b"data:"):
+                data.append(line[5:].removeprefix(b" "))
+            elif not line and data:
+                yield b"\n".join(data)
+                data.clear()
+            buffer = bytearray(following)
+
+
 class LLMClient:
     def __init__(self, provider: LLMProvider, settings: Settings, quota: Quota) -> None:
         self.provider = provider
@@ -219,9 +241,13 @@ class LLMClient:
         article_id: UUID | None = None,
         *,
         tier: ModelTier = "light",
+        report_id: UUID | None = None,
     ) -> Charge:
         model = self.provider.light_model if tier == "light" else self.provider.reasoning_model
-        return Charge(self.provider.id, model, task, tier, user_id, article_id)
+        return Charge(self.provider.id, model, task, tier, user_id, article_id, report_id)
+
+    def _headers(self) -> dict[str, str] | None:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
 
     async def _request[T](
         self,
@@ -241,8 +267,7 @@ class LLMClient:
         status: UsageStatus = "error"
         tokens = Tokens()
         try:
-            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
-            response = await self.http.request("POST", self.url, headers=headers, json=body)
+            response = await self.http.request("POST", self.url, headers=self._headers(), json=body)
             try:
                 data = response.json()
             except (ValueError, RecursionError):
@@ -336,3 +361,89 @@ class LLMClient:
         )
         if status == 400:
             raise unavailable()
+
+    async def stream_text(
+        self,
+        charge: Charge,
+        messages: list[dict[str, str]],
+        *,
+        prompt_estimate: int,
+        max_tokens: int,
+    ) -> AsyncIterator[str]:
+        # 兼容暂不支持 stream_options 或仅接受传统 max_tokens 的服务。
+        options = (
+            {"max_completion_tokens": max_tokens, "stream_options": {"include_usage": True}},
+            {"max_completion_tokens": max_tokens},
+            {"max_tokens": max_tokens},
+        )
+        for index, option in enumerate(options):
+            body = {"model": charge.model_name, "messages": messages, "stream": True, **option}
+            reservation = await self.quota.reserve(
+                charge, prompt_estimate + max_tokens, ttl=timedelta(seconds=STREAM_TIMEOUT + 15)
+            )
+            started = perf_counter()
+            status: UsageStatus = "error"
+            usage = None
+            accepted = False
+            output_bytes = 0
+            carry = ""
+            stopped = False
+            try:
+                async with self.http.stream(
+                    "POST",
+                    self.url,
+                    headers=self._headers(),
+                    json=body,
+                    total_seconds=STREAM_TIMEOUT,
+                ) as response:
+                    if index < len(options) - 1 and response.status_code in {400, 422}:
+                        continue
+                    if not response.is_success:
+                        raise unavailable()
+                    accepted = True
+                    async for frame in _sse_data(response, self.http.max_bytes):
+                        if frame == b"[DONE]":
+                            break
+                        chunk = json.loads(frame)
+                        if chunk.get("error"):
+                            raise unavailable()
+                        if chunk.get("usage"):
+                            usage = ProviderUsage.model_validate(chunk["usage"])
+                        for item in chunk.get("choices") or ():
+                            reason = item.get("finish_reason")
+                            if reason and reason != "stop":
+                                raise AppError(
+                                    502,
+                                    "INCOMPLETE_REPORT",
+                                    "模型未完成报告，请调整素材或模型配置后再生成。",
+                                )
+                            stopped |= reason == "stop"
+                            delta = item.get("delta") or {}
+                            output_bytes += len((delta.get("reasoning_content") or "").encode())
+                            content = delta.get("content")
+                            if content:
+                                output_bytes += len(content.encode())
+                                safe, carry = self.redact.redact_chunk(carry + content)
+                                if safe:
+                                    yield safe
+                    if not stopped or not output_bytes:
+                        raise _format_error()
+                    if carry:
+                        yield self.redact(carry)
+                    status = "ok"
+                return
+            except (ValueError, RecursionError, AttributeError, TypeError):
+                raise _format_error() from None
+            finally:
+                tokens = Tokens()
+                if usage:
+                    tokens = Tokens(
+                        usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+                    )
+                elif accepted:
+                    # 中断或兼容服务缺少 usage 时保守估算已经观察到的消耗。
+                    output = min(max_tokens, (output_bytes + 1) // 2)
+                    tokens = Tokens(prompt_estimate, output, prompt_estimate + output)
+                await self.quota.finish(
+                    charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
+                )

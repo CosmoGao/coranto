@@ -4,11 +4,14 @@ ENV UV_PYTHON_DOWNLOADS=never
 RUN pip install --no-cache-dir uv==0.12.7
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev
+ENV TIKTOKEN_CACHE_DIR=/app/tokenizer
+RUN .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
 FROM python:3.12-slim
 WORKDIR /app
-ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TIKTOKEN_CACHE_DIR=/app/tokenizer
 COPY --from=build /app/.venv .venv
+COPY --from=build /app/tokenizer tokenizer
 COPY alembic.ini ./
 COPY alembic alembic
 COPY app app

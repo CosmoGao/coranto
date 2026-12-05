@@ -1,0 +1,472 @@
+import asyncio
+import re
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.accounts import User
+from app.models.providers import LLMUsageLog
+from app.models.reader import BasketItem
+from app.models.reports import Report, ReportArticle, ReportTemplate
+from app.models.sources import Article
+from app.schemas.reports import (
+    CitationView,
+    ReportCreate,
+    ReportCreated,
+    ReportDetail,
+    ReportListItem,
+    TemplateCreate,
+    TemplatePatch,
+)
+from app.schemas.sources import Page
+from app.services.ai.provider import LLMClient, default_provider
+from app.services.ai.quota import Quota
+from app.services.ai.reporter import Material, freeze_excerpts, plan_report
+from app.services.article_service import article_rows, visible_articles
+from app.services.basket_service import basket_rows, lock_basket
+from app.services.ingest.urls import normalized_url, sensitive_params
+
+GENERATION_TIMEOUT = 360
+CANCELLED = "报告生成已取消。"
+INTERRUPTED = "报告生成已中断，请重新生成。"
+TIMED_OUT = "报告生成已超时，请缩短素材或稍后重试。"
+FINAL_STATES = {"completed", "failed", "cancelled"}
+
+
+def templates_query(user_id: UUID):
+    return select(ReportTemplate).where(
+        or_(
+            ReportTemplate.is_system & ReportTemplate.user_id.is_(None),
+            ~ReportTemplate.is_system & (ReportTemplate.user_id == user_id),
+        )
+    )
+
+
+async def get_template(
+    db: AsyncSession, user_id: UUID, template_id: UUID, *, lock: bool = False
+) -> ReportTemplate:
+    query = templates_query(user_id).where(ReportTemplate.id == template_id)
+    if lock:
+        query = query.with_for_update(read=True, key_share=True)
+    template = await db.scalar(query)
+    if template is None:
+        raise AppError(404, "NOT_FOUND", "找不到指定提示词模板。")
+    return template
+
+
+async def edit_template(
+    db: AsyncSession, user_id: UUID, template_id: UUID, data: TemplatePatch | None
+) -> ReportTemplate:
+    template = await db.scalar(
+        templates_query(user_id).where(ReportTemplate.id == template_id).with_for_update()
+    )
+    if template is None:
+        raise AppError(404, "NOT_FOUND", "找不到指定提示词模板。")
+    if template.is_system:
+        raise AppError(403, "FORBIDDEN", "系统模板为只读，可复制为个人模板。")
+    if data is None:
+        await db.delete(template)
+    else:
+        for name, value in data.model_dump(exclude_unset=True).items():
+            setattr(template, name, value)
+    await db.commit()
+    return template
+
+
+def _template_snapshot(template: ReportTemplate | None, user: User) -> dict:
+    if template is None:
+        return TemplateCreate(
+            name="临时报告",
+            system_prompt="你是邸报编辑。围绕用户的关注点综合材料。",
+            user_prompt_template="综合 {{article_count}} 篇材料。临时要求：{{extra_requirements}}",
+            default_language=user.preferred_lang,
+        ).model_dump()
+    return {name: getattr(template, name) for name in TemplateCreate.model_fields}
+
+
+def _freeze_material(rows: Sequence) -> list[dict]:
+    snapshots = []
+    for article, source_name, enrichment, _ in rows:
+        lead, body = freeze_excerpts(article.content_text or article.content_markdown)
+        snapshots.append(
+            {
+                "title": article.title,
+                "title_translated": enrichment.title_translated if enrichment else None,
+                "original_url": (
+                    normalized_url(article.original_url, omit_sensitive=True)
+                    if sensitive_params(article.original_url)
+                    else article.original_url
+                ),
+                "source_name": source_name,
+                "published_at": article.published_at.isoformat() if article.published_at else None,
+                "fetched_at": article.fetched_at.isoformat(),
+                "one_liner": enrichment.one_liner if enrichment else None,
+                "key_points": enrichment.key_points if enrichment else [],
+                "lead_excerpt": lead,
+                "body_excerpt": body,
+            }
+        )
+    return snapshots
+
+
+def materials_from(snapshots: Sequence[dict]) -> list[Material]:
+    return [
+        Material(
+            number,
+            snapshot["title_translated"] or snapshot["title"],
+            snapshot["source_name"],
+            (snapshot["published_at"] or snapshot.get("fetched_at", ""))[:10],
+            snapshot["one_liner"] or "",
+            snapshot["key_points"],
+            snapshot.get("lead_excerpt", ""),
+            snapshot.get("body_excerpt", ""),
+        )
+        for number, snapshot in enumerate(snapshots, start=1)
+    ]
+
+
+async def create_report(
+    db: AsyncSession, user: User, settings: Settings, quota: Quota, data: ReportCreate
+) -> ReportCreated:
+    template = (
+        await get_template(db, user.id, data.template_id, lock=True) if data.template_id else None
+    )
+    if not template and not data.extra_instructions:
+        raise AppError(422, "VALIDATION_ERROR", "请选择模板，或填写临时追加要求。")
+    if data.clear_basket_after or data.article_ids is None:
+        await lock_basket(db, user.id)
+    query = article_rows(user)
+    if data.article_ids is None:
+        query = basket_rows(user, query)
+    else:
+        query = query.where(Article.id.in_(data.article_ids))
+    rows = (await db.execute(query.with_for_update(of=Article, read=True, key_share=True))).all()
+    if data.article_ids is not None:
+        by_id = {row[0].id: row for row in rows}
+        ids = list(dict.fromkeys(data.article_ids))
+        if len(by_id) != len(ids):
+            raise AppError(404, "NOT_FOUND", "部分文章已不可访问，请更新选材后重试。")
+        rows = [by_id[article_id] for article_id in ids]
+    if not rows:
+        raise AppError(422, "BASKET_EMPTY", "请先选择至少一篇可访问的文章。")
+    if len(rows) > settings.coranto_basket_limit:
+        raise AppError(
+            422, "BASKET_LIMIT", f"每份报告最多使用 {settings.coranto_basket_limit} 篇文章。"
+        )
+
+    llm = LLMClient(await default_provider(db), settings, quota)
+    snapshot = _template_snapshot(template, user)
+    snapshots = await asyncio.to_thread(_freeze_material, rows)
+    materials = materials_from(snapshots)
+    plan = await asyncio.to_thread(
+        plan_report, llm.provider.max_context_tokens, snapshot, data.extra_instructions, materials
+    )
+    is_direct = plan.strategy == "direct"
+    charge = llm.charge(
+        "report_direct" if is_direct else "report_map",
+        user.id,
+        tier="reasoning" if is_direct else "light",
+    )
+    await quota.check(charge, estimate=plan.initial_estimate)
+
+    articles = [row[0].id for row in rows]
+    citations = {
+        index: CitationView(article_id=article_id, **frozen)
+        for index, (article_id, frozen) in enumerate(zip(articles, snapshots, strict=True), start=1)
+    }
+    clear_items = []
+    if data.clear_basket_after:
+        clear_items = list(
+            await db.scalars(
+                select(BasketItem.id).where(
+                    BasketItem.user_id == user.id, BasketItem.article_id.in_(articles)
+                )
+            )
+        )
+    report = Report(
+        user_id=user.id,
+        template_id=template.id if template else None,
+        template_snapshot=snapshot,
+        title=data.title or f"{snapshot['name']} · {datetime.now(UTC):%Y-%m-%d}",
+        status="pending",
+        extra_instructions=data.extra_instructions,
+        filter_snapshot=data.filter_snapshot.model_dump(mode="json", exclude_unset=True)
+        if data.filter_snapshot
+        else {},
+        synthesis_strategy=plan.strategy,
+        citations_json={
+            str(key): value.model_dump(mode="json") for key, value in citations.items()
+        },
+        clear_basket_item_ids=clear_items,
+    )
+    db.add(report)
+    await db.flush()
+    db.add_all(
+        ReportArticle(
+            report_id=report.id,
+            citation_index=index,
+            article_id=article_id,
+            article_snapshot=frozen,
+        )
+        for index, (article_id, frozen) in enumerate(zip(articles, snapshots, strict=True), start=1)
+    )
+    await db.commit()
+    return ReportCreated(
+        id=report.id, status="pending", synthesis_strategy=plan.strategy, citations=citations
+    )
+
+
+def report_query(user_id: UUID, report_id: UUID):
+    return select(Report).where(Report.user_id == user_id, Report.id == report_id)
+
+
+def _missing() -> AppError:
+    return AppError(404, "NOT_FOUND", "找不到指定报告。")
+
+
+async def expire_reports(db: AsyncSession, user_id: UUID, report_id: UUID | None = None) -> None:
+    query = update(Report).where(
+        Report.user_id == user_id,
+        Report.status == "streaming",
+        or_(Report.generation_deadline <= func.now(), Report.generation_deadline.is_(None)),
+    )
+    if report_id is not None:
+        query = query.where(Report.id == report_id)
+    await db.execute(
+        query.values(
+            status="failed",
+            error_code="REPORT_INTERRUPTED",
+            error_message=INTERRUPTED,
+            completed_at=func.now(),
+            generation_deadline=None,
+        )
+    )
+
+
+async def get_report(
+    db: AsyncSession, user_id: UUID, report_id: UUID, *, lock: bool = False
+) -> Report:
+    await expire_reports(db, user_id, report_id)
+    query = report_query(user_id, report_id)
+    if lock:
+        query = query.with_for_update()
+    report = await db.scalar(query)
+    if report is None:
+        raise _missing()
+    return report
+
+
+async def snapshots_for_report(
+    db: AsyncSession, report: Report
+) -> tuple[dict[int, CitationView], list[dict]]:
+    allowed = visible_articles(report.user_id).with_only_columns(Article.id)
+    rows = (
+        await db.execute(
+            select(ReportArticle, ReportArticle.article_id.in_(allowed))
+            .where(ReportArticle.report_id == report.id)
+            .order_by(ReportArticle.citation_index)
+        )
+    ).all()
+    citations = {
+        entry.citation_index: CitationView(
+            article_id=entry.article_id if accessible else None, **entry.article_snapshot
+        )
+        for entry, accessible in rows
+    }
+    return citations, [entry.article_snapshot for entry, _ in rows]
+
+
+def _summary(report: Report) -> ReportListItem:
+    return ReportListItem(
+        id=report.id,
+        title=report.title,
+        template_name=report.template_snapshot["name"],
+        status=report.status,
+        synthesis_strategy=report.synthesis_strategy,
+        article_count=len(report.citations_json),
+        created_at=report.created_at,
+        completed_at=report.completed_at,
+    )
+
+
+async def list_reports(
+    db: AsyncSession, user_id: UUID, page: int, size: int
+) -> Page[ReportListItem]:
+    await expire_reports(db, user_id)
+    select_items = select(Report).where(Report.user_id == user_id)
+    total = (
+        await db.scalar(select_items.with_only_columns(func.count(), maintain_column_froms=True))
+        or 0
+    )
+    reports = await db.scalars(
+        select_items.order_by(Report.created_at.desc(), Report.id.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    result = Page(
+        items=[_summary(report) for report in reports],
+        total=total,
+        page=page,
+        page_size=size,
+        has_next=total > page * size,
+    )
+    await db.commit()
+    return result
+
+
+async def report_detail(db: AsyncSession, user_id: UUID, report_id: UUID) -> ReportDetail:
+    report = await get_report(db, user_id, report_id)
+    citations, _ = await snapshots_for_report(db, report)
+    result = ReportDetail(
+        **_summary(report).model_dump(),
+        template_id=report.template_id,
+        template_snapshot=report.template_snapshot,
+        filter_snapshot=report.filter_snapshot,
+        extra_instructions=report.extra_instructions,
+        content_markdown=report.content_markdown,
+        citations=citations,
+        model_used=report.model_used,
+        prompt_tokens=report.prompt_tokens,
+        completion_tokens=report.completion_tokens,
+        invalid_citations_stripped=report.invalid_citations_stripped,
+        error_code=report.error_code,
+        error_message=report.error_message,
+    )
+    await db.commit()
+    return result
+
+
+def error_report(report: Report, code: str, message: str, status: str = "failed") -> None:
+    report.status = status
+    report.error_code = code
+    report.error_message = message
+    report.completed_at = datetime.now(UTC)
+    report.generation_deadline = None
+
+
+async def cancel_report(db: AsyncSession, user_id: UUID, report_id: UUID) -> Report:
+    report = await get_report(db, user_id, report_id, lock=True)
+    if report.status not in {"pending", "streaming", "cancelled"}:
+        raise AppError(409, "CONFLICT", "该报告已结束生成。")
+    if report.status != "cancelled":
+        error_report(report, "REPORT_CANCELLED", CANCELLED, "cancelled")
+    await db.commit()
+    return report
+
+
+async def remove_report(db: AsyncSession, user_id: UUID, report_id: UUID) -> None:
+    report = await get_report(db, user_id, report_id, lock=True)
+    if report.status == "streaming":
+        raise AppError(409, "CONFLICT", "请先取消生成，再删除报告。")
+    await db.delete(report)
+    await db.commit()
+
+
+async def claim_report(
+    db: AsyncSession,
+    user: User,
+    report_id: UUID,
+    settings: Settings,
+    quota: Quota,
+):
+    report = await get_report(db, user.id, report_id, lock=True)
+    citations, snapshots = await snapshots_for_report(db, report)
+    generation = None
+    if report.status == "pending":
+        try:
+            llm = LLMClient(await default_provider(db), settings, quota)
+            materials = materials_from(snapshots)
+            if not materials:
+                raise AppError(422, "BASKET_EMPTY", "报告没有可生成的文章快照。")
+            plan = await asyncio.to_thread(
+                plan_report,
+                llm.provider.max_context_tokens,
+                report.template_snapshot,
+                report.extra_instructions,
+                materials,
+                force_map=report.synthesis_strategy == "map_reduce",
+            )
+            report.synthesis_strategy = plan.strategy
+            report.model_used = llm.provider.reasoning_model
+            report.status = "streaming"
+            report.generation_deadline = datetime.now(UTC) + timedelta(
+                seconds=GENERATION_TIMEOUT + 20
+            )
+            generation = llm, plan, materials
+        except AppError as error:
+            error_report(report, error.code, error.message)
+    await db.commit()
+    return report, citations, generation
+
+
+async def settle_report(
+    db: AsyncSession,
+    user_id: UUID,
+    report_id: UUID,
+    *,
+    result: tuple[str, int] | None = None,
+    error: AppError | None = None,
+) -> Report | None:
+    report = await db.scalar(report_query(user_id, report_id).with_for_update())
+    if report is None:
+        return None
+    if report.status not in {"streaming", "cancelled"}:
+        return report
+    usage = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(LLMUsageLog.prompt_tokens), 0),
+                func.coalesce(func.sum(LLMUsageLog.completion_tokens), 0),
+            ).where(LLMUsageLog.report_id == report.id, LLMUsageLog.user_id == user_id)
+        )
+    ).one()
+    report.prompt_tokens, report.completion_tokens = usage
+    if report.status == "streaming":
+        if result is not None:
+            report.content_markdown, report.invalid_citations_stripped = result
+            report.status = "completed"
+            report.completed_at = datetime.now(UTC)
+            report.generation_deadline = None
+            if report.clear_basket_item_ids:
+                await lock_basket(db, user_id)
+                await db.execute(
+                    delete(BasketItem).where(
+                        BasketItem.user_id == user_id,
+                        BasketItem.id.in_(report.clear_basket_item_ids),
+                    )
+                )
+        else:
+            error_report(
+                report,
+                error.code if error else "REPORT_INTERRUPTED",
+                error.message if error else INTERRUPTED,
+            )
+    await db.commit()
+    return report
+
+
+def markdown_export(report: ReportDetail) -> str:
+    def escape(value: str) -> str:
+        return re.sub(r"([\\\x60*_[\]{}()<>#+.!|&])", r"\\\1", " ".join(value.split()))
+
+    references = []
+    for number, citation in sorted(report.citations.items()):
+        title = escape(citation.title_translated or citation.title)
+        url = citation.original_url
+        if url.startswith(("https://", "http://")):
+            url = url.replace("<", "%3C").replace(">", "%3E").replace("\r", "").replace("\n", "")
+            title = f"[{title}](<{url}>)"
+        published = (
+            citation.published_at.date().isoformat() if citation.published_at else "发布日期未知"
+        )
+        references.append(f"{number}. {title} — {escape(citation.source_name)}，{published}")
+    return (
+        f"# {escape(report.title)}\n\n{report.content_markdown}\n\n## 参考文献\n\n"
+        + "\n".join(references)
+        + "\n"
+    )

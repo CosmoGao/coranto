@@ -1,4 +1,4 @@
-import Markdown from "react-markdown";
+import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 export function safeArticleLink(url: string, base?: string): string {
@@ -11,11 +11,14 @@ export function safeArticleLink(url: string, base?: string): string {
   }
 }
 
-export function ArticleMarkdown({ value, base, preview = false }: { value: string; base: string; preview?: boolean }) {
+export function ArticleMarkdown({ value, base, preview = false, rehypePlugins, textSpan }: {
+  value: string; base?: string; preview?: boolean; rehypePlugins?: Options["rehypePlugins"]; textSpan?: Components["span"];
+}) {
   const Heading = preview ? "h4" : "h3";
   return <div className="article-markdown">
-    <Markdown skipHtml remarkPlugins={[remarkGfm]} urlTransform={(url) => safeArticleLink(url, base)}
+    <Markdown skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} urlTransform={(url) => safeArticleLink(url, base)}
       components={{
+        span: textSpan,
         h1: ({ children }) => <Heading>{children}</Heading>,
         h2: ({ children }) => <Heading>{children}</Heading>,
         h3: preview ? ({ children }) => <Heading>{children}</Heading> : undefined,

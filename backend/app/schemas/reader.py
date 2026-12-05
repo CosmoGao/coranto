@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.accounts import InputModel
 
@@ -10,6 +10,14 @@ TagName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 TagColor = Literal["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6"]
 TagOrder = Annotated[int, Field(ge=-(2**31), le=2**31 - 1)]
 ArticleSort = Literal["published_desc", "fetched_desc", "importance_desc"]
+DateBoundary = AwareDatetime | date
+FilterIDs = Annotated[list[UUID], Field(max_length=100)]
+
+
+def date_boundary(value: DateBoundary, *, end: bool = False) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.combine(value, time.max if end else time.min, tzinfo=UTC)
 
 
 class TagCreate(InputModel):
@@ -77,12 +85,26 @@ class ArticleStatePatch(InputModel):
 
 
 class ArticleFilter(InputModel):
-    source_id: Annotated[list[UUID], Field(max_length=100)] = Field(default_factory=list)
+    source_id: FilterIDs = Field(default_factory=list)
     group_id: UUID | None = None
-    tag_ids: Annotated[list[UUID], Field(max_length=100)] = Field(default_factory=list)
+    tag_ids: FilterIDs = Field(default_factory=list)
+    tag_mode: Literal["and", "or"] = "or"
+    exclude_tag_ids: FilterIDs = Field(default_factory=list)
+    date_from: DateBoundary | None = None
+    date_to: DateBoundary | None = None
+    date_field: Literal["published_at", "fetched_at"] = "published_at"
     q: Annotated[str, Field(max_length=255)] = ""
     is_read: bool | None = None
     is_starred: bool | None = None
+    min_importance: Annotated[int, Field(ge=1, le=5)] | None = None
+    in_basket: bool | None = None
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.date_from and self.date_to:
+            if date_boundary(self.date_from) > date_boundary(self.date_to, end=True):
+                raise ValueError("开始日期须早于或等于结束日期")
+        return self
 
 
 class BatchStatePatch(ArticleStatePatch):
