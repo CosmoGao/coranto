@@ -67,7 +67,7 @@ export function AuthPage({ setup }: { setup: boolean }) {
           <FormError message={submit.error ? errorMessage(submit.error) : undefined} />
           {fields.map((name) => {
             const { label, autoComplete, maxLength, ...spec } = fieldDefinitions[name];
-            const help = setup && name === "password" ? "至少 12 个字符。" : "help" in spec ? spec.help : undefined;
+            const help = setup && name === "password" ? "至少 10 个字符。" : "help" in spec ? spec.help : undefined;
             return (
               <Field key={name} label={label} required help={help} error={fieldErrors[name]}>
                 {(props) => (

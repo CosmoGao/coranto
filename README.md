@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 `healthz` 和 `readyz` 均应返回 `{"status":"ok"}`。`readyz` 同时检查 PostgreSQL 和 Redis。免登录的 `GET /api/v1/version` 返回镜像内的构建 `version` 和 `commit`。CI 镜像的 `commit` 为 7 位短 SHA，默认源码构建为 `{"version":"dev","commit":""}`。
 
-打开 `http://127.0.0.1:8080` 创建首位管理员。团队部署应在受控入口完成初始化后再开放访问。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个搜索 Provider。
+打开 `http://127.0.0.1:8080` 创建首位管理员，新密码至少需要 10 个字符。团队部署应在受控入口完成初始化后再开放访问。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个搜索 Provider。
 
 ## Portainer Stack 部署
 
