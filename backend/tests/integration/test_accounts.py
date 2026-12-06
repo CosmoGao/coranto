@@ -22,7 +22,7 @@ MEMBER = {
     "email": "member@example.com",
     "username": "member",
     "display_name": "值班编辑",
-    "password": "fake-member-fixture",
+    "password": "员" * 10,
     "role": "member",
     "daily_token_quota": 150_000,
 }
@@ -36,6 +36,15 @@ async def setup(client):
 
 async def login(client, identifier, password):
     return await client.post(f"{AUTH}/login", json={"identifier": identifier, "password": password})
+
+
+async def test_setup_password_minimum(new_client):
+    async with new_client() as client:
+        rejected = await client.post(f"{AUTH}/setup", json={**ADMIN, "password": "字" * 9})
+        assert rejected.status_code == 422
+        assert "password" in rejected.json()["error"]["details"]["fields"]
+        accepted = await client.post(f"{AUTH}/setup", json={**ADMIN, "password": "字" * 10})
+        assert accepted.status_code == 201
 
 
 async def test_one_admin_under_concurrent_setup_and_session_hash(app, new_client):
@@ -139,14 +148,12 @@ async def test_csrf_secure_cookie_preferences_and_last_admin(new_client):
         assert preferences.json()["theme_preference"] == "dark"
         changed = await admin.patch(
             f"{AUTH}/me/preferences",
-            json={"current_password": ADMIN["password"], "new_password": "fake-rotated-password"},
+            json={"current_password": ADMIN["password"], "new_password": "新" * 10},
         )
         assert changed.status_code == 200
         assert (await admin.get(f"{AUTH}/me")).status_code == 200
         assert (await second.get(f"{AUTH}/me")).status_code == 401
-        reset = await admin.patch(
-            f"{USERS}/{created.json()['id']}", json={"password": "fake-admin-reset"}
-        )
+        reset = await admin.patch(f"{USERS}/{created.json()['id']}", json={"password": "重" * 10})
         assert reset.status_code == 200
         assert (await admin.get(f"{AUTH}/me")).status_code == 401
 

@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 Both `healthz` and `readyz` should return `{"status":"ok"}`. `readyz` checks PostgreSQL and Redis. `GET /api/v1/version` returns the image's build `version` and `commit` without requiring login. CI images expose a seven-character commit SHA. A default source build returns `{"version":"dev","commit":""}`.
 
-Open `http://127.0.0.1:8080` to create the first administrator. For a team deployment, complete setup through a restricted entry point before opening access. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
+Open `http://127.0.0.1:8080` to create the first administrator. New passwords must contain at least 10 characters. For a team deployment, complete setup through a restricted entry point before opening access. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
 
 ## Deploy a Portainer Stack
 

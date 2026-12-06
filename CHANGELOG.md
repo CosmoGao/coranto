@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 变更
+
+- 新密码的最短长度由 12 个字符调整为 10 个，适用于创建账号、修改密码和重置密码。
+
 ## [v0.1.0](https://github.com/CosmoGao/coranto/releases/tag/v0.1.0) - 2026-12-05
 
 首个正式版。Git tag `v0.1.0` 指向提交 `30a8faf547a82e93af396c9820b253509cfa2ac9`。以下 GHCR 镜像引用固定到多架构 index digest，支持 `linux/amd64` 与 `linux/arm64`。

@@ -23,7 +23,7 @@ Email = Annotated[EmailStr, Field(max_length=255)]
 Language = Annotated[
     str, StringConstraints(max_length=16, pattern=r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 ]
-NewPassword = Annotated[SecretStr, Field(min_length=12, max_length=256)]
+NewPassword = Annotated[SecretStr, Field(min_length=10, max_length=256)]
 ExistingPassword = Annotated[SecretStr, Field(min_length=1, max_length=256)]
 
 

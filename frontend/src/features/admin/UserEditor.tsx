@@ -147,7 +147,7 @@ export function UserEditor({
               )}
             </Field>
             <Field label={user ? "重置密码" : "初始密码"} required={!user} error={errors.password}
-              help={user ? "留空保留当前密码。重置会结束该账号的所有会话。" : "至少 12 个字符。"}>
+              help={user ? "留空保留当前密码。重置会结束该账号的所有会话。" : "至少 10 个字符。"}>
               {(props) => (
                 <Input {...props} type="password" autoComplete="new-password" value={draft.password} maxLength={256} required={!user}
                   onChange={(event) => setField("password", event.target.value)} />

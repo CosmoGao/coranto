@@ -8,7 +8,7 @@ const founder = {
   display_name: "邸报管理员",
   username: "editor-admin",
   email: "admin@example.com",
-  password: "fixture-admin-password",
+  password: "管".repeat(10),
 };
 
 const member = {
@@ -259,6 +259,7 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await expect(page).toHaveURL(/\/setup$/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("创建管理员");
     await publicVersion(page, expectedVersion);
+    await expect(page.getByLabel("密码")).toHaveAccessibleDescription("至少 10 个字符。");
     await saveImage(page, info, "setup-light-1440x900");
     await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "跳到主内容" })).toBeFocused();
@@ -309,6 +310,7 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await typeAt(page, editor.getByLabel("邮箱"), member.email);
     await choose(page, editor.getByRole("combobox", { name: "角色" }), "成员");
     await typeAt(page, editor.getByLabel("日配额（Token）"), "150000");
+    await expect(editor.getByLabel("初始密码")).toHaveAccessibleDescription("至少 10 个字符。");
     await typeAt(page, editor.getByLabel("初始密码"), member.password);
     const submit = editor.getByRole("button", { name: "创建用户" });
     await tabTo(page, submit);
