@@ -1,6 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
-import { chromium, expect, test, type Page, type TestInfo } from "@playwright/test";
+import { chromium, expect, test, type Locator, type Page, type Request, type TestInfo } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
+import type { Tag } from "../src/api/reader";
+import type { Page as SourcePage, Source } from "../src/api/sources";
+import type { WallLayoutView } from "../src/api/wall";
 
 const ARTICLE = "港区新增夜间货运班次";
 const SECRET_FIXTURE_TEXT = "验收用上游错误";
@@ -11,6 +14,11 @@ const stream = (page: Page) => page.getByRole("region", { name: "实时新情报
 const trends = (page: Page) => page.getByRole("region", { name: "热门标签趋势" });
 const health = (page: Page) => page.getByRole("region", { name: "信息源健康" });
 const drawer = (page: Page) => page.getByRole("dialog", { name: "文章详情" });
+const layoutDrawer = (page: Page) => page.getByRole("dialog", { name: "自定义布局", exact: true });
+const layoutTrigger = (page: Page) => page.getByRole("button", { name: "自定义布局", exact: true });
+const enterPresentation = (page: Page) => page.getByRole("button", { name: "全屏投屏", exact: true });
+const leavePresentation = (page: Page) => page.getByRole("button", { name: "退出投屏", exact: true });
+const wallLayoutEndpoint = "/api/v1/wall/layout";
 const openCard = (page: Page) => board(page).getByRole("button", { name: "查看文章 " + ARTICLE, exact: true }).first();
 
 test.beforeEach(() => {
@@ -75,6 +83,94 @@ async function checkReflow(page: Page) {
 async function checkAxe(page: Page) {
   const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   expect(violations.map(({ id, nodes }) => ({ id, nodes: nodes.map((node) => node.target) }))).toEqual([]);
+}
+
+async function tabTo(page: Page, target: Locator) {
+  for (let step = 0; step < 55; step += 1) {
+    if (await target.evaluate((node) => node === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+async function choose(page: Page, control: Locator, value: string) {
+  await tabTo(page, control);
+  await page.keyboard.press("Enter");
+  const option = page.getByRole("option", { name: value, exact: true });
+  await expect(option).toBeVisible();
+  const options = page.getByRole("option");
+  const optionIndex = () => options.evaluateAll((nodes) => nodes.findIndex((node) => node === document.activeElement));
+  await expect.poll(optionIndex).toBeGreaterThanOrEqual(0);
+  let current = await optionIndex();
+  const desired = (await options.allTextContents()).findIndex((label) => label === value);
+  expect(desired).toBeGreaterThanOrEqual(0);
+  while (current !== desired) {
+    const direction = current < desired ? 1 : -1;
+    await page.keyboard.press(direction > 0 ? "ArrowDown" : "ArrowUp");
+    current += direction;
+    await expect.poll(optionIndex).toBe(current);
+  }
+  await expect(option).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(control).toBeFocused();
+}
+
+async function openLayout(page: Page) {
+  await layoutTrigger(page).press("Enter");
+  await expect(layoutDrawer(page).getByRole("button", { name: "关闭", exact: true })).toBeFocused();
+}
+
+async function checkLayoutReflow(page: Page) {
+  const result = await layoutDrawer(page).evaluate((dialog) => {
+    const body = dialog.querySelector(".overlay-body")!;
+    const footer = dialog.querySelector(".form-actions")!;
+    const footerTop = footer.getBoundingClientRect().top;
+    body.scrollTop = body.scrollHeight;
+    const clockBottom = dialog.querySelector(".wall-layout-fields:last-child .checkbox-field")!.getBoundingClientRect().bottom;
+    const measured = {
+      actual: body.scrollWidth, available: body.clientWidth, width: dialog.getBoundingClientRect().width,
+      viewport: innerWidth, height: innerHeight, footerBottom: footer.getBoundingClientRect().bottom,
+      footerShift: footer.getBoundingClientRect().top - footerTop, fieldVisible: clockBottom <= footerTop,
+      windowScroll: document.scrollingElement!.scrollTop,
+    };
+    body.scrollTop = 0;
+    return measured;
+  });
+  expect(result.actual).toBeLessThanOrEqual(result.available + 1);
+  expect(result.width).toBeLessThanOrEqual(result.viewport);
+  expect(result.footerBottom).toBeLessThanOrEqual(result.height);
+  expect(result.footerShift).toBe(0);
+  expect(result.fieldVisible).toBe(true);
+  expect(result.windowScroll).toBe(0);
+  const save = layoutDrawer(page).getByRole("button", { name: "保存布局" });
+  expect((await save.boundingBox())?.height).toBeGreaterThanOrEqual(result.viewport < 768 ? 44 : 36);
+}
+
+async function checkPresentationReflow(page: Page) {
+  await expect(page.getByRole("heading", { name: "邸报 Coranto · 情报大屏", exact: true })).toBeVisible();
+  await expect(page.locator(".wall-page")).toHaveAttribute("data-presenting", "true");
+  await expect(page.locator(".sidebar")).toBeHidden();
+  await expect(page.locator(".mobile-header")).toBeHidden();
+  const result = await page.evaluate(() => {
+    const content = document.querySelector(".wall-content")!;
+    const bar = document.querySelector(".wall-presentation-bar")!;
+    const top = bar.getBoundingClientRect().top;
+    content.scrollTop = content.scrollHeight;
+    const geometry = {
+      width: innerWidth, documentWidth: document.documentElement.scrollWidth, scrollerWidth: content.clientWidth,
+      contentWidth: content.scrollWidth, scrollTop: content.scrollTop, barShift: bar.getBoundingClientRect().top - top,
+      barBottom: bar.getBoundingClientRect().bottom, height: innerHeight, windowScroll: document.scrollingElement!.scrollTop,
+    };
+    content.scrollTop = 0;
+    return geometry;
+  });
+  expect(result.documentWidth).toBeLessThanOrEqual(result.width);
+  expect(result.contentWidth).toBeLessThanOrEqual(result.scrollerWidth + 1);
+  expect(result.scrollTop).toBeGreaterThan(0);
+  expect(result.barShift).toBe(0);
+  expect(result.barBottom).toBeLessThan(result.height);
+  expect(result.windowScroll).toBe(0);
+  expect((await leavePresentation(page).boundingBox())?.height).toBeGreaterThanOrEqual(result.width < 768 ? 44 : 36);
 }
 
 async function checkColumnSelection(page: Page) {
@@ -147,8 +243,23 @@ async function nativeZoom(page: Page, baseURL: string, info: TestInfo) {
         await expect(trigger).toBeFocused();
         await zoomed.locator("main").evaluate((node) => { node.scrollTop = 0; });
         const capture = await browser.newCDPSession(zoomed);
-        const { data } = await capture.send("Page.captureScreenshot", { format: "png", fromSurface: true });
-        await writeFile(info.outputPath("screenshots", "wall-" + mode + "-" + factor + "x.png"), Buffer.from(data, "base64"));
+        const captureZoom = async (state: string) => {
+          const { data } = await capture.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+          await writeFile(info.outputPath("screenshots", state + "-" + mode + "-" + factor + "x.png"), Buffer.from(data, "base64"));
+        };
+        await captureZoom("wall");
+        await openLayout(zoomed);
+        await checkLayoutReflow(zoomed);
+        await captureZoom("layout");
+        await zoomed.keyboard.press("Escape");
+        await expect(layoutTrigger(zoomed)).toBeFocused();
+        await enterPresentation(zoomed).press("Enter");
+        await expect(leavePresentation(zoomed)).toBeFocused();
+        await checkPresentationReflow(zoomed);
+        await captureZoom("presentation");
+        await zoomed.keyboard.press("Escape");
+        await expect(enterPresentation(zoomed)).toBeFocused();
+        await expect.poll(() => zoomed.evaluate(() => document.fullscreenElement)).toBeNull();
         await capture.detach();
       }
     }
@@ -270,7 +381,7 @@ test("卡片、增量轮询、数据表、键盘抽屉与投屏", async ({ page 
   await expect(page.getByRole("navigation", { name: "主导航" })).toHaveCount(0);
   await screenshot(page, info, "wall-light-fullscreen");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "全屏投屏" })).toBeVisible();
+  await expect(enterPresentation(page)).toBeFocused();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
   await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
 
@@ -281,7 +392,7 @@ test("卡片、增量轮询、数据表、键盘抽屉与投屏", async ({ page 
   await expect(page.getByRole("heading", { name: ARTICLE, exact: true })).toBeVisible();
 });
 
-test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async ({ page, baseURL }, info) => {
+test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async ({ page, browser, baseURL }, info) => {
   await login(page);
   await ready(page);
   for (const mode of ["light", "dark"] as const) {
@@ -298,6 +409,23 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
         await health(page).scrollIntoViewIfNeeded();
         await screenshot(page, info, "wall-" + mode + "-" + width + "-health");
       }
+      const spans = await page.locator(".wall-grid-item").evaluateAll((items) => items.map((item) => getComputedStyle(item).gridColumnStart));
+      if (width >= 1000) expect(spans).toEqual(["span 12", "span 8", "span 4", "span 8", "span 4", "span 4"]);
+      else expect(spans).toEqual(Array.from({ length: 6 }, () => "auto"));
+      await openLayout(page);
+      await checkLayoutReflow(page);
+      if (width === 1440 || width === 390) await checkAxe(page);
+      await screenshot(page, info, "layout-" + mode + "-" + width);
+      await page.keyboard.press("Escape");
+      await expect(layoutTrigger(page)).toBeFocused();
+      await enterPresentation(page).press("Enter");
+      await expect(leavePresentation(page)).toBeFocused();
+      await checkPresentationReflow(page);
+      if (width === 1440 || width === 390) await checkAxe(page);
+      await screenshot(page, info, "presentation-" + mode + "-" + width);
+      await page.keyboard.press("Escape");
+      await expect(enterPresentation(page)).toBeFocused();
+      await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
     }
     await openCard(page).click();
     await expect(drawer(page).getByRole("heading", { name: ARTICLE })).toBeVisible();
@@ -309,4 +437,260 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
   await nativeZoom(page, baseURL!, info);
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkColumnSelection(page);
+  await page.emulateMedia({ forcedColors: "active" });
+  await openLayout(page);
+  const close = layoutDrawer(page).getByRole("button", { name: "关闭", exact: true });
+  await expect(close).toHaveCSS("outline-style", "solid");
+  await expect(close).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("Escape");
+  await expect(layoutTrigger(page)).toBeFocused();
+
+  const touch = await browser.newContext({
+    baseURL, hasTouch: true, viewport: { width: 390, height: 844 },
+    storageState: await page.context().storageState(),
+  });
+  try {
+    const small = await touch.newPage();
+    await small.goto("/wall");
+    expect(await small.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await layoutTrigger(small).tap();
+    const editor = layoutDrawer(small);
+    await editor.getByRole("button", { name: "配置 情报概览" }).tap();
+    await editor.getByLabel("自定义标题").tap();
+    await small.setViewportSize({ width: 390, height: 400 });
+    await checkLayoutReflow(small);
+    await expect(editor.getByRole("button", { name: "保存布局" })).toBeInViewport();
+  } finally {
+    await touch.close();
+  }
+});
+
+test("布局支持键盘和指针排序、聚焦筛选、保存、重载和确认重置", async ({ page }, info) => {
+  await login(page);
+  await ready(page);
+  await theme(page, "light");
+  await page.getByRole("link", { name: "阅读器", exact: true }).click();
+  await expect(page).toHaveURL(/\/reader$/);
+  await page.getByRole("link", { name: "情报大屏", exact: true }).click();
+  const origin = new URL(page.url()).origin;
+  try {
+    await tabTo(page, layoutTrigger(page));
+    await page.keyboard.press("Enter");
+    const editor = layoutDrawer(page);
+    const save = editor.getByRole("button", { name: "保存布局", exact: true });
+    const moveUp = editor.getByRole("button", { name: "上移 热点事件" });
+    await tabTo(page, moveUp);
+    await page.keyboard.press("Space");
+    await expect(moveUp).toBeFocused();
+    await expect(moveUp).toHaveAttribute("aria-disabled", "true");
+    await expect(editor.locator("[aria-live=polite]")).toHaveText("热点事件已移到第 1 位，共 6 个组件。");
+    await page.keyboard.press("Enter");
+    await expect(editor.locator("[data-wall-widget-editor]").first()).toHaveAttribute("data-wall-widget-editor", "w-clusters");
+    const grip = editor.locator('[data-wall-widget-editor="w-stream"] .wall-drag-handle');
+    const target = editor.locator('[data-wall-widget-editor="w-overview"]');
+    const from = (await grip.boundingBox())!;
+    const to = (await target.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(editor.locator("[data-wall-widget-editor]").nth(1)).toHaveAttribute("data-wall-widget-editor", "w-stream");
+
+    async function activate(button: Locator, key = "Enter") {
+      await tabTo(page, button);
+      await page.keyboard.press(key);
+    }
+    await activate(editor.getByRole("button", { name: "配置 实时新情报" }));
+    await activate(editor.getByRole("checkbox", { name: "显示组件" }), "Space");
+    await activate(editor.getByRole("button", { name: "移除 卡片墙" }));
+
+    const kind = editor.getByRole("combobox", { name: "组件类型" });
+    const add = editor.getByRole("button", { name: "添加组件" });
+    await choose(page, kind, "标签聚焦");
+    await activate(add);
+    await expect(editor.getByRole("button", { name: "配置 标签聚焦" })).toBeFocused();
+    await activate(save);
+    await expect(editor.getByRole("alert")).toBeFocused();
+    await expect(editor.getByRole("group", { name: "标签 必选" })).toHaveAttribute("aria-invalid", "true");
+    await tabTo(page, editor.getByLabel("自定义标题"));
+    await page.keyboard.insertText("交通重点");
+    await activate(editor.getByRole("checkbox", { name: "城市交通" }), "Space");
+    await choose(page, editor.getByRole("combobox", { name: "组件宽度" }), "整行");
+    await choose(page, editor.getByRole("combobox", { name: "最低重要度" }), "4 / 5");
+
+    await activate(add);
+    await tabTo(page, editor.getByLabel("自定义标题"));
+    await page.keyboard.insertText("雨洪动态");
+    await activate(editor.getByRole("checkbox", { name: "雨洪管理" }), "Space");
+    await choose(page, kind, "信息源聚焦");
+    await activate(add);
+    await tabTo(page, editor.getByLabel("自定义标题"));
+    await page.keyboard.insertText("生态通讯");
+    await activate(editor.getByRole("checkbox", { name: "城市生态通讯" }), "Space");
+    await choose(page, editor.getByRole("combobox", { name: "刷新间隔" }), "15 秒");
+    await choose(page, editor.getByRole("combobox", { name: "显示密度" }), "紧凑");
+    await activate(editor.getByRole("checkbox", { name: "显示时钟" }), "Space");
+    await screenshot(page, info, "layout-custom-settings");
+    await page.keyboard.press("Escape");
+    const discard = page.getByRole("dialog", { name: "放弃本次修改？" });
+    await expect(discard.getByRole("button", { name: "继续编辑" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(editor.getByRole("checkbox", { name: "显示时钟" })).not.toBeChecked();
+    await page.evaluate(() => history.back());
+    await expect(discard.getByRole("button", { name: "继续编辑" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/wall$/);
+    await expect(editor.getByRole("checkbox", { name: "显示时钟" })).not.toBeChecked();
+    const beforeReload = page.waitForEvent("dialog", { predicate: (dialog) => dialog.type() === "beforeunload" });
+    await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+    await (await beforeReload).dismiss();
+    await expect(editor.getByRole("checkbox", { name: "显示时钟" })).not.toBeChecked();
+
+    const stored = page.waitForResponse((response) => response.url().endsWith(wallLayoutEndpoint)
+      && response.request().method() === "PUT");
+    await activate(save);
+    expect((await stored).ok()).toBe(true);
+    await expect(editor).toHaveCount(0);
+    await expect(layoutTrigger(page)).toBeFocused();
+    const persisted = await (await page.request.get(wallLayoutEndpoint)).json() as WallLayoutView;
+    expect(persisted.presentation).toEqual({ refresh_interval_seconds: 15, show_clock: false, density: "compact" });
+    expect(persisted.widgets.map(({ type }) => type)).toEqual([
+      "clusters", "stream", "overview", "trends", "source_health", "tag_feed", "tag_feed", "source_feed",
+    ]);
+
+    await page.reload();
+    const tags = page.getByRole("region", { name: "交通重点" });
+    const otherTags = page.getByRole("region", { name: "雨洪动态" });
+    const sources = page.getByRole("region", { name: "生态通讯" });
+    await expect(tags.getByRole("button", { name: "查看文章 " + ARTICLE })).toBeVisible();
+    await expect(tags.getByRole("button", { name: /查看文章 / })).toHaveCount(1);
+    await expect(otherTags.getByRole("button", { name: /查看文章 街区开放雨水花园/ })).toBeVisible();
+    await expect(sources.getByRole("button", { name: /查看文章 街区开放雨水花园/ })).toBeVisible();
+    await expect(stream(page)).toHaveCount(0);
+    await expect(board(page)).toHaveCount(0);
+    await expect(tags.locator("..")).toHaveAttribute("data-span", "full");
+    await tags.scrollIntoViewIfNeeded();
+    await screenshot(page, info, "wall-custom-feeds");
+
+    await openLayout(page);
+    const resetButton = editor.getByRole("button", { name: "恢复默认布局", exact: true });
+    await activate(resetButton);
+    const confirm = page.getByRole("dialog", { name: "恢复默认布局？" });
+    await expect(confirm.getByRole("button", { name: "取消", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(resetButton).toBeFocused();
+    await page.keyboard.press("Enter");
+    await activate(confirm.getByRole("button", { name: "恢复默认布局", exact: true }));
+    await expect(editor).toHaveCount(0);
+    await expect(layoutTrigger(page)).toBeFocused();
+    await ready(page);
+    expect((await (await page.request.get(wallLayoutEndpoint)).json()).is_default).toBe(true);
+  } finally {
+    await page.request.delete(wallLayoutEndpoint, { headers: { Origin: origin } });
+  }
+});
+
+test("投屏统一轮询八类组件、保留旧数据、后台停刷并快捷切换主题", async ({ page }, info) => {
+  await login(page);
+  await ready(page);
+  await theme(page, "light");
+  const origin = new URL(page.url()).origin;
+  const layout = await (await page.request.get(wallLayoutEndpoint)).json() as WallLayoutView;
+  const tags = await (await page.request.get("/api/v1/tags")).json() as Tag[];
+  const sources = await (await page.request.get("/api/v1/sources")).json() as SourcePage<Source>;
+  const tag = tags.find(({ name }) => name === "城市交通")!;
+  const source = sources.items.find(({ title }) => title === "城市生态通讯")!;
+  const initial = await page.request.put(wallLayoutEndpoint, {
+    headers: { Origin: origin },
+    data: {
+      schema_version: 1, presentation: { refresh_interval_seconds: 15, show_clock: false, density: "compact" },
+      widgets: [...layout.widgets,
+        { id: "traffic", type: "tag_feed", title: "交通关注", span: "wide", visible: true,
+          config: { tag_ids: [tag.id], tag_mode: "or", limit: 3 } },
+        { id: "ecology", type: "source_feed", title: "生态关注", span: "narrow", visible: true,
+          config: { source_ids: [source.id], limit: 3 } },
+      ],
+    },
+  });
+  expect(initial.ok()).toBe(true);
+  try {
+    await page.clock.install();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.reload();
+    await ready(page);
+    const traffic = page.getByRole("region", { name: "交通关注" });
+    const ecology = page.getByRole("region", { name: "生态关注" });
+    await expect(traffic.getByRole("button", { name: "查看文章 " + ARTICLE })).toBeVisible();
+    await expect(ecology.getByRole("button", { name: /查看文章 街区开放雨水花园/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "热点事件" }).getByText("2 个来源")).toBeVisible();
+    await enterPresentation(page).press("Enter");
+    const bar = page.locator(".wall-presentation-bar");
+    const status = bar.locator(".wall-sync");
+    await expect(bar.locator("time")).toHaveCount(0);
+    await expect(page.locator(".wall-page")).toHaveAttribute("data-density", "compact");
+    await expect(status).toHaveText(/每 15 秒静默刷新 · 上次同步 \d{2}:\d{2}:\d{2}/);
+    await expect(status).toHaveCSS("animation-name", "none");
+
+    const requests: string[] = [];
+    page.on("request", (request: Request) => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith("/api/v1/wall/")) return;
+      const name = url.pathname.split("/").at(-1);
+      requests.push(name === "feed" ? (url.searchParams.has("tag_ids") ? "tag_feed" : "source_feed") : name!);
+    });
+    let releaseOverview!: () => void;
+    const held = new Promise<void>((resolve) => { releaseOverview = resolve; });
+    await page.route("**/api/v1/wall/overview", async (route) => {
+      const upstream = await route.fetch();
+      await held;
+      await route.fulfill({ response: upstream });
+    }, { times: 1 });
+    try {
+      await page.clock.fastForward(15_500);
+      const expected = ["clusters", "columns", "overview", "source-health", "source_feed", "stream", "tag_feed", "trending-tags"];
+      await expect.poll(() => [...new Set(requests)].sort()).toEqual(expected);
+      await expect(status).toHaveText(/刷新中… · 上次同步/);
+      await expect(metrics(page).locator(".wall-metric-value")).toHaveText(["6", "3", "8", "2"]);
+      await expect(traffic.getByRole("button", { name: "查看文章 " + ARTICLE })).toBeVisible();
+    } finally {
+      releaseOverview();
+    }
+    await expect(status).toHaveText(/每 15 秒静默刷新/);
+
+    const visibility = (state: "visible" | "hidden") => page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, state);
+    await visibility("hidden");
+    const before = requests.length;
+    await page.clock.fastForward(31_000);
+    expect(requests).toHaveLength(before);
+    await visibility("visible");
+    await expect.poll(() => requests.length).toBeGreaterThan(before);
+    await expect(status).toHaveText(/每 15 秒静默刷新/);
+    await screenshot(page, info, "presentation-light-custom");
+    const toggle = bar.getByRole("button", { name: "切换主题" });
+    await expect(leavePresentation(page)).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(toggle).toBeEnabled();
+    await screenshot(page, info, "presentation-dark-custom");
+    await page.keyboard.press("Escape");
+    await expect(enterPresentation(page)).toBeFocused();
+
+    await page.route("**/api/v1/wall/feed?*", async (route) => {
+      if (!new URL(route.request().url()).searchParams.has("tag_ids")) return route.continue();
+      return route.fulfill({ status: 502, json: { error: { message: "标签聚焦暂不可用。" } } });
+    });
+    await page.reload();
+    await expect(traffic.getByText("标签聚焦暂不可用。")).toBeVisible();
+    await expect(ecology.getByRole("button", { name: /查看文章 街区开放雨水花园/ })).toBeVisible();
+    await page.unroute("**/api/v1/wall/feed?*");
+    await traffic.getByRole("button", { name: "重试交通关注" }).press("Enter");
+    await expect(traffic.getByRole("button", { name: "查看文章 " + ARTICLE })).toBeVisible();
+  } finally {
+    await page.request.delete(wallLayoutEndpoint, { headers: { Origin: origin } });
+  }
 });

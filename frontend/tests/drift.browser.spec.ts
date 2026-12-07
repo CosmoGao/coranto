@@ -98,6 +98,12 @@ async function installFixtures(router: Pick<BrowserContext, "route">, role: Role
     if (path === SOURCE + "/extractor-specs/1/rollback") {
       return json(addVersion("rollback", original, original.spec_json));
     }
+    if (path === "/wall/layout") return json({
+      schema_version: 1, is_default: false,
+      presentation: { refresh_interval_seconds: 30, show_clock: true, density: "comfortable" },
+      widgets: [{ id: "health", type: "source_health", title: null, span: "narrow", visible: true,
+        config: { limit: 6, unhealthy_only: false } }],
+    });
     if (path === "/wall/source-health") return json([{
       ...state, source_id: SOURCE_ID, title: TITLE, last_success_at: TIME, consecutive_failures: 0,
       last_error_summary: null,

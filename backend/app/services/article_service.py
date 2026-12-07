@@ -77,32 +77,39 @@ def list_item_fields(query):
     )
 
 
+def _article_tag_ids(user_id: UUID):
+    return (
+        select(ArticleTag.tag_id)
+        .join(Tag, Tag.id == ArticleTag.tag_id)
+        .where(
+            ArticleTag.article_id == Article.id,
+            ArticleTag.user_id == user_id,
+            Tag.user_id == user_id,
+        )
+        .correlate(Article)
+    )
+
+
+def article_tags_match(user_id: UUID, tag_ids: list[UUID], tag_mode: str):
+    included_ids = set(tag_ids)
+    matching = _article_tag_ids(user_id).where(Tag.id.in_(included_ids))
+    if tag_mode == "and":
+        count = matching.with_only_columns(func.count(), maintain_column_froms=True)
+        return count.scalar_subquery() == len(included_ids)
+    return matching.exists()
+
+
 def _filtered(user: User, filters: ArticleFilter):
     query = article_rows(user)
     if filters.source_id:
         query = query.where(Article.source_id.in_(filters.source_id))
     if filters.group_id:
         query = query.where(Subscription.group_id == filters.group_id)
-    if filters.tag_ids or filters.exclude_tag_ids:
-        tagged = (
-            select(ArticleTag.tag_id)
-            .join(Tag, Tag.id == ArticleTag.tag_id)
-            .where(
-                ArticleTag.article_id == Article.id,
-                ArticleTag.user_id == user.id,
-                Tag.user_id == user.id,
-            )
-        )
-        if filters.tag_ids:
-            included_ids = set(filters.tag_ids)
-            matching = tagged.where(Tag.id.in_(included_ids))
-            if filters.tag_mode == "and":
-                count = matching.with_only_columns(func.count(), maintain_column_froms=True)
-                query = query.where(count.scalar_subquery() == len(included_ids))
-            else:
-                query = query.where(matching.exists())
-        if filters.exclude_tag_ids:
-            query = query.where(~tagged.where(Tag.id.in_(filters.exclude_tag_ids)).exists())
+    if filters.tag_ids:
+        query = query.where(article_tags_match(user.id, filters.tag_ids, filters.tag_mode))
+    if filters.exclude_tag_ids:
+        tagged = _article_tag_ids(user.id)
+        query = query.where(~tagged.where(Tag.id.in_(filters.exclude_tag_ids)).exists())
     date_column = (
         Article.published_at if filters.date_field == "published_at" else Article.fetched_at
     )

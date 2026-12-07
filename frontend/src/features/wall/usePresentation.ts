@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export function usePresentation(drawerOpen: boolean) {
   const [presenting, setPresenting] = useState(false);
+  const active = useRef(false);
   const request = useRef<Promise<void> | null>(null);
 
   const exit = useCallback(() => {
+    active.current = false;
     setPresenting(false);
     const pending = request.current;
     if (pending) void pending.then(() => {
-      if (request.current === pending && document.fullscreenElement === document.documentElement) {
+      if (!active.current && request.current === pending && document.fullscreenElement === document.documentElement) {
         return document.exitFullscreen();
       }
     }).catch(() => {});
@@ -18,6 +20,7 @@ export function usePresentation(drawerOpen: boolean) {
     function onFullscreenChange() {
       if (!document.fullscreenElement && request.current) {
         request.current = null;
+        active.current = false;
         setPresenting(false);
       }
     }
@@ -42,13 +45,10 @@ export function usePresentation(drawerOpen: boolean) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [presenting, drawerOpen, exit]);
 
-  function toggle() {
-    if (presenting) {
-      exit();
-      return;
-    }
+  function enter() {
+    active.current = true;
     setPresenting(true);
-    if (document.fullscreenEnabled && document.fullscreenElement === null) {
+    if (!request.current && document.fullscreenEnabled && document.fullscreenElement === null) {
       const pending = document.documentElement.requestFullscreen();
       request.current = pending;
       // 全屏不可用时，继续在当前浏览器窗口内隐藏应用导航。
@@ -56,5 +56,5 @@ export function usePresentation(drawerOpen: boolean) {
     }
   }
 
-  return { presenting, toggle };
+  return { presenting, enter, exit };
 }

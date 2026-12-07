@@ -20,11 +20,19 @@ from app.schemas.wall import (
     WallClusters,
     WallColumn,
     WallColumns,
+    WallFeed,
+    WallFeedQuery,
     WallOverview,
     WallStream,
     WallTrends,
 )
-from app.services.article_service import article_rows, item_view, list_item_fields, visible_articles
+from app.services.article_service import (
+    article_rows,
+    article_tags_match,
+    item_view,
+    list_item_fields,
+    visible_articles,
+)
 from app.services.clustering_service import list_clusters
 from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.source_service import FETCH_JOB_TYPES, active_drift_summaries, source_rows
@@ -127,6 +135,22 @@ async def _cards(db: AsyncSession, user_id: UUID, rows) -> list[WallCard]:
         )
         for row in rows
     ]
+
+
+async def feed(db: AsyncSession, user: User, options: WallFeedQuery) -> WallFeed:
+    query = _card_rows(user)
+    if options.tag_ids:
+        query = query.where(article_tags_match(user.id, options.tag_ids, options.tag_mode))
+    if options.source_ids:
+        query = query.where(Article.source_id.in_(options.source_ids))
+    if options.min_importance is not None:
+        query = query.where(ArticleEnrichment.importance_score >= options.min_importance)
+    rows = (
+        await db.execute(
+            query.order_by(Article.fetched_at.desc(), Article.id.desc()).limit(options.limit)
+        )
+    ).all()
+    return WallFeed(items=await _cards(db, user.id, rows))
 
 
 async def columns(
@@ -246,7 +270,9 @@ def health_error_summary(has_error: bool, code: str | None) -> str | None:
     return FETCH_MESSAGES.get(code, "采集失败，请检查信息源配置。")
 
 
-async def source_health(db: AsyncSession, user_id: UUID) -> list[SourceHealth]:
+async def source_health(
+    db: AsyncSession, user_id: UUID, limit: int | None = None, unhealthy_only: bool = False
+) -> list[SourceHealth]:
     title = func.coalesce(Subscription.custom_title, Source.title)
     latest_error = (
         select(JobRun.error_code)
@@ -261,10 +287,12 @@ async def source_health(db: AsyncSession, user_id: UUID) -> list[SourceHealth]:
         .scalar_subquery()
     )
     has_error = Source.last_error_summary.is_not(None)
+    query = source_rows(user_id)
+    if unhealthy_only:
+        query = query.where(Source.health_status.in_(UNHEALTHY))
     rows = (
         await db.execute(
-            source_rows(user_id)
-            .with_only_columns(
+            query.with_only_columns(
                 Source.id.label("source_id"),
                 Source.source_type,
                 title.label("title"),
@@ -283,6 +311,7 @@ async def source_health(db: AsyncSession, user_id: UUID) -> list[SourceHealth]:
                 title,
                 Source.id,
             )
+            .limit(limit)
         )
     ).all()
     alerts = await active_drift_summaries(db, [row.source_id for row in rows])

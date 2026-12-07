@@ -1,29 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
 import { Layers2, Plus } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { errorMessage } from "../../api/client";
 import { clusterDetailQuery, type ClusterWindow } from "../../api/clusters";
 import { formatTime } from "../../api/sources";
-import { wallClustersQuery } from "../../api/wall";
+import { wallClustersQuery, wallPolling, type WallWidget } from "../../api/wall";
 import { Button } from "../../components/ui/Button";
 import { Select } from "../../components/ui/Fields";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, FormError } from "../../components/ui/Surfaces";
 import { useBasket } from "../reports/Basket";
 import { WallQueryContent } from "./WallQueryContent";
+import { CLUSTER_WINDOWS, wallWidgetTitle } from "./wallLayout";
 
-const WINDOWS = [
-  { value: "24h", label: "近 24 小时" },
-  { value: "72h", label: "近 72 小时" },
-  { value: "7d", label: "近 7 天" },
-];
-
-function ClusterComparison({ user, id, close, focusOnClose }: {
-  user: User; id: string; close: () => void; focusOnClose: () => HTMLElement | null;
+export function WallClusterComparison({ user, id, close, focusOnClose, refreshSeconds }: {
+  user: User; id: string; close: () => void; focusOnClose: () => HTMLElement | null; refreshSeconds?: number;
 }) {
-  const detail = useQuery(clusterDetailQuery(user, id));
+  const detail = useQuery({ ...clusterDetailQuery(user, id), ...wallPolling(refreshSeconds ?? false) });
   const basket = useBasket();
   const [basketError, setBasketError] = useState("");
   const [basketMessage, setBasketMessage] = useState("");
@@ -75,21 +70,23 @@ function ClusterComparison({ user, id, close, focusOnClose }: {
   </Drawer>;
 }
 
-export function WallClusterPanel({ user, selected, open, close, focusOnClose }: {
-  user: User; selected: string | null; open: (id: string, button: HTMLButtonElement) => void;
-  close: () => void; focusOnClose: () => HTMLElement | null;
+export function WallClusterPanel({ user, widget, refreshSeconds, open }: {
+  user: User; widget: WallWidget<"clusters">; refreshSeconds?: number;
+  open: (id: string, button: HTMLButtonElement) => void;
 }) {
-  const [window, setWindow] = useState<ClusterWindow>("72h");
-  const clusters = useQuery(wallClustersQuery(user, window));
+  const [window, setWindow] = useState(widget.config.window);
+  const clusters = useQuery(wallClustersQuery(user, window, widget.config, refreshSeconds));
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
 
-  return <section className="wall-panel" aria-labelledby="wall-clusters-title">
+  return <section className="wall-panel" aria-labelledby={heading}>
     <div className="wall-line">
-      <h2 id="wall-clusters-title"><Layers2 aria-hidden="true" />热点事件</h2>
-      <Select aria-label="热点事件时间范围" value={window} options={WINDOWS}
+      <h2 id={heading}><Layers2 aria-hidden="true" />{label}</h2>
+      <Select aria-label={label + "时间范围"} value={window} options={CLUSTER_WINDOWS}
         onValueChange={(value) => setWindow(value as ClusterWindow)} />
     </div>
     <Card className="wall-surface">
-      <WallQueryContent label="热点事件" query={clusters}>{({ items }) => items.length
+      <WallQueryContent label={label} query={clusters}>{({ items }) => items.length
         ? <ul className="wall-entries">
           {items.map((cluster) => <li key={cluster.id}>
             <div className="wall-cluster-card">
@@ -104,9 +101,8 @@ export function WallClusterPanel({ user, selected, open, close, focusOnClose }: 
             </div>
           </li>)}
         </ul>
-        : <p className="wall-empty">这一时段暂无多源事件。</p>}
+        : <p className="wall-empty">{widget.config.multi_source_only ? "这一时段暂无多源事件。" : "这一时段暂无事件。"}</p>}
       </WallQueryContent>
     </Card>
-    {selected && <ClusterComparison key={selected} user={user} id={selected} close={close} focusOnClose={focusOnClose} />}
   </section>;
 }

@@ -16,11 +16,15 @@ from app.schemas.wall import (
     TrendWindow,
     WallClusters,
     WallColumns,
+    WallFeed,
+    WallFeedQuery,
+    WallLayoutConfig,
+    WallLayoutView,
     WallOverview,
     WallStream,
     WallTrends,
 )
-from app.services import wall_service
+from app.services import wall_layout_service, wall_service
 
 router = APIRouter(prefix="/wall", tags=["wall"])
 
@@ -54,6 +58,26 @@ class StreamQuery(InputModel):
         if (self.before is None) != (self.before_id is None):
             raise ValueError("before 与 before_id 须同时提供")
         return self
+
+
+@router.get("/layout")
+async def get_layout(identity: SignedIn, db: DB) -> WallLayoutView:
+    return await wall_layout_service.get_layout(db, identity.user.id)
+
+
+@router.put("/layout")
+async def save_layout(layout: WallLayoutConfig, identity: SignedIn, db: DB) -> WallLayoutView:
+    return await wall_layout_service.save_layout(db, identity.user.id, layout)
+
+
+@router.delete("/layout")
+async def reset_layout(identity: SignedIn, db: DB) -> WallLayoutView:
+    return await wall_layout_service.reset_layout(db, identity.user.id)
+
+
+@router.get("/feed")
+async def feed(query: Annotated[WallFeedQuery, Query()], identity: SignedIn, db: DB) -> WallFeed:
+    return await wall_service.feed(db, identity.user, query)
 
 
 @router.get("/overview")
@@ -105,5 +129,10 @@ async def clusters(
 
 
 @router.get("/source-health")
-async def source_health(identity: SignedIn, db: DB) -> list[SourceHealth]:
-    return await wall_service.source_health(db, identity.user.id)
+async def source_health(
+    identity: SignedIn,
+    db: DB,
+    limit: Annotated[int, Query(ge=4, le=12)] | None = None,
+    unhealthy_only: bool = False,
+) -> list[SourceHealth]:
+    return await wall_service.source_health(db, identity.user.id, limit, unhealthy_only)

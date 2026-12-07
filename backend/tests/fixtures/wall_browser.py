@@ -10,8 +10,9 @@ from app.core.config import get_settings
 from app.core.db import make_engine
 from app.core.security import hash_password
 from app.models.accounts import User
+from app.models.clusters import EventCluster, EventClusterArticle
 from app.models.reader import ArticleEnrichment, ArticleTag, Tag
-from app.models.sources import JobRun, Subscription, UserArticleState
+from app.models.sources import EMBEDDING_DIMENSIONS, JobRun, Subscription, UserArticleState
 from tests.fixtures.wall_data import article, source
 
 PASSWORD = "fixture-wall-password"
@@ -145,6 +146,7 @@ async def main():
                 + "The readings are available with notes about the measurement window.\n\n"
                 * 40
             )
+            articles = []
             for index, (feed, translated, title, summary, score) in enumerate(FIXTURES):
                 elapsed = (
                     timedelta(minutes=15 * (index + 1)) if index < 6 else timedelta(days=index - 5)
@@ -159,6 +161,7 @@ async def main():
                     content_text=manuscript,
                 )
                 db.add(item)
+                articles.append(item)
                 await db.flush()
                 db.add(
                     ArticleEnrichment(
@@ -197,6 +200,29 @@ async def main():
                     )
                 if index == 0:
                     db.add(UserArticleState(user_id=user.id, article_id=item.id, is_starred=True))
+            lead, related = articles[:2]
+            cluster = EventCluster(
+                user_id=user.id,
+                centroid=[1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
+                title="街区与港区运行观察",
+                lead_article_id=lead.id,
+                article_count=2,
+                source_count=2,
+                first_seen_at=related.fetched_at,
+                last_seen_at=lead.fetched_at,
+            )
+            db.add(cluster)
+            await db.flush()
+            db.add_all(
+                EventClusterArticle(
+                    cluster_id=cluster.id,
+                    user_id=user.id,
+                    article_id=item.id,
+                    similarity=1.0,
+                    is_primary=index == 0,
+                )
+                for index, item in enumerate((lead, related))
+            )
             await db.commit()
     finally:
         await engine.dispose()
