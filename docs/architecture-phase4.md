@@ -33,8 +33,10 @@ Phase 4 在 Phase 1（`v0.1.1`）、Phase 2（`0006`）与 Phase 3（`0010`）�
 | **原生 MCP Server** | 挂载在 `/api/v1/mcp` 的原生 MCP Server（标准 Streamable HTTP 传输、逐请求 Bearer API Key 鉴权、`Origin` 防 DNS Rebinding 校验、无状态即时吊销生效、严格 `user_id` 隔离与日配额），暴露 11 个核心 Tools 与 6 类静态/模板 Resources；同步更新 `docker/nginx.conf` 专用流式代理块（禁用缓冲/压缩、透传头、600s 超时）适配 Zoraxy 反代 | 面向外部公开应用的 OAuth 2.1 Authorization Server / Dynamic Client Registration（DCR）；stdio 本地代理容器化 |
 | **官方 `coranto` CLI 工具** | 仓库内独立轻量化 `cli/` 包（Python 3.12 + `httpx` + 标准库 `argparse`）：支持多 Profile 与 `0600` 凭据配置、`--output json` 自动化输出与结构化退出码、信息源/标签/聚类/文章/检索/模板/报告生成（SSE 实时等待与异步模式）与 Markdown 导出、团队源包查询订阅；含完整单测、中英文使用说明与 CI `cli-ci` 门禁 | 二进制单文件打包分发（PyInstaller/Nuitka）；PyPI 自动发版流水线 |
 | **飞书 OAuth / 通用 OIDC 登录** | 同时支持管理后台加密配置（`oauth_providers` 表 AES-256-GCM 存 `client_secret` 只写不回显）与可选环境变量托管（`CORANTO_FEISHU_*` / `CORANTO_OIDC_*`）；**未配置时默认关闭，不影响 `/setup` 与本地密码登录**；标准授权码 + 单次 `GETDEL` `state` + HttpOnly 绑定 Cookie + `nonce` + PKCE `S256` + OIDC JWKS 签名严格验签；支持已有账号在个人设置安全绑定/解绑（防锁死最后登录方式）及管理员可控新用户准入/默认角色/域名白名单；全量使用本地 Mock OIDC / Mock 飞书 IdP 端到端验收 | SAML 2.0 XML 企业断言；SCIM 组织架构定时同步；飞书群聊机器人双向指令交互 |
-| **团队共享源包与共享模板库** | 「团队共享源包」（`source_packs` / `source_pack_items`）：发布、浏览、一键订阅/导入至个人分组，**写时与读时双重强制仅限 `visibility = 'shared' AND encrypted_credentials IS NULL`**；「共享提示词/报告模板库」（`report_templates.visibility`）：成员/管理员发布、浏览、直接用于成稿/定时简报、一键复制派生及作者/管理员编辑权限管理 | 跨实例公开源包市场；付费/私有分享码；公开免登录访问的大屏外链 |
+| **团队共享源包与共享模板库** | 「团队共享源包」（`source_packs` / `source_pack_items`）：发布、浏览、一键订阅/导入至个人分组，**写时与读时双重强制仅限 `visibility = 'shared' AND encrypted_credentials IS NULL`**；「共享提示词/报告模板库」（`report_templates.visibility`）：成员/管理员发布、浏览、直接用于成稿/定时简报、一键复制派生及作者/管理员编辑权限管理 | 跨实例公开源包市场；付费/私有分享码；团队共享大屏模板与跨账号公开免登录大屏外链 |
 | **全站前端验收与发布前文档收口** | 所有新增及受影响路由严格遵循 `docs/frontend-standard/`（v1.0.0），通过 `validate.py` 与真实浏览器 `CHECKLIST.md`；同步更新 `README.md`、`README.en.md`、`CHANGELOG.md`（完整汇总 Phase 2–4 变更与升级迁移回退说明）、`docker-compose*.yml` 与 `.env.example`，确保发版与线上升级开箱就绪 | 正式 Git tag 推送与生产宿主机运维升级（留待独立发版与运维升级单） |
+
+> **与 Phase 3 架构边界的收口声明**：[`docs/architecture-phase3.md`](./architecture-phase3.md) 第 1.2 节曾将「团队共享大屏模板与跨账号发布公开免登录大屏链接」暂列为 Phase 4 远期项。对照 [`docs/plan.md`](./plan.md) Phase 4 规划与本阶段验收范围，**本阶段明确不实施「团队共享大屏模板」及「公开免登录大屏外链」**，本文档正式取代 `docs/architecture-phase3.md` 该条对 Phase 4 的归属约定，相关大屏共享能力留待后续演进；各垂直切片不得按 Phase 3 旧表补做大屏共享功能。
 
 ---
 
@@ -239,12 +241,20 @@ coranto/
    - 若请求未携带 `Authorization: Bearer ...`：
      - 保持 Phase 1–3 既有 HttpOnly `coranto_session` Cookie 鉴权，所有写方法（`POST`/`PUT`/`PATCH`/`DELETE`）继续强制执行 `check_origin(request, settings)`；
    - `CORSMiddleware` 的 `allow_headers` 补充 `"Authorization"`、`"Mcp-Session-Id"`、`"MCP-Protocol-Version"`、`"Accept"`，且 `allow_origins` 保持严格仅限 `settings.allowed_origins`。
-3. **特权与凭据接口强制 `SessionRequired`**：
+3. **特权、凭据与 OAuth 端点的鉴权与 Session 边界**：
    - 引入 `SessionSignedIn = Annotated[Identity, Depends(require_session)]`（`auth_type != "session"` 返回 `403 SESSION_REQUIRED`）；
-   - 以下端点**严禁** API Key 访问（杜绝单把 Key 泄露后横向自造新 Key、篡改密码、改绑外部账号或执行系统管理）：
+   - 以下已认证特权/凭据端点**维持 `SessionSignedIn` 边界，严禁 API Key 访问**（杜绝单把 Key 泄露后横向自造新 Key、篡改密码、改绑外部账号或执行系统管理）：
      - `/api/v1/api-keys*`
-     - `/api/v1/admin/*`（`require_admin` 叠加 `require_session`）
-     - `/api/v1/auth/logout`、`/api/v1/auth/me/preferences`、`/api/v1/auth/oauth/*`
+     - `/api/v1/admin/*`（含 `/api/v1/admin/oauth-providers*`，`require_admin` 叠加 `require_session`）
+     - `/api/v1/auth/logout`、`/api/v1/auth/me/preferences`
+   - **OAuth / OIDC 端点按公开登录流与已登录绑定流明确拆分**（严禁将整棵 `/api/v1/auth/oauth/*` 一刀切套入 `SessionSignedIn`，否则未登录浏览器发起登录与回调会被 `401` 阻断）：
+
+     | 端点 | 鉴权要求 |
+     |---|---|
+     | `GET /api/v1/auth/oauth/providers`、`GET /api/v1/auth/oauth/{slug}/start?intent=login`、`GET /api/v1/auth/oauth/{slug}/callback` | 公开免登录（`/callback` 验一次性 `state` + 绑定 Cookie；`tx.intent == "link"` 另核对当前 Session 归属 `tx.user_id`）；**若请求携带 `Authorization` 请求头则直接拒绝（`403 SESSION_REQUIRED`），绝不接受 API Key 也不回退读取 Cookie** |
+     | `GET /api/v1/auth/oauth/{slug}/start?intent=link`、`GET /api/v1/auth/oauth/identities`、`DELETE /api/v1/auth/oauth/identities/{id}` | `SessionSignedIn`（仅限已登录浏览器 Session；携带 API Key 返回 `403 SESSION_REQUIRED`，未登录返回 `401`） |
+     | `/api/v1/admin/oauth-providers*` | `Session` + `Admin`（`require_admin` 叠加 `require_session`） |
+
    - `GET /api/v1/auth/me` 允许任意有效 API Key 只读调用（用于 CLI `coranto whoami` 验证身份与当日配额，响应无任何密钥字段）。
 4. **Scope 最小权限矩阵**：
 
@@ -324,7 +334,7 @@ coranto/
 
 ### 4.3 `docker/nginx.conf` 与 Zoraxy 反向代理流式兼容
 
-在 `docker/nginx.conf` 中与现有 `location ~ ^/api/v1/reports/[^/]+/stream$` 并列新增专用配置块：
+现有 `docker/nginx.conf` 已在 `server` 级配置了 `proxy_http_version 1.1` 及 4 条反代请求头（`Host $http_host`、`X-Forwarded-For $proxy_add_x_forwarded_for`、`X-Forwarded-Proto $coranto_forwarded_proto`、`Connection ""`），现有 SSE `location ~ ^/api/v1/reports/[^/]+/stream$` 不声明 `proxy_set_header` 以完整继承这 4 条指令。在 `docker/nginx.conf` 中与其并列新增专用配置块：
 
 ```nginx
     location = /api/v1/mcp {
@@ -335,10 +345,6 @@ coranto/
         proxy_pass_header X-Accel-Buffering;
         proxy_pass_header Mcp-Session-Id;
         proxy_pass_header MCP-Protocol-Version;
-        proxy_set_header Authorization $http_authorization;
-        proxy_set_header Mcp-Session-Id $http_mcp_session_id;
-        proxy_set_header MCP-Protocol-Version $http_mcp_protocol_version;
-        proxy_set_header Last-Event-ID $http_last_event_id;
         gzip off;
         chunked_transfer_encoding on;
         proxy_read_timeout 600s;
@@ -346,7 +352,8 @@ coranto/
     }
 ```
 
-- 关键要点：关闭响应与请求缓冲（`proxy_buffering off`、`proxy_request_buffering off`）、关闭 `proxy_cache` 与 `gzip`、保持 HTTP/1.1 分块传输与 `600s` 长读写超时、完整透传 `Authorization` / `Mcp-Session-Id` / `MCP-Protocol-Version` / `Last-Event-ID` / `X-Accel-Buffering`；
+- **禁止在该 `location` 内单独添加 `proxy_set_header`**：按 Nginx 继承规则，当前 `location` 一旦出现任意 `proxy_set_header`，就会整体覆盖且不再继承 `server` 级 4 条 `proxy_set_header`（导致 `Host` 回退为 `$proxy_host` 即 `backend:8000`，并丢失 `X-Forwarded-*` 与 `Connection ""`）。在默认 `proxy_pass_request_headers on` 下，客户端请求头 `Authorization`、`Mcp-Session-Id`、`MCP-Protocol-Version`、`Last-Event-ID` 本身已自动原样转发给后端；响应侧通过 `proxy_pass_header` 保留 `X-Accel-Buffering`、`Mcp-Session-Id`、`MCP-Protocol-Version` 即可（若未来确需在该 `location` 内显式设置任何 `proxy_set_header`，必须把 `server` 级全部 4 条一并重复写入）。
+- 流式与超时要点：关闭响应与请求缓冲（`proxy_buffering off`、`proxy_request_buffering off`）、关闭 `proxy_cache` 与 `gzip`、保持 HTTP/1.1 分块传输与 `600s` 长读写超时；
 - 保留既有 `Content-Security-Policy`（含 `form-action 'self'` 与主题内联脚本 SHA-256 哈希），确保 `frontend-standard-check` 门禁继续通过；
 - 上游 Zoraxy / Nginx 文档同步明确：为 `/api/v1/mcp` 与 `/api/v1/reports/*/stream` 关闭代理缓冲与压缩，并保留 `Authorization`、`Mcp-Session-Id`、`MCP-Protocol-Version` 请求/响应头。
 
@@ -418,7 +425,7 @@ sequenceDiagram
   participant IdP as 飞书 / OIDC IdP
 
   B->>A: GET /api/v1/auth/oauth/{slug}/start?intent=login|link&next=/reader
-  Note over A: 校验已初始化、Provider 已启用、next 合法相对路径；<br/>若 intent=link 则强制验证当前 Session Cookie
+  Note over A: 校验已初始化、Provider 已启用、next 合法相对路径；<br/>携带 Authorization 头拒绝；intent=link 强制校验 SessionSignedIn
   A->>R: SET coranto:oauth:tx:{sha256(state)} (TTL 600s)<br/>{slug, intent, user_id, nonce, code_verifier, binding_hash, redirect_uri, next}
   A-->>B: 302 Redirect -> IdP authorize_url<br/>(state, code_challenge=S256, nonce) + Set-Cookie: coranto_oauth_state (HttpOnly, Lax, 600s)
   B->>IdP: 用户认证并授权
@@ -444,7 +451,8 @@ sequenceDiagram
 2. **防授权码截获与注入**：强制 PKCE `S256`（`code_verifier` 仅存服务端 Redis，`code_challenge` 发往 IdP）；OIDC 强制携带并验证 `id_token` 中的 `nonce`；
 3. **防 JWT 算法混淆**：引入 `PyJWT[crypto]>=2.10,<3`（复用已有 `cryptography`），仅允许非对称算法白名单 `["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256"]`，严禁 `none` 与 `HS*`；
 4. **防 Open Redirect**：`next` 仅接受与前端 `routes.tsx` 对齐的站内相对路径正则（不含 `//`、scheme 或反斜杠），不合法一律回退 `/reader`；
-5. **防 CSP 冲突**：前端通过普通页面跳转（`<a href="/api/v1/auth/oauth/{slug}/start">` 或 `window.location.assign`）发起授权，不通过跨站 `<form>` 提交，保持 `docker/nginx.conf` 的 `form-action 'self'` 不松动。
+5. **防 CSP 冲突**：前端通过普通页面跳转（`<a href="/api/v1/auth/oauth/{slug}/start">` 或 `window.location.assign`）发起授权，不通过跨站 `<form>` 提交，保持 `docker/nginx.conf` 的 `form-action 'self'` 不松动；
+6. **严格隔离 API Key 与 OAuth 公开流**：`GET /auth/oauth/providers`、`GET /auth/oauth/{slug}/start?intent=login` 与 `GET /auth/oauth/{slug}/callback` 对未登录浏览器公开，但只要请求携带 `Authorization` 请求头即直接拒绝（`403 SESSION_REQUIRED`，绝不回退读取 Cookie）；`intent=link` 与 `GET/DELETE /auth/oauth/identities*` 强制要求 `SessionSignedIn`（与第 3.2、9.1 节完全一致）。
 
 ### 6.3 已有账号绑定、防账户接管与管理员准入策略
 
@@ -602,12 +610,12 @@ sequenceDiagram
 | **2** | `GET /api/v1/articles/search` | `SignedIn` + `read:articles` | 关键词 / 语义 / 混合 RRF 检索，严格隔离与优雅降级 |
 | **2** | `POST /api/v1/reports` *(扩展)* | `SignedIn` + `write:reports` | 向后兼容新增 `filters`、`max_articles` 与 `execution_mode="stream"\|"async"` |
 | **3** | `POST/GET/DELETE /api/v1/mcp` | `Bearer API Key` + `mcp` (+ 工具领域 Scope) | 原生 Streamable HTTP MCP Server（拒绝 Cookie，带 `Origin` 防护） |
-| **4** | `GET /api/v1/auth/oauth/providers` | 公开免登录 | 返回已启用的外部登录提供商非敏列表（未配置时返回 `[]`） |
-| **4** | `GET /api/v1/auth/oauth/{slug}/start` | `intent=login` 公开；`intent=link` 须 `SessionSignedIn` | 签发一次性 `state` / `nonce` / PKCE 并重定向至 IdP |
-| **4** | `GET /api/v1/auth/oauth/{slug}/callback` | 一次性 `state` + 绑定 Cookie | 完成回调验签、登录/绑定/受控 JIT 并 302 跳转站内路径 |
+| **4** | `GET /api/v1/auth/oauth/providers` | 公开免登录（带 `Authorization` 头拒绝，`403 SESSION_REQUIRED`） | 返回已启用的外部登录提供商非敏列表（未配置时返回 `[]`） |
+| **4** | `GET /api/v1/auth/oauth/{slug}/start` | `intent=login` 公开（带 `Authorization` 头拒绝）；`intent=link` 须 `SessionSignedIn` | 签发一次性 `state` / `nonce` / PKCE 并重定向至 IdP |
+| **4** | `GET /api/v1/auth/oauth/{slug}/callback` | 公开，验一次性 `state` + 绑定 Cookie（带 `Authorization` 头拒绝；`tx.intent=link` 另验 Session 归属 `tx.user_id`） | 完成回调验签、登录/绑定/受控 JIT 并 302 跳转站内路径 |
 | **4** | `GET /api/v1/auth/oauth/identities` | `SessionSignedIn` | 列出当前用户已绑定的外部身份 |
 | **4** | `DELETE /api/v1/auth/oauth/identities/{id}` | `SessionSignedIn`（仅本人） | 解绑外部身份（无本地密码且唯一外部绑定时返回 `409`） |
-| **4** | `GET/POST/PATCH/DELETE /api/v1/admin/oauth-providers*` | `Admin`（强制 `Session`） | 管理飞书/OIDC Provider（含只读 env 项列表与 `POST .../{id}/test` 测试） |
+| **4** | `GET/POST/PATCH/DELETE /api/v1/admin/oauth-providers*` | `Session` + `Admin` | 管理飞书/OIDC Provider（含只读 env 项列表与 `POST .../{id}/test` 测试） |
 | **5** | `GET /api/v1/source-packs` / `GET /api/v1/source-packs/{id}` | `SignedIn` + `read:sources` | 浏览团队共享源包列表与详情（标注 `already_subscribed`） |
 | **5** | `POST /api/v1/source-packs` | `SignedIn` + `write:sources` | 发布源包（强校验仅限本人已订阅的无凭据公开源） |
 | **5** | `PATCH/DELETE /api/v1/source-packs/{id}` | `SignedIn` + `write:sources`（作者或 Admin） | 更新或删除源包（`is_official` 仅 Admin 可设） |
@@ -657,13 +665,13 @@ sequenceDiagram
    - 混合/语义检索隔离测试：构造 User A（私有源 P + 共享源 S）与 User B（仅共享源 S），即使查询向量与 P 相似度 `1.0`，User B 的 `/api/v1/articles/search` 绝对不返回 P；验证无 `embedding_model` 或配额耗尽时 `hybrid` 优雅降级为 `keyword`，且语义检索计入个人日配额。
 2. **原生 MCP Server、Nginx 代理与 `coranto` CLI（Stage 3）**：
    - MCP 端到端协议测试（覆盖 `initialize`、`tools/list`、`tools/call`、`resources/list`、`resources/templates/list`、`resources/read` 及 Streamable HTTP 流式响应）：验证无鉴权 `401`、缺 `mcp` 或领域 Scope `403`、Cookie 认证被拒、非法 `Origin` 被拒、吊销 Key 后立即失效、User B 无法读取 User A 私有文章/聚类/报告（统一 `NOT_FOUND`）、`generate_report` 严格校验日配额并生成带 `[n]` 引用的报告；
-   - `docker/nginx.conf` 配置校验与 `nginx -t` 通过，静态断言 `/api/v1/mcp` 开启无缓冲/无压缩/600s 超时并透传必需头；
+   - `docker/nginx.conf` 配置校验与 `nginx -t` 通过，静态断言 `/api/v1/mcp` 开启无缓冲/无压缩/600s 超时、保留 `proxy_pass_header`，且未单独声明 `proxy_set_header` 破坏 `server` 级反代头继承（若显式声明则须包含全部 4 条 `server` 级反代头）；
    - `cli/` 单元测试全覆盖（`httpx.MockTransport`）：`0600` 权限、脱敏 `config show`、非回环明文 HTTP 拦截、`--output json` 纯净 stdout、全部子命令及退出码（0/1/2/3/4/5）。
 3. **飞书 OAuth / OIDC 全流程 Mock IdP 测试（Stage 4）**：
    - 未配置时 `/auth/oauth/providers == []`、`/setup` 前 OAuth 端点 `403 SETUP_REQUIRED`、既有本地注册/登录零回归；
    - 启动纯本地 Mock OIDC Provider（测试运行期生成临时 RSA 密钥对，提供 Discovery + JWKS + `/authorize` + `/token` + `/userinfo`）与本地 Mock 飞书 OAuth IdP：
      - 完整验证授权码 + PKCE `S256` 校验 + `nonce` 校验 + JWKS 验签；
-     - 安全负测：`state` 重放被 `GETDEL` 拒绝、缺失或伪造 `coranto_oauth_state` Cookie 被拒绝（防 Login/Link CSRF）、伪造 `alg=none` / 错误签名 / 错误 `aud` / 错误 `nonce` 的 ID Token 被拒绝、跨站 `next=https://evil.test` 被拒绝、未允许内网 IdP 主机触发 `SSRF_BLOCKED`；
+     - 安全负测：`state` 重放被 `GETDEL` 拒绝、缺失或伪造 `coranto_oauth_state` Cookie 被拒绝（防 Login/Link CSRF）、伪造 `alg=none` / 错误签名 / 错误 `aud` / 错误 `nonce` 的 ID Token 被拒绝、跨站 `next=https://evil.test` 被拒绝、未允许内网 IdP 主机触发 `SSRF_BLOCKED`；携带 `Authorization` 请求头访问 `/auth/oauth/providers`、`/start?intent=login` 或 `/callback` 直接返回 `403 SESSION_REQUIRED`（不回退 Cookie），使用 API Key 访问 `/start?intent=link`、`/identities*` 或 `/admin/oauth-providers*` 返回 `403 SESSION_REQUIRED`；
      - 账号策略测试：`auto_register=false` 拒绝未知新用户、`allowed_email_domains` 拒绝非白名单域名、`auto_link_by_verified_email=false` 阻止同名邮箱静默接管、已有用户显式绑定与解绑、OAuth 专属账号首次设密及防解绑最后登录方式（`409 CANNOT_UNLINK_LAST_AUTH`）；
      - 零真实密钥与零明文 `client_secret` 回显。
 4. **团队共享源包与共享模板隔离测试（Stage 5）**：
@@ -701,7 +709,7 @@ Stage 5 合并前必须完成以下文档与配置收口，使后续正式发版
 |---|---|---|
 | **Bearer API Key 引入导致浏览器 CSRF 防护被绕过** | 跨站页面借浏览器自动附带的 `coranto_session` Cookie 执行写操作 | `main.py` 仅在请求带 `Authorization: Bearer ...` 时跳过 `check_origin`，且 `security.py` 在检测到 `Authorization` 头时**严禁回退**读取 Cookie；同时 API Key 禁止访问管理后台、密钥管理与账号设置端点 |
 | **MCP Server 成为跨用户私有数据泄露或 DNS Rebinding 通道** | 越权读取他人私有源/报告，或本地恶意网页调用内网 MCP | `/api/v1/mcp` 仅接受逐请求 Bearer API Key（无状态即时吊销、拒绝 Cookie），强制校验 `Origin` 白名单，所有 Tool/Resource 叠加 `mcp` + 领域 Scope 并统一经 `visible_articles(user_id)` / `user_id` 查询与 `Quota` 计费 |
-| **上游 Zoraxy / Nginx 缓冲导致 MCP Streamable HTTP 卡顿或断流** | AI Agent 工具调用长时间无响应或流式心跳丢失 | 内置 `docker/nginx.conf` 为 `location = /api/v1/mcp` 关闭 `proxy_buffering`/`proxy_request_buffering`/`proxy_cache`/`gzip`，保留 `Mcp-Session-Id`/`MCP-Protocol-Version`/`Authorization` 头并设 `600s` 超时；同步写入中英文 README 与 `docs/api.md` 反代清单 |
+| **上游 Zoraxy / Nginx 缓冲导致 MCP Streamable HTTP 卡顿或断流** | AI Agent 工具调用长时间无响应或流式心跳丢失 | 内置 `docker/nginx.conf` 为 `location = /api/v1/mcp` 关闭 `proxy_buffering`/`proxy_request_buffering`/`proxy_cache`/`gzip`、设 `600s` 超时，不覆写 `proxy_set_header` 以继承 `server` 级反代头与请求透传头，并以 `proxy_pass_header` 保留 `X-Accel-Buffering`/`Mcp-Session-Id`/`MCP-Protocol-Version`；同步写入中英文 README 与 `docs/api.md` 反代清单 |
 | **OAuth / OIDC 遭遇 Login/Link CSRF、重放、JWT 伪造或邮箱接管** | 攻击者劫持管理员或成员账号 | `state` 经 Redis `GETDEL` 原子单次消费 + HttpOnly 浏览器绑定 Cookie；强制 PKCE `S256` 与 OIDC `nonce`；JWKS 验签仅允许非对称算法白名单；`auto_link_by_verified_email` 与 `auto_register` 均默认关闭；外部账号默认哨兵密码不可用于本地密码登录 |
 | **团队共享源包意外暴露私有源凭据或私有源配置** | 跨用户泄露私有 Cookie、签名 Feed URL 或内网桥接细节 | 写时校验 `source_rows(user_id)` + `visibility='shared'` + `encrypted_credentials IS NULL` + 禁止 `single_import`；读时再次以数据库条件兜底过滤；仅保存公开源引用 ID，订阅直接复用规范共享源 |
 | **新增 MCP / PyJWT 依赖破坏 `httpcore==1.0.9` 锁定导致 SSRF TLS SNI 回归** | `SafeHttpClient` IP 钉扎 HTTPS 握手失败 | `backend/pyproject.toml` 显式保留 `httpcore==1.0.9` 约束并通过既有 `test_ssrf.py` 回归校验；`cli/` 独立目录与锁文件零耦合后端依赖 |
