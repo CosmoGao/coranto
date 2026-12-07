@@ -93,6 +93,7 @@ export function SourcePacksPanel({ user }: { user: User }) {
   const restoreDetail = (pack: PackDetail) => setOverlay({ view: "detail", pack });
   const refresh = () => void cache.invalidateQueries({ queryKey: key });
   const remove = useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api<void>(packPath(id), { method: "DELETE" }),
     onSuccess: () => {
       if (page > 1 && list.data?.items.length === 1) setPage(page - 1);

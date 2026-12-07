@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -20,15 +20,19 @@ const copy: Template = {
   owner_display_name: "本机用户", can_edit: true, forked_from_id: shared.id,
 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
+});
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }));
 
-it("发布只列出合规的公开源，服务端拒绝时保留输入和焦点", async () => {
+it("发布只列出合规的公开源，服务端拒绝或断网时保留输入", async () => {
   const posts = vi.fn();
   const saved = vi.fn();
   vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, options) => {
     if (options?.method === "POST") {
       posts(JSON.parse(String(options.body)));
+      if (!onlineManager.isOnline()) return Promise.reject(new TypeError("Network offline"));
       if (posts.mock.calls.length > 1) return Promise.resolve(Response.json({ id: "saved-pack" }, { status: 201 }));
       return Promise.resolve(Response.json({
         error: {
@@ -66,6 +70,12 @@ it("发布只列出合规的公开源，服务端拒绝时保留输入和焦点"
   expect(editor.getByRole("group", { name: "源包内容" })).toHaveAttribute("aria-invalid", "true");
   expect(openSource).toBeChecked();
   expect(editor.getByLabelText("推荐说明")).toHaveValue("月度观测");
+  onlineManager.setOnline(false);
+  await user.click(submit);
+  await waitFor(() => expect(editor.getByRole("alert")).toHaveTextContent("无法连接到邸报"));
+  expect(editor.getByLabelText("推荐说明")).toHaveValue("月度观测");
+  onlineManager.setOnline(true);
+  expect(posts).toHaveBeenCalledTimes(2);
   await user.click(submit);
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(posts).toHaveBeenLastCalledWith({

@@ -45,6 +45,7 @@ function TemplateEditor({ template, copying, saved, close, focusOnClose }: {
   const confirmCancel = useRef<HTMLButtonElement>(null);
   const original = template?.id;
   const editor = useMutation({
+    networkMode: "always",
     mutationFn: (body: EditableTemplate) => api<Template>(original ? "/report-templates/" + original : "/report-templates", {
       method: original ? "PATCH" : "POST", body,
     }),
@@ -133,11 +134,13 @@ export function ReportTemplates({ userId }: { userId: string }) {
   const refresh = () => void client.invalidateQueries({ queryKey: templateKey(userId) });
 
   const remove = useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api<void>("/report-templates/" + id, { method: "DELETE" }),
     onSuccess: () => { setDeleting(null); refresh(); toast("已删除模板"); },
   });
 
   const fork = useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api<Template>("/report-templates/" + id + "/fork", { method: "POST" }),
     onSuccess: (template) => {
       refresh();

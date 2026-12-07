@@ -108,6 +108,7 @@ export function PackEditor({ user, pack, close, focusOnClose, saved }: Modal & {
   const earlierFocus = useRef<HTMLElement>(null);
   const changedSources = JSON.stringify(sources) !== JSON.stringify(initialSources);
   const mutation = useMutation({
+    networkMode: "always",
     mutationFn: (body: PackFields) => api<PackDetail>(pack ? packPath(pack.id) : "/source-packs", {
       method: pack ? "PATCH" : "POST", body,
     }),
@@ -186,8 +187,9 @@ export function PackSubscribeDialog({ userId, pack, close, focusOnClose, saved }
   const [selected, setSelected] = useState(() => new Set(available.map((item) => item.id)));
   const [group, setGroup] = useState("none");
   const [newName, setNewName] = useState("");
-  const groups = useQuery(groupQuery(userId));
+  const groups = useQuery({ ...groupQuery(userId), networkMode: "always" });
   const mutation = useMutation({
+    networkMode: "always",
     mutationFn: (body: PackSubscribe) => api<PackSubscribeResult>(packPath(pack.id) + "/subscribe", { method: "POST", body }),
     onSuccess: saved,
   });

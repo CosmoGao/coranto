@@ -101,6 +101,7 @@ export const templateKey = (userId: string) => ["report-templates", userId] as c
 export const templateQuery = (userId: string) => ({
   queryKey: templateKey(userId),
   queryFn: ({ signal }: { signal: AbortSignal }) => api<Template[]>("/report-templates", { signal }),
+  networkMode: "always" as const,
   retry: false as const,
 });
 

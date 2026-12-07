@@ -45,12 +45,14 @@ export const packsQuery = (userId: string, page: number, size: number, q: string
     const params = new URLSearchParams({ page: String(page), page_size: String(size), q, category });
     return api<Page<SourcePack>>("/source-packs?" + params, { signal });
   },
+  networkMode: "always" as const,
   retry: false as const,
 });
 
 export const packQuery = (userId: string, id: string) => ({
   queryKey: [...packsKey(userId), "detail", id],
   queryFn: ({ signal }: { signal: AbortSignal }) => api<PackDetail>(packPath(id), { signal }),
+  networkMode: "always" as const,
   retry: false as const,
 });
 
@@ -60,5 +62,6 @@ export const packCandidatesQuery = (userId: string, page: number, q: string) => 
     const params = new URLSearchParams({ pack_eligible: "true", sort: "name_asc", page: String(page), q });
     return api<Page<Source>>("/sources?" + params, { signal });
   },
+  networkMode: "always" as const,
   retry: false as const,
 });
