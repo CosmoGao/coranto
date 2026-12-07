@@ -73,7 +73,7 @@ function selectDate(preset: string, start: string, end: string) {
   };
 }
 
-function MultiSelect({ label, options, selected, change, loading, error, retry }: {
+export function MultiSelect({ label, options, selected, change, loading, error, retry }: {
   label: string; options: { value: string; label: string }[]; selected: string[];
   change: (ids: string[]) => void; loading?: boolean; error?: unknown; retry: () => void;
 }) {

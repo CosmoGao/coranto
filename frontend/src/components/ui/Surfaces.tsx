@@ -11,10 +11,12 @@ export function Badge({
   return <span className="badge" data-tone={tone}>{children}</span>;
 }
 
-export function Table({ label, caption, children }: { label: string; caption: string; children: ReactNode }) {
+export function Table({ label, caption, children, className = "" }: {
+  label: string; caption: string; children: ReactNode; className?: string;
+}) {
   return (
-    <div className="table-scroll" role="region" aria-label={label} tabIndex={0}>
-      <table className="table">
+    <div className={`table-scroll ${className}`} role="region" aria-label={label} tabIndex={0}>
+      <table className="table" role="table">
         <caption className="visually-hidden">{caption}</caption>
         {children}
       </table>

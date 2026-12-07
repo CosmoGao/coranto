@@ -3,11 +3,12 @@ import { ArrowLeft } from "lucide-react";
 import { Link, useParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { ApiError } from "../../api/client";
-import { reportQuery } from "../../api/reports";
+import { reportOrigin, reportQuery } from "../../api/reports";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
-import { Card, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { Badge, Card, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { ExportReport, ReportReadError, ReportStatusBadge, strategyLabel } from "./ReportControls";
+import { ReportDeliveries } from "./ReportDeliveries";
 import { LivePreview } from "./ReportGenerator";
 import { ReportMarkdown } from "./ReportMarkdown";
 import { useReportGeneration } from "./useReportGeneration";
@@ -36,12 +37,13 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
   </div>;
 
   const report = query.data;
+  const origin = reportOrigin(report.trigger_mode);
   const active = report.status === "pending" || report.status === "streaming";
   return <div className="report-page report-detail">
     {back}
     <header className="page-header">
       <h1>{report.title}</h1>
-      {report.status === "completed" ? <ExportReport id={id} /> : active && <div className="report-actions">
+      {report.status === "completed" ? <ExportReport id={id} /> : active && !origin && <div className="report-actions">
         <Button loading={generation.busy} loadingLabel="正在连接…" onClick={() => void generation.connect(id)}>
           {report.status === "pending" ? "继续生成" : "连接生成进度"}
         </Button>
@@ -53,6 +55,7 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
       <h2>报告信息</h2>
       <dl className="report-meta">
         <div><dt>状态</dt><dd><ReportStatusBadge status={report.status} /></dd></div>
+        {origin && <div><dt>报告来源</dt><dd><Badge>{origin}</Badge></dd></div>}
         <div><dt>提示词模板</dt><dd>{report.template_name}</dd></div>
         <div><dt>策略</dt><dd>{strategyLabel(report.synthesis_strategy)}</dd></div>
         <div><dt>文章数</dt><dd className="number">{report.article_count}</dd></div>
@@ -71,6 +74,7 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
       {report.invalid_citations_stripped > 0 &&
         <p className="muted">{"已移除 " + report.invalid_citations_stripped + " 处越界或无效引用。"}</p>}
     </Card> : generation.live.status !== "idle" && <Card className="report-block"><LivePreview generation={generation} /></Card>}
+    {report.status === "completed" && <ReportDeliveries userId={user.id} reportId={id} />}
     <Card className="report-block">
       <h2>参考文献</h2>
       <ol className="report-references">

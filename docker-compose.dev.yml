@@ -5,6 +5,7 @@ x-local-backend: &local-backend
   environment:
     CORANTO_ENV: development
     CORANTO_BRIDGE_HOST_ALLOWLIST: ${CORANTO_BRIDGE_HOST_ALLOWLIST:-}
+    CORANTO_SMTP_HOST_ALLOWLIST: ${CORANTO_SMTP_HOST_ALLOWLIST:-}
   volumes:
     - ./backend/app:/app/app:ro
 

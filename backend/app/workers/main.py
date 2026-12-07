@@ -25,6 +25,13 @@ from app.workers.jobs import (
     poll_due_sources_cron,
     translate_article_job,
 )
+from app.workers.schedule_jobs import (
+    SCHEDULE_JOB_TIMEOUT,
+    deliver_report_job,
+    poll_due_report_schedules_cron,
+    recover_deliveries_cron,
+    run_scheduled_report_job,
+)
 
 
 async def startup(ctx):
@@ -45,6 +52,8 @@ async def healthcheck_job(ctx) -> str:
 class WorkerSettings:
     functions = [
         healthcheck_job,
+        func(run_scheduled_report_job, timeout=SCHEDULE_JOB_TIMEOUT, max_tries=1, keep_result=0),
+        func(deliver_report_job, timeout=30, max_tries=1, keep_result=0),
         func(fetch_source_job, timeout=FETCH_TIMEOUT, max_tries=len(RETRY_DELAYS) + 1),
         func(
             import_wechat_article_job,
@@ -72,6 +81,8 @@ class WorkerSettings:
         ),
     ]
     cron_jobs = [
+        cron(poll_due_report_schedules_cron, second=30, timeout=30, max_tries=1, unique=True),
+        cron(recover_deliveries_cron, second=45, timeout=30, max_tries=1, unique=True),
         cron(cleanup_expired_studio_sessions_cron, minute=10, second=0, timeout=30, max_tries=1),
         cron(recover_ai_queue_cron, second=15, timeout=30, max_tries=1, unique=True),
         cron(poll_due_sources_cron, second=0, timeout=30, max_tries=1, unique=True),

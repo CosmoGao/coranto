@@ -6,7 +6,7 @@
 
 Named after the 17th-century *coranto* (*currents of news*, the direct forerunner of the modern *gazette*) and paired with the Chinese name **邸报** (*Dibao*, historical curated news dispatches for decision-makers).
 
-> Phase 2 is implemented on the main branch. See [GitHub Releases](https://github.com/CosmoGao/coranto/releases) for released images and [`docs/plan.md`](./docs/plan.md) for the full plan.
+> Phase 3 is implemented on the main branch. See [GitHub Releases](https://github.com/CosmoGao/coranto/releases) for released images and [`docs/plan.md`](./docs/plan.md) for the full plan.
 
 ## Core Features
 
@@ -18,6 +18,13 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
 - The report workbench combines filters, a persistent selection basket, four built-in templates, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
+
+## Phase 3 Features
+
+- **Tier 2 sandboxed scraping**. Render dynamic JavaScript pages in Scraper Studio, preview DOM and JSON extraction, and save the resulting rules as a scheduled, versioned source. [Sandbox configuration and limits](#render-dynamic-sites-in-scraper-studio)
+- **Cross-source semantic deduplication and event clustering**. With a compatible 1536-dimensional embedding model, merge near-duplicates in the Reader and compare event coverage on the Intelligence Wall. Clusters and article selections respect each user's subscriptions. Ingestion and reading work without embeddings.
+- **Custom Intelligence Wall and presentation mode**. Add, hide, resize, and reorder eight widget types, including tag and source feeds. Layouts are saved per user. Fullscreen presentation supports a theme switch, optional clock, refresh interval, and last-sync time.
+- **Scheduled briefings and delivery**. Generate daily, weekly, or Cron briefings with source citations and archive them automatically. Optionally deliver them via Feishu bot, SMTP, or generic Webhook and track the results. [Scheduled briefing setup](#configure-scheduled-briefings-and-delivery)
 
 ## Tech Stack
 
@@ -68,6 +75,7 @@ Set an optional embedding model on the default provider to enable related covera
 | `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
 | `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for administrator-managed WeChat bridges, for example `wewe-rss,rsshub`. Matching hosts may use private addresses and custom ports. |
+| `CORANTO_SMTP_HOST_ALLOWLIST` | Empty by default, so SMTP connects only to public networks. Set comma-separated exact relay hostnames to allow private SMTP addresses. Allowed ports are `25`, `465`, `587`, and `2525`. Link-local and cloud metadata addresses are always blocked. |
 | `CORANTO_SANDBOX_URL` | Defaults to `http://sandbox:8090` in Compose. Set an empty value to disable Tier 2 calls. |
 | `CORANTO_SANDBOX_TOKEN` | Optional internal token. Backend, Worker, and sandbox use the same value. |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | Concurrent render slots, default `2`. |
@@ -102,6 +110,17 @@ Chromium runs in an isolated, read-only container as UID/GID `10001`. Its loopba
 3. Choose a prompt template and optionally add instructions, or generate using instructions alone. Reports with more than 15 articles or material over the context budget automatically summarize batches and synthesize the full set. You can see progress and cancel generation.
 4. Open an inline citation such as `[1]` to inspect its title, source, and summary and jump to the article. Report History preserves the original template and article snapshots. Citations and Markdown exports stay available after an article is removed.
 
+## Configure Scheduled Briefings and Delivery
+
+1. Optionally create a Feishu, SMTP, or generic Webhook channel under Selection and Reports, then use Test Delivery. Leave credential fields blank while editing to keep their saved values. Select Clear Credentials and save to remove them.
+2. Create a briefing schedule with a daily or weekly time, or a five-field Cron expression such as `0 8 * * 1-5`. Cron runs must be at least 60 minutes apart. Set an IANA time zone, such as `Asia/Shanghai`, a lookback window, filters, and a template. Attach channels if desired. In daylight saving transitions, the scheduler skips nonexistent local times and runs once at repeated local times.
+3. Use Run Now to check how the plan selects and summarizes articles. Generation uses the same citation checks, batching, and daily token quota as manual reports. With Skip if Empty enabled, empty runs produce no report or delivery. With it disabled, an empty briefing can be archived and sent without a model call.
+4. View each delivery result under Run History or the report's Delivery History section, where failed deliveries can be retried. Network failures, HTTP 429/5xx, and SMTP 4xx can be retried up to three times after the initial attempt, with delays of 30, 120, and 300 seconds. Blocked destinations and permanent rejections fail immediately. Send This Report lets you select channels for any completed report.
+
+Channel credentials use record-bound AES-256-GCM encryption. The UI and API expose credential status and masked destination hints. Feishu uses public HTTPS with optional v2 signing. Generic Webhooks accept public HTTP(S). Use HTTPS to send private reports or custom authentication headers. Both Webhook types validate DNS results, pin the connection IP, and block redirects. Generic Webhooks can sign `timestamp.raw_body` using the `X-Coranto-Timestamp` and `X-Coranto-Signature` headers. Receivers can use `X-Coranto-Delivery-Id` to deduplicate. If a connection drops before receipt can be confirmed, retries may cause duplicate delivery.
+
+SMTP supports STARTTLS, TLS, and unauthenticated plaintext relays. SMTP credentials require TLS. DNS results are validated before connecting to the pinned IP, and TLS certificates are verified against the configured hostname. Email includes a plain-text and an escaped HTML body. [Feishu bot signing guide](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=en-US)
+
 ## Local Source Builds and Hot Reload
 
 Prepare a local `.env` as described in Quick Start, then choose a startup mode.
@@ -126,7 +145,7 @@ On Linux hosts that lack Chromium system dependencies, run `npx playwright insta
 
 ### Backup and Upgrade
 
-Before upgrading, record the current pinned Coranto image references, PostgreSQL and Redis image versions, and Compose configuration. Store the original `.env` or Portainer variables in encrypted storage, including `CORANTO_SECRET_KEY` and any `CORANTO_SECRET_KEY_PREVIOUS` still in use. Losing the corresponding key makes stored private source and provider credentials unreadable. During rotation, move the old primary key to `CORANTO_SECRET_KEY_PREVIOUS`. Re-enter existing credentials with the new key in place and verify they work before removing the old key.
+Before upgrading, record the current pinned Coranto image references, PostgreSQL and Redis image versions, and Compose configuration. Store the original `.env` or Portainer variables in encrypted storage, including `CORANTO_SECRET_KEY` and any `CORANTO_SECRET_KEY_PREVIOUS` still in use. Losing the corresponding key makes stored private source, provider, and notification channel credentials unreadable. During rotation, move the old primary key to `CORANTO_SECRET_KEY_PREVIOUS`. Re-enter existing credentials with the new key in place and verify they work before removing the old key.
 
 Schedule a maintenance window, pause incoming traffic, and wait for in-flight work to finish. These commands assume the bundled PostgreSQL and Redis. For Portainer, confirm the Stack's Compose project name, environment variables, and volumes on the Docker node before proceeding. For external PostgreSQL or Redis, use their backup procedures to obtain consistent backups in the same maintenance window.
 
@@ -148,7 +167,7 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 )
 ```
 
-Store the logical backup and both volume archives in encrypted storage and keep them associated with the original configuration. After backup verification, select the verified, pinned target images, run `docker compose up -d --wait`, then check all three probes and sign in to verify the upgrade. The backend runs `alembic upgrade head` at startup. [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+Store the logical backup and both volume archives in encrypted storage and keep them associated with the original configuration. After backup verification, select the verified, pinned target images, run `docker compose up -d --wait`, then check all three probes and sign in to verify the upgrade. The backend runs `alembic upgrade head` at startup. Phase 2 databases upgrade through `0006 → 0007 → 0008 → 0009 → 0010`, preserving existing reports. [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### Rollback
 

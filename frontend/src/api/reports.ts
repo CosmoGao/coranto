@@ -38,6 +38,8 @@ export type ReportSummary = {
   article_count: number;
   created_at: string;
   completed_at: string | null;
+  schedule_id?: string | null;
+  trigger_mode?: "manual" | "scheduled" | "schedule_manual";
 };
 export type Report = ReportSummary & {
   template_id: string | null;
@@ -75,6 +77,9 @@ type Events = {
   error: { code: string; message: string };
 };
 export type ReportEvent = { [K in keyof Events]: { type: K; data: Events[K] } }[keyof Events];
+
+export const reportOrigin = (trigger: ReportSummary["trigger_mode"]) =>
+  trigger === "scheduled" ? "定时简报" : trigger === "schedule_manual" ? "计划试跑" : null;
 
 export const basketKey = (userId: string) => ["basket", userId] as const;
 export const reportsKey = (userId: string) => ["reports", userId] as const;

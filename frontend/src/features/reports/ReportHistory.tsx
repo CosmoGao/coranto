@@ -3,7 +3,7 @@ import { Archive } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api/client";
-import { historyQuery, reportsKey, type ReportSummary } from "../../api/reports";
+import { historyQuery, reportOrigin, reportsKey, type ReportSummary } from "../../api/reports";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
@@ -50,7 +50,8 @@ export function ReportHistory({ userId }: { userId: string }) {
           </tr></thead>
           <tbody>{history.data.items.map((report) =>
             <tr key={report.id}>
-              <th scope="row"><Link to={"/reports/" + report.id}>{report.title}</Link></th>
+              <th scope="row"><Link to={"/reports/" + report.id}>{report.title}</Link>{reportOrigin(report.trigger_mode) &&
+                <div className="muted">{reportOrigin(report.trigger_mode)}</div>}</th>
               <td>{report.template_name}</td><td>{strategyLabel(report.synthesis_strategy)}</td>
               <td className="number align-end">{report.article_count}</td><td><ReportStatusBadge status={report.status} /></td>
               <td><time dateTime={report.created_at}>{formatTime(report.created_at)}</time></td>

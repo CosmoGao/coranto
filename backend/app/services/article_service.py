@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, literal_column, or_, select
@@ -99,7 +100,9 @@ def article_tags_match(user_id: UUID, tag_ids: list[UUID], tag_mode: str):
     return matching.exists()
 
 
-def _filtered(user: User, filters: ArticleFilter):
+def _filtered(
+    user: User, filters: ArticleFilter, *, date_window: tuple[datetime, datetime] | None = None
+):
     query = article_rows(user)
     if filters.source_id:
         query = query.where(Article.source_id.in_(filters.source_id))
@@ -113,6 +116,8 @@ def _filtered(user: User, filters: ArticleFilter):
     date_column = (
         Article.published_at if filters.date_field == "published_at" else Article.fetched_at
     )
+    if date_window is not None:
+        query = query.where(date_column.between(*date_window))
     if filters.date_from:
         query = query.where(date_column >= date_boundary(filters.date_from))
     if filters.date_to:

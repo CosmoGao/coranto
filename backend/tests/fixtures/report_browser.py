@@ -1,6 +1,7 @@
 """为独立的报告浏览器验收库填充可复现的合成素材。"""
 
 import asyncio
+import os
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -116,7 +117,9 @@ async def seed():
                 settings,
                 LLMProviderCreate(
                     name="报告浏览器模拟模型",
-                    base_url="http://report-model:8000/v1",
+                    base_url=os.getenv(
+                        "CORANTO_REPORT_FIXTURE_LLM_URL", "http://report-model:8000/v1"
+                    ),
                     light_model="fixture-light",
                     reasoning_model="fixture-reasoning",
                     api_key=KEY,

@@ -16,6 +16,7 @@ from app.api.v1 import (
     drift,
     health,
     reports,
+    schedules,
     scraper_studio,
     sources,
     tags,
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "/api/v1/wall/",
                 "/api/v1/basket",
                 "/api/v1/report",
+                "/api/v1/notification-channels",
             )
         ):
             response.headers.setdefault("Cache-Control", "no-store")
@@ -122,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         wall.router,
         basket.router,
         reports.router,
+        schedules.router,
     ):
         app.include_router(router, prefix="/api/v1")
     return app
