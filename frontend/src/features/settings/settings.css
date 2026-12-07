@@ -1,0 +1,82 @@
+.settings-page {
+  display: grid;
+  gap: var(--space-4);
+  max-width: var(--form-max);
+  min-width: 0;
+}
+
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-block-end: var(--space-2);
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+
+.settings-tabs .button { transition-property: border-color; }
+
+.settings-tabs .button[aria-selected="true"] {
+  --button-fg: var(--color-selected-fg);
+  --button-bg: var(--color-selected-bg);
+  --button-hover: var(--color-selected-bg);
+  --button-active: var(--color-selected-bg);
+  font-weight: var(--font-weight-heading);
+}
+
+.settings-tab-panel {
+  margin-block-start: var(--space-5);
+  min-width: 0;
+}
+
+.settings-tab-panel[data-state="inactive"] { display: none; }
+
+.settings-stack, .settings-card, .settings-key-list {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.settings-stack { gap: var(--space-5); }
+.settings-stack > .settings-stack { gap: var(--space-4); }
+.settings-card { padding: var(--space-5); }
+.settings-key-list { margin: 0; padding: 0; list-style: none; }
+.settings-key-list > li { min-width: 0; }
+
+.settings-account-details, .settings-key-details, .settings-access {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.settings-key-details { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-account-details dt, .settings-key-details dt { color: var(--color-text-muted); }
+.settings-account-details dd, .settings-key-details dd { margin: 0; overflow-wrap: anywhere; }
+
+.settings-key-header, .settings-key-scopes, .settings-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.settings-key-header { justify-content: space-between; }
+.settings-key-header > div { min-width: 0; }
+.settings-actions { justify-content: flex-end; }
+.settings-scope-options { display: grid; gap: var(--space-1); min-width: 0; margin: 0; }
+.settings-code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+pre.settings-code {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--color-bg);
+  border-radius: var(--radius-control);
+  white-space: pre-wrap;
+}
+.settings-secret { resize: none; }
+
+@media (max-width: 767px) {
+  .settings-card { padding: var(--space-4); }
+  .settings-account-details, .settings-key-details, .settings-access {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

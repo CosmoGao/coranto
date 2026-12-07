@@ -5,6 +5,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from arq.connections import ArqRedis
+from redis.exceptions import RedisError
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -12,9 +14,10 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.accounts import User
 from app.models.providers import LLMUsageLog
-from app.models.reader import BasketItem
+from app.models.reader import ArticleEnrichment, BasketItem
 from app.models.reports import Report, ReportArticle, ReportTemplate
 from app.models.sources import Article
+from app.schemas.reader import ArticleFilter
 from app.schemas.reports import (
     CitationView,
     ReportCreate,
@@ -36,7 +39,7 @@ from app.services.ai.reporter import (
     plan_report,
     synthesize,
 )
-from app.services.article_service import article_rows, visible_articles
+from app.services.article_service import _filtered, article_rows, visible_articles
 from app.services.basket_service import basket_rows, lock_basket
 from app.services.ingest.urls import normalized_url, sensitive_params
 
@@ -47,6 +50,7 @@ CANCELLED = "报告生成已取消。"
 INTERRUPTED = "报告生成已中断，请重新生成。"
 TIMED_OUT = "报告生成已超时，请缩短素材或稍后重试。"
 FINAL_STATES = {"completed", "failed", "cancelled"}
+WORKER_REPORT_TRIGGERS = ("api", "mcp")
 
 
 def templates_query(user_id: UUID):
@@ -149,14 +153,21 @@ async def create_report(
     )
     if not template and not data.extra_instructions:
         raise AppError(422, "VALIDATION_ERROR", "请选择模板，或填写临时追加要求。")
-    if data.clear_basket_after or data.article_ids is None:
+    if data.clear_basket_after or (data.article_ids is None and data.filters is None):
         await lock_basket(db, user.id)
-    query = article_rows(user)
-    if data.article_ids is None:
-        query = basket_rows(user, query)
+    if data.filters is not None:
+        rows = await filtered_material_rows(
+            db, user, data.filters, min(data.max_articles, settings.coranto_basket_limit)
+        )
     else:
-        query = query.where(Article.id.in_(data.article_ids))
-    rows = (await db.execute(query.with_for_update(of=Article, read=True, key_share=True))).all()
+        query = article_rows(user)
+        if data.article_ids is None:
+            query = basket_rows(user, query)
+        else:
+            query = query.where(Article.id.in_(data.article_ids))
+        rows = (
+            await db.execute(query.with_for_update(of=Article, read=True, key_share=True))
+        ).all()
     if data.article_ids is not None:
         by_id = {row[0].id: row for row in rows}
         ids = list(dict.fromkeys(data.article_ids))
@@ -170,9 +181,54 @@ async def create_report(
             422, "BASKET_LIMIT", f"每份报告最多使用 {settings.coranto_basket_limit} 篇文章。"
         )
 
-    result = await prepare_report(db, user, settings, quota, data, rows, template)
+    result = await prepare_report(
+        db,
+        user,
+        settings,
+        quota,
+        data,
+        rows,
+        template,
+        trigger_mode="api" if data.execution_mode == "async" else "manual",
+    )
     await db.commit()
     return result
+
+
+async def filtered_material_rows(
+    db: AsyncSession,
+    user: User,
+    filters: ArticleFilter,
+    limit: int,
+    *,
+    date_window: tuple[datetime, datetime] | None = None,
+):
+    query = (
+        _filtered(user, filters, date_window=date_window)
+        .order_by(
+            ArticleEnrichment.importance_score.desc().nulls_last(),
+            Article.published_at.desc().nulls_last(),
+            Article.fetched_at.desc(),
+            Article.id,
+        )
+        .limit(limit)
+        .with_for_update(of=Article, read=True, key_share=True)
+    )
+    return (await db.execute(query)).all()
+
+
+def report_job_id(report_id: UUID) -> str:
+    return f"generate_report:{report_id}"
+
+
+async def enqueue_report_generation(redis: ArqRedis, report_id: UUID) -> None:
+    try:
+        await redis.enqueue_job(
+            "generate_report_job", str(report_id), _job_id=report_job_id(report_id)
+        )
+    except RedisError:
+        # 报告已持久化，Worker 会补投递尚未开始生成的报告。
+        logger.warning("报告队列暂不可用，等待重新投递")
 
 
 async def prepare_report(
@@ -222,6 +278,7 @@ async def prepare_report(
                 )
             )
         )
+    filters = data.filters if data.filters is not None else data.filter_snapshot
     report = Report(
         user_id=user.id,
         template_id=template.id if template else None,
@@ -233,9 +290,7 @@ async def prepare_report(
         content_markdown="" if rows else _empty_report_content(snapshot["default_language"]),
         completed_at=None if rows else datetime.now(UTC),
         extra_instructions=data.extra_instructions,
-        filter_snapshot=data.filter_snapshot.model_dump(mode="json", exclude_unset=True)
-        if data.filter_snapshot
-        else {},
+        filter_snapshot=filters.model_dump(mode="json", exclude_unset=True) if filters else {},
         synthesis_strategy=strategy,
         citations_json={
             str(key): value.model_dump(mode="json") for key, value in citations.items()

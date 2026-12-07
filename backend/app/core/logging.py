@@ -20,7 +20,9 @@ FIELD = re.compile(
     rf"""(?P<key>["']?\b{KEYS}\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;\]}}&]+)""",
     re.IGNORECASE,
 )
-STANDALONE = re.compile(r"\b(?:sk-[a-z0-9_-]{10,}|Bearer\s+[a-z0-9._~+/=-]+)", re.IGNORECASE)
+STANDALONE = re.compile(
+    r"\b(?:sk-[a-z0-9_-]{10,}|crk_[a-z0-9_-]{12,}|Bearer\s+[a-z0-9._~+/=-]+)", re.IGNORECASE
+)
 URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
 
 

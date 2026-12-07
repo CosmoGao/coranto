@@ -21,6 +21,7 @@ const TagsPage = lazy(async () => ({ default: (await import("./features/tags/Tag
 const WallPage = lazy(async () => ({ default: (await import("./features/wall/WallPage")).WallPage }));
 const ReportsPage = lazy(async () => ({ default: (await import("./features/reports/ReportsPage")).ReportsPage }));
 const ReportDetail = lazy(async () => ({ default: (await import("./features/reports/ReportDetail")).ReportDetail }));
+const SettingsPage = lazy(async () => ({ default: (await import("./features/settings/SettingsPage")).SettingsPage }));
 
 export function AppRoutes() {
   const location = useLocation();
@@ -29,7 +30,7 @@ export function AppRoutes() {
   const user = session.data;
   useUserTheme(user);
   const from = location.state?.from;
-  const next = typeof from === "string" && /^\/(reader|wall|reports(?:\/[\da-f-]{36})?|tags|admin|sources(?:\/new|\/studio|\/[\da-f-]{36}\/edit)?)(?:\?[^#\s]*)?(?:#[^\s]*)?$/i.test(from)
+  const next = typeof from === "string" && /^\/(reader|wall|reports(?:\/[\da-f-]{36})?|tags|settings|admin|sources(?:\/new|\/studio|\/[\da-f-]{36}\/edit)?)(?:\?[^#\s]*)?(?:#[^\s]*)?$/i.test(from)
     ? from
     : "/reader";
 
@@ -61,6 +62,7 @@ export function AppRoutes() {
                 <SourceEditor user={user} />
               </Suspense>} />
               <Route path="/tags" element={<Suspense fallback={<Skeleton label="正在加载标签管理…" />}><TagsPage user={user} /></Suspense>} />
+              <Route path="/settings" element={<Suspense fallback={<Skeleton label="正在加载个人设置…" />}><SettingsPage key={user.id} user={user} /></Suspense>} />
               <Route path="/admin" element={user.role === "admin"
                 ? <Suspense fallback={<Card><Skeleton label="正在加载管理页面…" /></Card>}><AdminPage user={user} /></Suspense>
                 : <PermissionPage />} />

@@ -16,13 +16,16 @@ from app.services.ai.queue import (
 from app.workers.ai_jobs import embed_article_job, recover_ai_queue_cron
 from app.workers.jobs import (
     FETCH_TIMEOUT,
+    REPORT_JOB_TIMEOUT,
     RETRY_DELAYS,
     WECHAT_IMPORT_TIMEOUT,
     cleanup_expired_studio_sessions_cron,
     enrich_article_job,
     fetch_source_job,
+    generate_report_job,
     import_wechat_article_job,
     poll_due_sources_cron,
+    recover_pending_reports_cron,
     translate_article_job,
 )
 from app.workers.schedule_jobs import (
@@ -52,6 +55,7 @@ async def healthcheck_job(ctx) -> str:
 class WorkerSettings:
     functions = [
         healthcheck_job,
+        func(generate_report_job, timeout=REPORT_JOB_TIMEOUT, max_tries=1, keep_result=0),
         func(run_scheduled_report_job, timeout=SCHEDULE_JOB_TIMEOUT, max_tries=1, keep_result=0),
         func(deliver_report_job, timeout=30, max_tries=1, keep_result=0),
         func(fetch_source_job, timeout=FETCH_TIMEOUT, max_tries=len(RETRY_DELAYS) + 1),
@@ -82,6 +86,7 @@ class WorkerSettings:
     ]
     cron_jobs = [
         cron(poll_due_report_schedules_cron, second=30, timeout=30, max_tries=1, unique=True),
+        cron(recover_pending_reports_cron, second=35, timeout=30, max_tries=1, unique=True),
         cron(recover_deliveries_cron, second=45, timeout=30, max_tries=1, unique=True),
         cron(cleanup_expired_studio_sessions_cron, minute=10, second=0, timeout=30, max_tries=1),
         cron(recover_ai_queue_cron, second=15, timeout=30, max_tries=1, unique=True),

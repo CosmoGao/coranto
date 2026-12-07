@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import AwareDatetime, BeforeValidator, Field, model_validator
 
 from app.core.db import DB
-from app.core.security import SignedIn
+from app.core.security import ReadArticles, WriteArticles
 from app.schemas.accounts import InputModel
 from app.schemas.clusters import ClusterWindow
 from app.schemas.wall import (
@@ -61,33 +61,35 @@ class StreamQuery(InputModel):
 
 
 @router.get("/layout")
-async def get_layout(identity: SignedIn, db: DB) -> WallLayoutView:
+async def get_layout(identity: ReadArticles, db: DB) -> WallLayoutView:
     return await wall_layout_service.get_layout(db, identity.user.id)
 
 
 @router.put("/layout")
-async def save_layout(layout: WallLayoutConfig, identity: SignedIn, db: DB) -> WallLayoutView:
+async def save_layout(layout: WallLayoutConfig, identity: WriteArticles, db: DB) -> WallLayoutView:
     return await wall_layout_service.save_layout(db, identity.user.id, layout)
 
 
 @router.delete("/layout")
-async def reset_layout(identity: SignedIn, db: DB) -> WallLayoutView:
+async def reset_layout(identity: WriteArticles, db: DB) -> WallLayoutView:
     return await wall_layout_service.reset_layout(db, identity.user.id)
 
 
 @router.get("/feed")
-async def feed(query: Annotated[WallFeedQuery, Query()], identity: SignedIn, db: DB) -> WallFeed:
+async def feed(
+    query: Annotated[WallFeedQuery, Query()], identity: ReadArticles, db: DB
+) -> WallFeed:
     return await wall_service.feed(db, identity.user, query)
 
 
 @router.get("/overview")
-async def overview(identity: SignedIn, db: DB) -> WallOverview:
+async def overview(identity: ReadArticles, db: DB) -> WallOverview:
     return await wall_service.overview(db, identity.user)
 
 
 @router.get("/columns")
 async def columns(
-    identity: SignedIn,
+    identity: ReadArticles,
     db: DB,
     group_by: GroupBy = "tag",
     limit_per_col: Annotated[int, Query(ge=1, le=50)] = 8,
@@ -96,7 +98,9 @@ async def columns(
 
 
 @router.get("/stream")
-async def stream(query: Annotated[StreamQuery, Query()], identity: SignedIn, db: DB) -> WallStream:
+async def stream(
+    query: Annotated[StreamQuery, Query()], identity: ReadArticles, db: DB
+) -> WallStream:
     """按入库时间与文章 ID 倒序返回新情报。
 
     使用 next_before 翻页时保留原 since 与 since_id。本轮消费完毕后，
@@ -113,13 +117,13 @@ async def stream(query: Annotated[StreamQuery, Query()], identity: SignedIn, db:
 
 
 @router.get("/trending-tags")
-async def trending_tags(identity: SignedIn, db: DB, window: TrendWindow = "24h") -> WallTrends:
+async def trending_tags(identity: ReadArticles, db: DB, window: TrendWindow = "24h") -> WallTrends:
     return await wall_service.trending_tags(db, identity.user.id, window)
 
 
 @router.get("/clusters")
 async def clusters(
-    identity: SignedIn,
+    identity: ReadArticles,
     db: DB,
     window: ClusterWindow = "72h",
     limit: Annotated[int, Query(ge=1, le=50)] = 8,
@@ -130,7 +134,7 @@ async def clusters(
 
 @router.get("/source-health")
 async def source_health(
-    identity: SignedIn,
+    identity: ReadArticles,
     db: DB,
     limit: Annotated[int, Query(ge=4, le=12)] | None = None,
     unhealthy_only: bool = False,

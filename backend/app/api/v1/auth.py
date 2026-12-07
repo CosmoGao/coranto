@@ -4,6 +4,7 @@ from sqlalchemy import func, select, update
 from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import (
+    SessionSignedIn,
     SignedIn,
     clear_session_cookie,
     create_session,
@@ -40,6 +41,8 @@ async def setup_status(db: DB) -> dict[str, bool]:
 
 @router.post("/setup", status_code=201)
 async def setup(data: NewAccount, request: Request, response: Response, db: DB) -> UserView:
+    if "authorization" in request.headers:
+        raise unauthorized()
     if await initialized(db):
         raise _already_initialized()
     password_hash = await hash_password(data.password.get_secret_value())
@@ -62,6 +65,8 @@ async def setup(data: NewAccount, request: Request, response: Response, db: DB) 
 
 @router.post("/login")
 async def login(data: Login, request: Request, response: Response, db: DB) -> UserView:
+    if "authorization" in request.headers:
+        raise unauthorized()
     await limit_login(request)
     identifier = data.identifier.lower()
     field = User.email if "@" in identifier else User.username
@@ -85,7 +90,7 @@ async def login(data: Login, request: Request, response: Response, db: DB) -> Us
 
 
 @router.post("/logout", status_code=204)
-async def logout(request: Request, response: Response, identity: SignedIn, db: DB) -> None:
+async def logout(request: Request, response: Response, identity: SessionSignedIn, db: DB) -> None:
     await db.execute(
         update(UserSession)
         .where(UserSession.id == identity.session_id)
@@ -102,7 +107,7 @@ async def me(identity: SignedIn, db: DB) -> UserView:
 
 @router.patch("/me/preferences")
 async def update_preferences(
-    data: Preferences, request: Request, identity: SignedIn, db: DB
+    data: Preferences, request: Request, identity: SessionSignedIn, db: DB
 ) -> UserView:
     user = await lock_user(db, identity.user.id)
     if user is None:

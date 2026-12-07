@@ -9,6 +9,7 @@ from uuid6 import uuid7
 
 from app.api.v1 import (
     admin,
+    api_keys,
     articles,
     auth,
     basket,
@@ -28,7 +29,7 @@ from app.core.db import make_engine
 from app.core.errors import AppError, add_error_handlers, error_response
 from app.core.logging import configure_logging
 from app.core.redis import make_redis
-from app.core.security import check_origin, hash_password
+from app.core.security import bearer_value, check_origin, hash_password
 from app.services.ingest.sandbox_client import SandboxClient
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = request.url.path
         request.state.request_id = f"req_{uuid7().hex}"
         try:
-            if request.method in WRITES and path.startswith("/api/"):
+            if request.method in WRITES and path.startswith("/api/") and not bearer_value(request):
                 check_origin(request, settings)
             response = await call_next(request)
         except AppError as error:
@@ -88,7 +89,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             (
                 "/api/v1/auth/",
                 "/api/v1/admin/",
+                "/api/v1/api-keys",
                 "/api/v1/sources",
+                "/api/v1/wechat/",
                 "/api/v1/drift-alerts",
                 "/api/v1/subscription",
                 "/api/v1/articles",
@@ -108,11 +111,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.allowed_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "Mcp-Session-Id",
+            "MCP-Protocol-Version",
+            "Accept",
+        ],
+        expose_headers=["Retry-After", "X-Request-ID"],
     )
     for router in (
         health.router,
         auth.router,
+        api_keys.router,
         admin.router,
         scraper_studio.router,
         sources.router,

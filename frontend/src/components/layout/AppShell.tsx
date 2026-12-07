@@ -45,7 +45,7 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   );
 }
 
-function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
+function AccountActions({ user, basket, close }: { user: User; basket?: ReactNode; close?: () => void }) {
   const query = useQueryClient();
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
@@ -64,6 +64,7 @@ function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
     query.removeQueries({ queryKey: ["report-schedules"] });
     query.removeQueries({ queryKey: ["notification-channels"] });
     query.removeQueries({ queryKey: ["report-deliveries"] });
+    query.removeQueries({ queryKey: ["api-keys"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({
@@ -76,13 +77,13 @@ function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
   return (
     <div className="account-actions">
       {basket}
-      <div className="sidebar-account">
+      <NavLink to="/settings" end className="sidebar-account" aria-label={`个人设置，${user.display_name}`} onClick={close}>
         <span className="account-icon"><UserRound aria-hidden="true" /></span>
         <div>
           <p>{user.display_name}</p>
-          <span>{roleLabels[user.role]}</span>
+          <span>{roleLabels[user.role]} · 个人设置</span>
         </div>
-      </div>
+      </NavLink>
       <ThemeControl user={user} />
       <Button variant="ghost" className="logout-action" loading={logout.isPending} loadingLabel="正在退出…"
         onClick={() => logout.mutate()}>
@@ -102,6 +103,7 @@ export function AppShell(props: ShellProps) {
 function Shell({ user, children, fixedForm = false }: ShellProps) {
   const versionLabel = useBuildVersionLabel();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const navigatingFromDrawer = useRef(false);
   const [basketOpen, setBasketOpen] = useState(false);
   const basketOpener = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
@@ -110,6 +112,10 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
   const openBasket = (button: HTMLButtonElement) => {
     basketOpener.current = button;
     setBasketOpen(true);
+  };
+  const closeForNavigation = () => {
+    navigatingFromDrawer.current = true;
+    setMobileOpen(false);
   };
 
   useEffect(() => {
@@ -143,12 +149,17 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
           side="left"
           title="主导航"
           description="切换页面或管理当前会话。"
+          focusOnClose={() => {
+            if (!navigatingFromDrawer.current) return null;
+            navigatingFromDrawer.current = false;
+            return main.current;
+          }}
           trigger={<Button variant="ghost" iconOnly aria-label="打开导航"><Menu aria-hidden="true" /></Button>}
         >
           <div className="mobile-navigation-body">
             <div className="mobile-navigation-scroll">
-              <Navigation user={user} close={() => setMobileOpen(false)} />
-              <AccountActions user={user} />
+              <Navigation user={user} close={closeForNavigation} />
+              <AccountActions user={user} close={closeForNavigation} />
             </div>
             <footer className="build-version" data-testid="mobile-build-version" lang="en">{versionLabel}</footer>
           </div>
