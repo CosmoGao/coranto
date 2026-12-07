@@ -23,7 +23,7 @@ from app.schemas.wall import (
     WallTrends,
 )
 from app.services.article_service import article_rows, item_view, list_item_fields, visible_articles
-from app.services.source_service import FETCH_JOB_TYPES, source_rows
+from app.services.source_service import FETCH_JOB_TYPES, active_drift_summaries, source_rows
 from app.services.tag_service import article_tags
 
 HIGH_IMPORTANCE = 4
@@ -248,28 +248,43 @@ async def source_health(db: AsyncSession, user_id: UUID) -> list[SourceHealth]:
         .scalar_subquery()
     )
     has_error = Source.last_error_summary.is_not(None)
-    rows = await db.execute(
-        source_rows(user_id)
-        .with_only_columns(
-            Source.id.label("source_id"),
-            title.label("title"),
-            Source.health_status,
-            Source.last_success_at,
-            Source.consecutive_failures,
-            has_error.label("has_error"),
-            case((has_error, latest_error)).label("error_code"),
-            maintain_column_froms=True,
+    rows = (
+        await db.execute(
+            source_rows(user_id)
+            .with_only_columns(
+                Source.id.label("source_id"),
+                Source.source_type,
+                title.label("title"),
+                Source.health_status,
+                Source.last_success_at,
+                Source.consecutive_failures,
+                Source.drift_state,
+                Source.last_parse_rate,
+                has_error.label("has_error"),
+                case((has_error, latest_error)).label("error_code"),
+                maintain_column_froms=True,
+            )
+            .order_by(
+                (Source.drift_state != "none").desc(),
+                case(HEALTH_ORDER, value=Source.health_status),
+                title,
+                Source.id,
+            )
         )
-        .order_by(case(HEALTH_ORDER, value=Source.health_status), title, Source.id)
-    )
+    ).all()
+    alerts = await active_drift_summaries(db, [row.source_id for row in rows])
     return [
         SourceHealth(
             source_id=row.source_id,
+            source_type=row.source_type,
             title=row.title,
             health_status=row.health_status,
             last_success_at=row.last_success_at,
             consecutive_failures=row.consecutive_failures,
             last_error_summary=health_error_summary(row.has_error, row.error_code),
+            drift_state=row.drift_state,
+            last_parse_rate=row.last_parse_rate,
+            active_alert=alerts.get(row.source_id),
         )
         for row in rows
     ]

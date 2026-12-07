@@ -89,6 +89,23 @@ def invalid_spec() -> AppError:
     return AppError(422, "SPEC_INVALID", "抓取规范包含不受支持的地址、选择器、路径或过滤规则。")
 
 
+def check_spec_proposal(
+    spec: ExtractorSpec, entry: str, credentials: dict, redact: SecretRedactor
+) -> ExtractorSpec:
+    target = content_url(spec.entry_url)
+    # 模型只接收脱敏定位符，签名地址仍绑定原有的加密配置。
+    if (
+        origin(target) != origin(entry)
+        or sensitive_params(target)
+        or ("entry_url" in credentials and target != content_url(entry))
+        or redact(spec.model_dump_json()) != spec.model_dump_json()
+    ):
+        raise invalid_spec()
+    spec = spec.model_copy(update={"entry_url": target})
+    validate_spec_safety(spec)
+    return spec
+
+
 def _simple_selector(tree, *, inside_not: bool = False) -> None:
     if isinstance(tree, Element):
         if tree.namespace is not None:
@@ -398,6 +415,7 @@ class Extraction:
     items_parsed: int
     entries: list[tuple[Entry, str | None]]
     warnings: list[str] = field(default_factory=list)
+    not_modified: bool = False
 
     def preview(self, duration_ms: int) -> PreviewResult:
         return PreviewResult(
@@ -419,12 +437,21 @@ class Extraction:
         )
 
 
-def _list_rows(response: httpx.Response, spec: ExtractorSpec, rules: Rules, limit: int):
+def _list_rows(
+    response: httpx.Response,
+    spec: ExtractorSpec,
+    rules: Rules,
+    limit: int,
+    stored: set[str],
+    *,
+    preview: bool,
+    shared: bool,
+    redact: SecretRedactor,
+) -> tuple[int, list[Entry], int]:
     if spec.mode == "html_list":
         document = _html_document(response_markup(response))
         if document is None:
-            return 0, []
-        # 统计完整匹配数，但字段解释执行仅处理本次限额内的条目。
+            return 0, [], 0
         items = _select(document, rules.list_rule, MAX_DOM_NODES)
     else:
         try:
@@ -432,11 +459,12 @@ def _list_rows(response: httpx.Response, spec: ExtractorSpec, rules: Rules, limi
         except (ValueError, RecursionError):
             raise AppError(502, "SPEC_INVALID", "上游响应无法按 JSON 读取。") from None
         if not isinstance(items, list):
-            return 0, []
+            return 0, [], 0
 
     rows = []
+    cached = 0
     base = str(response.request.url)
-    for item in islice(items, 4 * limit):
+    for item in islice(items, 4 * limit) if preview else items:
         values = {}
         for name, (rule, location) in rules.fields.items():
             raw = (
@@ -454,11 +482,23 @@ def _list_rows(response: httpx.Response, spec: ExtractorSpec, rules: Rules, limi
             or any(rule.required and not values[name] for name, (rule, _) in rules.fields.items())
         ):
             continue
-        url = content_url(values["link"], base)
-        if spec.url_filters.same_domain_only and httpx.URL(url).host != httpx.URL(base).host:
+        try:
+            url = content_url(values["link"], base)
+        except AppError:
+            if preview:
+                raise
+            continue
+        target = httpx.URL(url)
+        if spec.url_filters.same_domain_only and target.host != httpx.URL(base).host:
             continue
         canonical = normalized_url(url, omit_sensitive=True)
         if len(canonical) > 2048 or not rules.accepts(canonical):
+            continue
+        if digest(canonical) in stored:
+            if (not shared or public_target(target)) and redact(canonical) == canonical:
+                cached += 1
+            continue
+        if len(rows) == limit:
             continue
         markup = values.get("content") or values.get("summary")
         rows.append(
@@ -470,9 +510,9 @@ def _list_rows(response: httpx.Response, spec: ExtractorSpec, rules: Rules, limi
                 feed_body(markup[:MAX_BODY_CHARS], url) if markup else EMPTY_BODY,
             )
         )
-        if len(rows) == limit:
+        if preview and len(rows) == limit:
             break
-    return len(items), rows
+    return len(items), rows, cached
 
 
 def _detail_body(response: httpx.Response, rules: Rules, spec: ExtractorSpec) -> Body:
@@ -496,6 +536,7 @@ async def extract(
     shared: bool,
     preview: bool = False,
     existing_urls: set[str] | None = None,
+    same_entry_origin: bool = False,
 ) -> Extraction:
     rules = validate_spec_safety(spec)
     if shared and credentials:
@@ -513,9 +554,13 @@ async def extract(
         return not shared or public_target(target)
 
     def entry_allowed(target: httpx.URL) -> bool:
-        return allowed(target) and (not credentials or origin(target) == access_origin)
+        return allowed(target) and (
+            not (credentials or same_entry_origin) or origin(target) == access_origin
+        )
 
     response = await client.get(entry_url, headers=headers, target_allowed=entry_allowed)
+    if response.status_code == 304 and not preview:
+        return Extraction(0, 0, [], not_modified=True)
     if response.status_code != 200:
         raise AppError(502, "PROVIDER_UNAVAILABLE", "无法读取列表页面，请检查地址或凭据。")
     base = content_url(str(response.request.url))
@@ -525,9 +570,18 @@ async def extract(
         return allowed(target) and (not spec.url_filters.same_domain_only or target.host == host)
 
     limit = min(spec.max_items, PREVIEW_LIMIT) if preview else spec.max_items
-    matched, rows = await asyncio.to_thread(_list_rows, response, spec, rules, limit)
-    stored = existing_urls or set()
-    seen = set(stored)
+    matched, rows, cached = await asyncio.to_thread(
+        _list_rows,
+        response,
+        spec,
+        rules,
+        limit,
+        existing_urls or set(),
+        preview=preview,
+        shared=shared,
+        redact=SecretRedactor(secrets),
+    )
+    seen = set()
     details_left = PREVIEW_DETAILS if preview else limit
 
     async def check_entry(entry: Entry, detail: bool) -> tuple[Entry, bool]:
@@ -585,13 +639,13 @@ async def extract(
 
     redact = SecretRedactor(secrets)
     warnings = []
-    if not rows:
+    if not rows and not cached:
         warnings.append("没有匹配到含有效标题和链接的条目，请调整抓取规范。")
     if any(failed for _, _, failed, _ in results):
         warnings.append("部分详情未返回可提取的正文，已尽可能保留列表内容。")
     entries = []
-    parsed = 0
-    counted = set(stored)
+    parsed = cached
+    counted = set()
     for entry, duplicate, _, key in results:
         if duplicate:
             parsed += not preview and key in counted
@@ -616,12 +670,24 @@ async def extract(
 
 
 async def run_preview(
-    spec: ExtractorSpec, client: SafeHttpClient, credentials: dict, *, shared: bool
+    spec: ExtractorSpec,
+    client: SafeHttpClient,
+    credentials: dict,
+    *,
+    shared: bool,
+    same_entry_origin: bool = False,
 ) -> PreviewResult:
     started = perf_counter()
     try:
         async with asyncio.timeout(PREVIEW_TIMEOUT):
-            result = await extract(spec, client, credentials, shared=shared, preview=True)
+            result = await extract(
+                spec,
+                client,
+                credentials,
+                shared=shared,
+                preview=True,
+                same_entry_origin=same_entry_origin,
+            )
     except TimeoutError:
         raise AppError(504, "FETCH_TIMEOUT", "抓取试跑超过 15 秒，请缩小规则范围后重试。") from None
     return result.preview(round((perf_counter() - started) * 1000))

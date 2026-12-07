@@ -51,6 +51,7 @@ function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
     query.removeQueries({ queryKey: ["admin"] });
     query.removeQueries({ queryKey: ["sources"] });
     query.removeQueries({ queryKey: ["studio"] });
+    query.removeQueries({ queryKey: ["drift"] });
     query.removeQueries({ queryKey: ["reader"] });
     query.removeQueries({ queryKey: ["tags"] });
     query.removeQueries({ queryKey: ["wall"] });

@@ -62,10 +62,11 @@ def read_entries(parsed, base: str) -> list[FeedEntry]:
         except AppError:
             continue
         date = item.get("published_parsed") or item.get("updated_parsed")
+        title = item.get("title")
         result.append(
             FeedEntry(
                 url=url,
-                title=item.get("title") or "无标题",
+                title=title if isinstance(title, str) else "",
                 summary_html=item.get("summary") or "",
                 full_html=next(
                     (content.value for content in item.get("content", []) if content.value), ""

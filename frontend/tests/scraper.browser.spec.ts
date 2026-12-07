@@ -53,6 +53,7 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
     id: SOURCE, source_type: "ai_declarative", visibility: "shared", title: "观测简报",
     site_url: SITE + "/news", feed_url: null, config_json: {}, fetch_interval_minutes: 30,
     health_status: "healthy", credential_configured: false, credential_updated_at: null,
+    consecutive_empty_runs: 0, drift_state: "none", last_parse_rate: null, active_alert: null,
     last_fetched_at: null, last_success_at: null, last_error_summary: null,
     article_count: 0, unread_count: 0,
     subscription: { id: SID, source_id: SOURCE, group_id: null, custom_title: null, auto_translate_full: false, is_muted: false },

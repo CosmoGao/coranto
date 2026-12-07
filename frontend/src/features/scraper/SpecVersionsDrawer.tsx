@@ -3,7 +3,8 @@ import { CircleAlert, History } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { versionsPath, versionsQuery, type ExtractorSpec, type SpecVersion } from "../../api/scraper";
-import { formatTime, sourcesKey, type Source } from "../../api/sources";
+import { driftHealthQuery } from "../../api/drift";
+import { formatTime, sourcesKey, type Health } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
@@ -28,14 +29,16 @@ function SpecComparison({ active, chosen }: { active: ExtractorSpec; chosen: Ext
   </Table>;
 }
 
-export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOnClose }: {
-  source: Source;
+export function SpecVersionsDrawer({ sourceId, name, healthStatus, userId, canRollback, close, focusOnClose }: {
+  sourceId: string;
+  name: string;
+  healthStatus: Health;
   userId: string;
   canRollback: boolean;
   close: () => void;
   focusOnClose: () => HTMLElement | null;
 }) {
-  const options = versionsQuery(userId, source.id);
+  const options = versionsQuery(userId, sourceId);
   const history = useQuery(options);
   const cache = useQueryClient();
   const [selected, setSelected] = useState<number>();
@@ -43,7 +46,6 @@ export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOn
   const [failure, setFailure] = useState("");
   const [feedback, setFeedback] = useState("");
   const active = history.data?.find((version) => version.is_active);
-  const name = source.subscription.custom_title || source.title;
 
   async function rollback(version: number) {
     if (working) return;
@@ -51,7 +53,7 @@ export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOn
     setFailure("");
     setFeedback("");
     try {
-      const next = await api<SpecVersion>(versionsPath(source.id) + "/" + version + "/rollback", {
+      const next = await api<SpecVersion>(versionsPath(sourceId) + "/" + version + "/rollback", {
         method: "POST",
       });
       cache.setQueryData<SpecVersion[]>(options.queryKey, (old) =>
@@ -64,6 +66,7 @@ export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOn
       });
       void cache.invalidateQueries({ queryKey: options.queryKey });
       void cache.invalidateQueries({ queryKey: sourcesKey(userId) });
+      void cache.invalidateQueries({ queryKey: driftHealthQuery(userId, sourceId).queryKey });
       setFeedback(`已回滚，新建 v${next.version} 并请求采集`);
     } catch (error) {
       setFailure(errorMessage(error));
@@ -101,7 +104,7 @@ export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOn
           </details>}
           {canRollback && !version.is_active && (selected === version.version
             ? <div className="studio-rollback" role="group" aria-label={"确认回滚至 v" + version.version}>
-              <p>将创建一个生效的新版本并保留现有历史。{source.health_status === "paused"
+              <p>将创建一个生效的新版本并保留现有历史。{healthStatus === "paused"
                 ? "将立即验证一次，定时采集保持暂停。" : "保存后将立即请求一次采集。"}</p>
               <FormError message={failure} />
               <div className="source-actions">

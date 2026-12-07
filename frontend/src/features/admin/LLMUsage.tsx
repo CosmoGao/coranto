@@ -12,7 +12,7 @@ import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Su
 const TASKS: Record<UsageTask, string> = {
   enrich: "文章加工", translate_full: "全文翻译", report_direct: "直接生成报告",
   report_map: "分批提炼", report_reduce: "报告综合", health_check: "连通测试",
-  scraper_generate: "抓取规范生成", scraper_refine: "抓取规范微调",
+  scraper_generate: "抓取规范生成", scraper_refine: "抓取规范微调", scraper_repair: "漂移修复",
 };
 const TIERS = { light: "轻量", reasoning: "推理" };
 const STATUSES = { ok: "成功", error: "失败", quota_blocked: "配额拦截" };

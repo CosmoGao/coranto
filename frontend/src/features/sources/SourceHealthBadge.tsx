@@ -1,4 +1,5 @@
-import { CircleAlert, CircleCheck, CirclePause, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleCheck, CirclePause, FileCheck, TriangleAlert } from "lucide-react";
+import type { DriftAlertSummary } from "../../api/drift";
 import type { Health } from "../../api/sources";
 import { Badge } from "../../components/ui/Surfaces";
 
@@ -12,4 +13,25 @@ export const SOURCE_HEALTH = {
 export function SourceHealthBadge({ status }: { status: Health }) {
   const { label, tone, Icon } = SOURCE_HEALTH[status];
   return <Badge tone={tone}><Icon aria-hidden="true" />{label}</Badge>;
+}
+
+const SIGNALS = {
+  consecutive_failures: "连续失败",
+  parse_rate_drop: "解析率骤降",
+  consecutive_empty: "连续空结果",
+};
+
+export function DriftAlertBadge({ alert }: { alert: DriftAlertSummary }) {
+  if (alert.status === "proposal_ready") {
+    return <Badge tone="info"><FileCheck aria-hidden="true" />修复提议就绪 · {SIGNALS[alert.signal_type]}</Badge>;
+  }
+  const critical = alert.severity === "critical";
+  const Icon = critical ? CircleAlert : TriangleAlert;
+  return <Badge tone={critical ? "danger" : "warning"}>
+    <Icon aria-hidden="true" />漂移告警 · {SIGNALS[alert.signal_type]}
+  </Badge>;
+}
+
+export function hasDriftDetails(status: Health, alert: DriftAlertSummary | null) {
+  return !!alert || status === "degraded" || status === "failing";
 }

@@ -16,6 +16,7 @@ TaskType = Literal[
     "health_check",
     "scraper_generate",
     "scraper_refine",
+    "scraper_repair",
 ]
 UsageStatus = Literal["ok", "error", "quota_blocked"]
 ProviderName = Annotated[

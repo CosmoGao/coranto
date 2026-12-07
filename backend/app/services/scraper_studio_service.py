@@ -28,6 +28,7 @@ from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import STUDIO_TASKS, Quota
 from app.services.ai.scraper_builder import build_spec
 from app.services.ingest.declarative import (
+    check_spec_proposal,
     invalid_spec,
     run_preview,
     stored_spec,
@@ -36,7 +37,6 @@ from app.services.ingest.declarative import (
 from app.services.ingest.prober import cleaned_text, display_url, probe_page
 from app.services.ingest.urls import (
     SecretRedactor,
-    content_url,
     credential_values,
     digest,
     normalized_url,
@@ -87,25 +87,6 @@ def _spec_entry(session: ScraperStudioSession, credentials: dict, redact: Secret
     if candidate is None:
         raise AppError(422, "SPEC_INVALID", "目标主机包含访问凭据，请使用独立的认证字段。")
     return candidate
-
-
-def _check_proposal(
-    spec: ExtractorSpec, entry: str, credentials: dict, redact: SecretRedactor
-) -> ExtractorSpec:
-    target = content_url(spec.entry_url)
-    # 认证 URL 由工作室绑定到已嗅探的真实地址，模型只见到脱敏定位符。
-    if (
-        origin(target) != origin(entry)
-        or sensitive_params(target)
-        or ("entry_url" in credentials and target != content_url(entry))
-    ):
-        raise invalid_spec()
-    values = spec.model_dump_json()
-    if redact(values) != values:
-        raise invalid_spec()
-    spec = spec.model_copy(update={"entry_url": target})
-    validate_spec_safety(spec)
-    return spec
 
 
 async def create_session(
@@ -202,7 +183,7 @@ async def generate_or_refine(
     entry = _spec_entry(session, credentials, redact)
 
     def validate(spec: ExtractorSpec) -> ExtractorSpec:
-        return _check_proposal(spec, entry, credentials, redact)
+        return check_spec_proposal(spec, entry, credentials, redact)
 
     instruction = cleaned_text(data.instruction, redact) if data and data.instruction else None
     previous = session.last_preview_json or {}
@@ -255,7 +236,7 @@ async def preview_session(
     redact = SecretRedactor(credential_values(credentials))
     current = spec or stored_spec(session.current_spec_json)
     entry = _spec_entry(session, credentials, redact)
-    current = _check_proposal(current, entry, credentials, redact)
+    current = check_spec_proposal(current, entry, credentials, redact)
     result = await run_preview(
         current, SafeHttpClient(), credentials, shared=session.visibility == "shared"
     )
@@ -378,6 +359,22 @@ async def list_versions(
     return [ExtractorSpecView.model_validate(row) for row in rows]
 
 
+async def append_spec_version(db: AsyncSession, row: SpecVersion) -> None:
+    # 调用方持有信息源行锁。先停用旧版本，再写入唯一的活跃版本。
+    last_version = await db.scalar(
+        select(func.max(SpecVersion.version)).where(SpecVersion.source_id == row.source_id)
+    )
+    await db.execute(
+        update(SpecVersion)
+        .where(SpecVersion.source_id == row.source_id, SpecVersion.is_active)
+        .values(is_active=False)
+    )
+    row.version = (last_version or 0) + 1
+    row.is_active = True
+    db.add(row)
+    await db.flush()
+
+
 async def rollback_version(
     db: AsyncSession, identity: Identity, source_id: UUID, version: int
 ) -> tuple[Source, SpecVersion]:
@@ -404,20 +401,10 @@ async def rollback_version(
     if target is None:
         raise AppError(404, "NOT_FOUND", "找不到该抓取规范版本。")
     validate_spec_safety(stored_spec(target.spec_json))
-    last_version = await db.scalar(
-        select(func.max(SpecVersion.version)).where(SpecVersion.source_id == source.id)
-    )
-    await db.execute(
-        update(SpecVersion)
-        .where(SpecVersion.source_id == source.id, SpecVersion.is_active)
-        .values(is_active=False)
-    )
     row = SpecVersion(
         source_id=source.id,
-        version=last_version + 1,
         tier=DECLARATIVE_TIER,
         spec_json=target.spec_json,
-        is_active=True,
         created_by_user_id=user.id,
         origin="rollback",
         parent_version=target.version,
@@ -425,10 +412,9 @@ async def rollback_version(
         sample_preview_json=target.sample_preview_json,
         diagnostics_json=target.diagnostics_json,
     )
-    db.add(row)
     source.etag = source.last_modified = None
     source.next_fetch_at = datetime.now(UTC)
-    await db.flush()
+    await append_spec_version(db, row)
     return source, row
 
 
