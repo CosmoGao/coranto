@@ -304,8 +304,16 @@ test("同数据浅深主题、五档宽度、固定底栏和 axe 检查", async 
       await layout(page);
       await scan(page);
       if (width === 1440 || width === 390) {
-        if (width === 1440) await page.locator(".source-form-scroll").evaluate((node) => { node.scrollTop = 0; });
-        else await page.getByRole("heading", { name: "规范与试跑预览" }).evaluate((node) => node.scrollIntoView());
+        await page.locator(".source-form-scroll").evaluate((node, width) => {
+          if (width === 1440) node.scrollTop = 0;
+          else {
+            const preview = node.querySelector(".studio-preview")!.getBoundingClientRect();
+            node.scrollTop += preview.top - node.getBoundingClientRect().top;
+          }
+        }, width);
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
+        await expect(page.getByRole("heading", { name: "AI 抓取器工作室" })).toBeInViewport();
+        await expect(page.getByRole("button", { name: "保存为信息源" })).toBeInViewport();
         await photo(page, info, "studio-" + theme + "-" + width);
       }
 

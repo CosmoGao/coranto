@@ -57,7 +57,11 @@ export function SpecVersionsDrawer({ source, userId, canRollback, close, focusOn
       cache.setQueryData<SpecVersion[]>(options.queryKey, (old) =>
         [next, ...((old ?? []).filter((row) => row.version !== next.version).map((row) => ({ ...row, is_active: false })))]);
       setSelected(undefined);
-      requestAnimationFrame(() => document.getElementById("spec-version-" + next.version)?.focus());
+      requestAnimationFrame(() => {
+        const heading = document.getElementById("spec-version-" + next.version);
+        heading?.closest(".overlay-body")?.scrollTo(0, 0);
+        heading?.focus({ preventScroll: true });
+      });
       void cache.invalidateQueries({ queryKey: options.queryKey });
       void cache.invalidateQueries({ queryKey: sourcesKey(userId) });
       setFeedback(`已回滚，新建 v${next.version} 并请求采集`);

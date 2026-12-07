@@ -163,7 +163,18 @@ function ActiveSession({ session, user, busy, errors, run, accept, saved }: {
               const result = await api<StudioSession>(path + "/generate", { method: "POST", signal });
               if (!signal.aborted) {
                 accept(result);
-                requestAnimationFrame(() => previewHeading.current?.focus());
+                requestAnimationFrame(() => {
+                  const heading = previewHeading.current;
+                  const scroll = heading?.closest<HTMLElement>(".source-form-scroll");
+                  const panel = heading?.closest(".studio-preview");
+                  if (!heading || !scroll || !panel) return;
+                  const viewport = scroll.getBoundingClientRect();
+                  const position = heading.getBoundingClientRect();
+                  if (position.top < viewport.top || position.bottom > viewport.bottom) {
+                    scroll.scrollTop += panel.getBoundingClientRect().top - viewport.top;
+                  }
+                  heading.focus({ preventScroll: true });
+                });
               }
             })}>生成抓取规范并试跑</Button>
         </div>}
