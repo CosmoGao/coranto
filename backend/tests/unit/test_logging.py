@@ -50,3 +50,12 @@ def test_log_redacts_session_and_standalone_provider_key():
     RedactionFilter().filter(record)
     assert "fixture-session" not in record.getMessage()
     assert "sk-fixture" not in record.getMessage()
+
+
+def test_log_redacts_standalone_coranto_key_without_hiding_the_prefix():
+    from app.core.logging import redact
+
+    prefix = "crk_" + "a4b7d9f1"
+    sample = prefix + "_" + "t" * 43
+    if redact(f"{prefix} {sample}") != f"{prefix} [REDACTED]":
+        raise AssertionError("日志未正确脱敏 API Key")

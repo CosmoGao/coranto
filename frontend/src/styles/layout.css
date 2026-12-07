@@ -74,9 +74,27 @@
   line-height: var(--line-height-small);
   overflow-wrap: anywhere;
 }
-.sidebar-account { display: flex; min-width: 0; align-items: center; gap: var(--space-2); padding: 0 var(--space-1) var(--space-2); overflow-wrap: anywhere; }
-.sidebar-account p { font-weight: var(--font-weight-heading); }
+.sidebar-account {
+  display: flex;
+  min-width: 0;
+  min-height: var(--control-h);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1);
+  color: var(--color-text);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+.sidebar-account:hover { color: var(--color-text); background: var(--color-surface-hover); }
+.sidebar-account:active { color: var(--color-text); background: var(--color-surface-active); }
+.sidebar-account p { font-weight: var(--font-weight-label); }
 .sidebar-account div > span { color: var(--color-text-muted); }
+.sidebar-account[aria-current="page"] {
+  color: var(--color-selected-fg);
+  background: var(--color-selected-bg);
+}
+.sidebar-account[aria-current="page"] p { font-weight: var(--font-weight-heading); }
+.sidebar-account[aria-current="page"] div > span { color: inherit; }
 .account-icon {
   display: grid;
   place-items: center;
@@ -176,6 +194,9 @@
 }
 @media (max-width: 767px), (pointer: coarse) {
   .navigation a { min-height: var(--control-h-touch); }
+}
+@media (max-width: 1199px), (pointer: coarse) {
+  .sidebar-account { min-height: var(--control-h-touch); }
 }
 @media (max-height: 430px) {
   .public-main { padding-block: var(--space-2); }

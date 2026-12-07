@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 
 from app.api.v1.sources import PageNumber, PageSize
 from app.core.db import DB
-from app.core.security import SignedIn
+from app.core.security import ReadSources, WriteSources
 from app.models.sources import Source, SourceDriftAlert
 from app.schemas.drift import ApplyRepair, DriftAlertView, SourceHealthDetail
 from app.schemas.sources import DriftStatus, Page, WriteModel
@@ -23,7 +23,7 @@ class DismissAlert(WriteModel):
 @router.get("/drift-alerts")
 async def list_alerts(
     db: DB,
-    identity: SignedIn,
+    identity: ReadSources,
     status: DriftStatus | None = None,
     page: PageNumber = 1,
     page_size: PageSize = 20,
@@ -48,12 +48,14 @@ async def list_alerts(
 
 
 @router.get("/sources/{source_id}/health")
-async def source_health(source_id: UUID, db: DB, identity: SignedIn) -> SourceHealthDetail:
+async def source_health(source_id: UUID, db: DB, identity: ReadSources) -> SourceHealthDetail:
     return await service.health_detail(db, source_id, identity.user)
 
 
 @router.post("/sources/{source_id}/drift/diagnose")
-async def diagnose(source_id: UUID, db: DB, identity: SignedIn, request: Request) -> DriftAlertView:
+async def diagnose(
+    source_id: UUID, db: DB, identity: WriteSources, request: Request
+) -> DriftAlertView:
     state = request.app.state
     alert = await service.diagnose(db, state.sessions, state.settings, source_id, identity.user)
     await commit_conflict(db, "告警或生效规范已变更，请重新诊断。")
@@ -62,7 +64,7 @@ async def diagnose(source_id: UUID, db: DB, identity: SignedIn, request: Request
 
 @router.post("/sources/{source_id}/drift/apply")
 async def apply_repair(
-    source_id: UUID, data: ApplyRepair, db: DB, identity: SignedIn, request: Request
+    source_id: UUID, data: ApplyRepair, db: DB, identity: WriteSources, request: Request
 ) -> DriftAlertView:
     state = request.app.state
     source, alert = await service.apply_repair(db, state.settings, source_id, identity.user, data)
@@ -73,7 +75,7 @@ async def apply_repair(
 
 @router.post("/sources/{source_id}/drift/dismiss")
 async def dismiss(
-    source_id: UUID, db: DB, identity: SignedIn, data: DismissAlert | None = None
+    source_id: UUID, db: DB, identity: WriteSources, data: DismissAlert | None = None
 ) -> DriftAlertView:
     alert = await service.dismiss(db, source_id, identity.user, data.alert_id if data else None)
     await db.commit()

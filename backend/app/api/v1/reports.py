@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 
 from app.core.db import DB
 from app.core.errors import AppError
-from app.core.security import SignedIn
+from app.core.security import ReadReports, WriteReports
 from app.models.reports import ReportTemplate
 from app.schemas.reports import (
     ReportCreate,
@@ -26,6 +26,7 @@ from app.services.report_service import (
     claim_report,
     create_report,
     edit_template,
+    enqueue_report_generation,
     get_report,
     get_template,
     list_reports,
@@ -41,7 +42,7 @@ router = APIRouter(tags=["reports"])
 
 
 @router.get("/report-templates")
-async def templates(identity: SignedIn, db: DB) -> list[TemplateView]:
+async def templates(identity: ReadReports, db: DB) -> list[TemplateView]:
     query = templates_query(identity.user.id).order_by(
         ReportTemplate.is_system.desc(), ReportTemplate.created_at, ReportTemplate.id
     )
@@ -49,12 +50,12 @@ async def templates(identity: SignedIn, db: DB) -> list[TemplateView]:
 
 
 @router.get("/report-templates/{template_id}")
-async def template_detail(template_id: UUID, identity: SignedIn, db: DB) -> TemplateView:
+async def template_detail(template_id: UUID, identity: ReadReports, db: DB) -> TemplateView:
     return TemplateView.model_validate(await get_template(db, identity.user.id, template_id))
 
 
 @router.post("/report-templates", status_code=201)
-async def add_template(data: TemplateCreate, identity: SignedIn, db: DB) -> TemplateView:
+async def add_template(data: TemplateCreate, identity: WriteReports, db: DB) -> TemplateView:
     template = ReportTemplate(user_id=identity.user.id, **data.model_dump())
     db.add(template)
     await db.commit()
@@ -63,29 +64,32 @@ async def add_template(data: TemplateCreate, identity: SignedIn, db: DB) -> Temp
 
 @router.patch("/report-templates/{template_id}")
 async def update_template(
-    template_id: UUID, data: TemplatePatch, identity: SignedIn, db: DB
+    template_id: UUID, data: TemplatePatch, identity: WriteReports, db: DB
 ) -> TemplateView:
     return TemplateView.model_validate(await edit_template(db, identity.user.id, template_id, data))
 
 
 @router.delete("/report-templates/{template_id}", status_code=204)
-async def delete_template(template_id: UUID, identity: SignedIn, db: DB) -> None:
+async def delete_template(template_id: UUID, identity: WriteReports, db: DB) -> None:
     await edit_template(db, identity.user.id, template_id, None)
 
 
 @router.post("/reports", status_code=201)
 async def add_report(
-    request: Request, data: ReportCreate, identity: SignedIn, db: DB
+    request: Request, data: ReportCreate, identity: WriteReports, db: DB
 ) -> ReportCreated:
     state = request.app.state
-    return await create_report(
+    created = await create_report(
         db, identity.user, state.settings, Quota(state.sessions, state.settings), data
     )
+    if data.execution_mode == "async":
+        await enqueue_report_generation(state.redis, created.id)
+    return created
 
 
 @router.get("/reports")
 async def reports(
-    identity: SignedIn,
+    identity: ReadReports,
     db: DB,
     page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -96,13 +100,13 @@ async def reports(
 
 
 @router.get("/reports/{report_id}")
-async def detail(report_id: UUID, identity: SignedIn, db: DB) -> ReportDetail:
+async def detail(report_id: UUID, identity: ReadReports, db: DB) -> ReportDetail:
     return await report_detail(db, identity.user.id, report_id)
 
 
 @router.get("/reports/{report_id}/stream")
 async def stream(
-    report_id: UUID, request: Request, identity: SignedIn, db: DB
+    report_id: UUID, request: Request, identity: WriteReports, db: DB
 ) -> StreamingResponse:
     state = request.app.state
     report, citations, generation = await claim_report(
@@ -117,7 +121,7 @@ async def stream(
 
 @router.post("/reports/{report_id}/cancel")
 async def cancel(
-    report_id: UUID, request: Request, identity: SignedIn, db: DB
+    report_id: UUID, request: Request, identity: WriteReports, db: DB
 ) -> dict[str, ReportStatus]:
     report = await cancel_report(db, identity.user.id, report_id)
     await signal_cancel(request.app.state.redis, report_id)
@@ -126,7 +130,7 @@ async def cancel(
 
 @router.get("/reports/{report_id}/export")
 async def export(
-    report_id: UUID, identity: SignedIn, db: DB, format: Literal["markdown"] = "markdown"
+    report_id: UUID, identity: ReadReports, db: DB, format: Literal["markdown"] = "markdown"
 ) -> Response:
     report = await report_detail(db, identity.user.id, report_id)
     if report.status != "completed":
@@ -142,14 +146,14 @@ async def export(
 
 
 @router.delete("/reports/{report_id}", status_code=204)
-async def delete_report(report_id: UUID, identity: SignedIn, db: DB) -> None:
+async def delete_report(report_id: UUID, identity: WriteReports, db: DB) -> None:
     await remove_report(db, identity.user.id, report_id)
 
 
 @router.get("/reports/{report_id}/deliveries")
 async def report_deliveries(
     report_id: UUID,
-    identity: SignedIn,
+    identity: ReadReports,
     db: DB,
     page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -160,7 +164,7 @@ async def report_deliveries(
 
 @router.post("/reports/{report_id}/deliver", status_code=202)
 async def deliver_report(
-    report_id: UUID, data: DeliverRequest, identity: SignedIn, db: DB, request: Request
+    report_id: UUID, data: DeliverRequest, identity: WriteReports, db: DB, request: Request
 ) -> list[DeliveryView]:
     rows = await deliver_manually(db, identity.user.id, report_id, data.channel_ids)
     for row in rows:

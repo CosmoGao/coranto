@@ -11,7 +11,7 @@ from uuid6 import uuid7
 
 from app.core.db import DB
 from app.core.errors import AppError
-from app.core.security import SignedIn
+from app.core.security import ReadSources, WriteSources
 from app.core.ssrf import SafeHttpClient
 from app.models.providers import SearchProvider
 from app.models.sources import Article, Source, Subscription, SubscriptionGroup
@@ -69,7 +69,7 @@ def _page_size(value: int) -> None:
 
 
 @router.post("/sources/discover")
-async def discover_feed(data: DiscoverRequest, _identity: SignedIn) -> Discovery:
+async def discover_feed(data: DiscoverRequest, _identity: WriteSources) -> Discovery:
     credentials = data.credentials.values_for_storage() if data.credentials else {}
     try:
         async with asyncio.timeout(SafeHttpClient.total_timeout):
@@ -79,7 +79,7 @@ async def discover_feed(data: DiscoverRequest, _identity: SignedIn) -> Discovery
 
 
 @router.get("/sources/search-providers")
-async def source_providers(_identity: SignedIn, db: DB) -> list[ProviderChoice]:
+async def source_providers(_identity: ReadSources, db: DB) -> list[ProviderChoice]:
     return [
         ProviderChoice.model_validate(provider)
         for provider in await db.scalars(
@@ -91,7 +91,7 @@ async def source_providers(_identity: SignedIn, db: DB) -> list[ProviderChoice]:
 
 
 @router.get("/sources/wechat-bridges")
-async def source_wechat_bridges(_identity: SignedIn, db: DB) -> list[WechatBridgeChoice]:
+async def source_wechat_bridges(_identity: ReadSources, db: DB) -> list[WechatBridgeChoice]:
     return [
         WechatBridgeChoice.model_validate(provider)
         for provider in await db.scalars(bridges.bridge_providers(enabled_only=True))
@@ -100,7 +100,7 @@ async def source_wechat_bridges(_identity: SignedIn, db: DB) -> list[WechatBridg
 
 @router.get("/sources")
 async def list_sources(
-    identity: SignedIn,
+    identity: ReadSources,
     db: DB,
     page: PageNumber = 1,
     page_size: PageSize = 20,
@@ -164,7 +164,7 @@ async def list_sources(
 
 @router.post("/sources", status_code=201)
 async def create_source(
-    data: SourceCreate, identity: SignedIn, db: DB, request: Request
+    data: SourceCreate, identity: WriteSources, db: DB, request: Request
 ) -> SourceView:
     user_id = identity.user.id
     source, sub, _ = await subscribe_source(db, user_id, request.app.state.settings, data)
@@ -177,7 +177,7 @@ async def create_source(
 
 @router.post("/sources/opml/import")
 async def import_opml(
-    identity: SignedIn, db: DB, request: Request, file: Annotated[UploadFile, File()]
+    identity: WriteSources, db: DB, request: Request, file: Annotated[UploadFile, File()]
 ) -> OpmlReport:
     raw = await file.read(rss.MAX_OPML_BYTES + 1)
     entries = await asyncio.to_thread(rss.parse_opml, raw)
@@ -228,7 +228,7 @@ async def import_opml(
 
 
 @router.get("/sources/opml/export")
-async def export_opml(identity: SignedIn, db: DB) -> Response:
+async def export_opml(identity: WriteSources, db: DB) -> Response:
     rows = await db.execute(
         source_rows(identity.user.id)
         .add_columns(SubscriptionGroup.name)
@@ -259,7 +259,7 @@ async def export_opml(identity: SignedIn, db: DB) -> Response:
 
 
 @router.get("/sources/{source_id}")
-async def get_source(source_id: UUID, identity: SignedIn, db: DB) -> SourceDetail:
+async def get_source(source_id: UUID, identity: ReadSources, db: DB) -> SourceDetail:
     user_id = identity.user.id
     source, subscription = await require_source(db, user_id, source_id)
     counts = await article_counts(db, user_id, [source_id])
@@ -276,7 +276,7 @@ async def get_source(source_id: UUID, identity: SignedIn, db: DB) -> SourceDetai
 async def update_source(
     source_id: UUID,
     data: SourcePatch,
-    identity: SignedIn,
+    identity: WriteSources,
     db: DB,
     request: Request,
 ) -> SourceView:
@@ -295,7 +295,7 @@ async def update_source(
 
 
 @router.post("/sources/{source_id}/fetch", status_code=202)
-async def fetch_now(source_id: UUID, identity: SignedIn, db: DB, request: Request) -> dict:
+async def fetch_now(source_id: UUID, identity: WriteSources, db: DB, request: Request) -> dict:
     source, _ = await require_source(db, identity.user.id, source_id)
     if source.health_status == "paused":
         raise AppError(409, "SOURCE_PAUSED", "请先恢复该信息源的采集。")
@@ -313,7 +313,7 @@ async def fetch_now(source_id: UUID, identity: SignedIn, db: DB, request: Reques
 @router.get("/sources/{source_id}/articles")
 async def list_article_previews(
     source_id: UUID,
-    identity: SignedIn,
+    identity: ReadSources,
     db: DB,
     page: PageNumber = 1,
     page_size: PageSize = 20,
@@ -348,7 +348,7 @@ async def list_article_previews(
 
 
 @router.get("/subscription-groups")
-async def list_groups(identity: SignedIn, db: DB) -> list[GroupView]:
+async def list_groups(identity: ReadSources, db: DB) -> list[GroupView]:
     groups = await db.scalars(
         select(SubscriptionGroup)
         .where(SubscriptionGroup.user_id == identity.user.id)
@@ -358,7 +358,7 @@ async def list_groups(identity: SignedIn, db: DB) -> list[GroupView]:
 
 
 @router.post("/subscription-groups", status_code=201)
-async def create_group(data: GroupCreate, identity: SignedIn, db: DB) -> GroupView:
+async def create_group(data: GroupCreate, identity: WriteSources, db: DB) -> GroupView:
     group = SubscriptionGroup(user_id=identity.user.id, **data.model_dump())
     db.add(group)
     await commit_conflict(db, "分组名称已存在。")
@@ -366,12 +366,14 @@ async def create_group(data: GroupCreate, identity: SignedIn, db: DB) -> GroupVi
 
 
 @router.get("/subscription-groups/{group_id}")
-async def get_group(group_id: UUID, identity: SignedIn, db: DB) -> GroupView:
+async def get_group(group_id: UUID, identity: ReadSources, db: DB) -> GroupView:
     return GroupView.model_validate(await require_group(db, identity.user.id, group_id))
 
 
 @router.patch("/subscription-groups/{group_id}")
-async def update_group(group_id: UUID, data: GroupPatch, identity: SignedIn, db: DB) -> GroupView:
+async def update_group(
+    group_id: UUID, data: GroupPatch, identity: WriteSources, db: DB
+) -> GroupView:
     group = await require_group(db, identity.user.id, group_id, lock=True)
     for field, value in data.model_dump(exclude_none=True).items():
         setattr(group, field, value)
@@ -380,7 +382,7 @@ async def update_group(group_id: UUID, data: GroupPatch, identity: SignedIn, db:
 
 
 @router.delete("/subscription-groups/{group_id}", status_code=204)
-async def delete_group(group_id: UUID, identity: SignedIn, db: DB) -> None:
+async def delete_group(group_id: UUID, identity: WriteSources, db: DB) -> None:
     group = await require_group(db, identity.user.id, group_id, lock=True)
     await db.delete(group)
     await db.commit()
@@ -390,7 +392,7 @@ async def delete_group(group_id: UUID, identity: SignedIn, db: DB) -> None:
 async def update_subscription(
     subscription_id: UUID,
     data: SubscriptionPatch,
-    identity: SignedIn,
+    identity: WriteSources,
     db: DB,
     request: Request,
 ) -> SubscriptionView:
@@ -409,7 +411,7 @@ async def update_subscription(
 
 
 @router.delete("/subscriptions/{subscription_id}", status_code=204)
-async def unsubscribe(subscription_id: UUID, identity: SignedIn, db: DB) -> None:
+async def unsubscribe(subscription_id: UUID, identity: WriteSources, db: DB) -> None:
     source, sub = await require_subscription(db, identity.user.id, subscription_id)
     now = datetime.now(UTC)
     sub.deleted_at = now

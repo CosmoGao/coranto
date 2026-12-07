@@ -6,13 +6,15 @@ from pydantic import Field
 
 from app.core.db import DB
 from app.core.errors import AppError
-from app.core.security import SignedIn
+from app.core.security import ReadArticles, WriteArticles
 from app.models.sources import UserArticleState
 from app.schemas.clusters import RelatedArticles
 from app.schemas.reader import (
     ArticleDetail,
     ArticleFilter,
     ArticleListItem,
+    ArticleSearchQuery,
+    ArticleSearchResult,
     ArticleSort,
     ArticleState,
     ArticleStatePatch,
@@ -29,6 +31,7 @@ from app.services.ai.quota import Quota
 from app.services.ai.translator import get_translation, request_translation, translation_view
 from app.services.article_service import article_row, item_view, list_articles, write_states
 from app.services.clustering_service import cluster_summaries, related_articles
+from app.services.search_service import search_articles
 from app.services.tag_service import article_tags, replace_article_tags
 
 router = APIRouter(prefix="/articles", tags=["articles"])
@@ -43,7 +46,7 @@ class ArticleQuery(ArticleFilter):
 @router.get("")
 async def list_items(
     filters: Annotated[ArticleQuery, Query()],
-    identity: SignedIn,
+    identity: ReadArticles,
     db: DB,
 ) -> Page[ArticleListItem]:
     if filters.page_size not in (20, 50, 100):
@@ -58,7 +61,7 @@ async def list_items(
 
 
 @router.post("/batch-state")
-async def batch_state(data: BatchStatePatch, identity: SignedIn, db: DB) -> dict[str, int]:
+async def batch_state(data: BatchStatePatch, identity: WriteArticles, db: DB) -> dict[str, int]:
     count = await write_states(
         db,
         identity.user,
@@ -69,8 +72,21 @@ async def batch_state(data: BatchStatePatch, identity: SignedIn, db: DB) -> dict
     return {"updated": count}
 
 
+@router.get("/search")
+async def search(
+    filters: Annotated[ArticleSearchQuery, Query()],
+    identity: ReadArticles,
+    db: DB,
+    request: Request,
+) -> ArticleSearchResult:
+    state = request.app.state
+    return await search_articles(
+        db, identity.user, filters, state.settings, Quota(state.sessions, state.settings)
+    )
+
+
 @router.get("/{article_id}")
-async def detail(article_id: UUID, identity: SignedIn, db: DB) -> ArticleDetail:
+async def detail(article_id: UUID, identity: ReadArticles, db: DB) -> ArticleDetail:
     row = await article_row(db, identity.user, article_id)
     article, _, enrichment, _ = row
     lang = locale_key(identity.user.preferred_lang)
@@ -91,7 +107,7 @@ async def detail(article_id: UUID, identity: SignedIn, db: DB) -> ArticleDetail:
 
 
 @router.get("/{article_id}/related")
-async def related(article_id: UUID, identity: SignedIn, db: DB) -> RelatedArticles:
+async def related(article_id: UUID, identity: ReadArticles, db: DB) -> RelatedArticles:
     return await related_articles(db, identity.user, article_id)
 
 
@@ -99,7 +115,7 @@ async def related(article_id: UUID, identity: SignedIn, db: DB) -> RelatedArticl
 async def update_state(
     article_id: UUID,
     data: ArticleStatePatch,
-    identity: SignedIn,
+    identity: WriteArticles,
     db: DB,
 ) -> ArticleState:
     if await write_states(db, identity.user, data, article_ids=[article_id]) == 0:
@@ -112,7 +128,7 @@ async def update_state(
 async def edit_tags(
     article_id: UUID,
     data: ArticleTagPatch,
-    identity: SignedIn,
+    identity: WriteArticles,
     db: DB,
 ) -> list[ArticleTagView]:
     _, _, enrichment, _ = await article_row(db, identity.user, article_id)
@@ -123,7 +139,7 @@ async def edit_tags(
 @router.post("/{article_id}/translate", responses={202: {"model": TranslationView}})
 async def translate_request(
     article_id: UUID,
-    identity: SignedIn,
+    identity: WriteArticles,
     db: DB,
     request: Request,
     response: Response,
@@ -142,7 +158,7 @@ async def translate_request(
 
 
 @router.get("/{article_id}/translation")
-async def translation_status(article_id: UUID, identity: SignedIn, db: DB) -> TranslationView:
+async def translation_status(article_id: UUID, identity: ReadArticles, db: DB) -> TranslationView:
     article, *_ = await article_row(db, identity.user, article_id)
     lang = locale_key(identity.user.preferred_lang)
     return translation_view(article, lang, await get_translation(db, article_id, lang))

@@ -11,6 +11,7 @@ TagName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 TagColor = Literal["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6"]
 TagOrder = Annotated[int, Field(ge=-(2**31), le=2**31 - 1)]
 ArticleSort = Literal["published_desc", "fetched_desc", "importance_desc"]
+SearchMode = Literal["hybrid", "keyword", "semantic"]
 DateBoundary = AwareDatetime | date
 FilterIDs = Annotated[list[UUID], Field(max_length=100)]
 
@@ -120,6 +121,13 @@ class BatchStatePatch(ArticleStatePatch):
         return self
 
 
+class ArticleSearchQuery(ArticleFilter):
+    q: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    mode: SearchMode = "hybrid"
+    limit: Annotated[int, Field(ge=1, le=50)] = 20
+    min_similarity: Annotated[float, Field(ge=0, le=1)] = 0.55
+
+
 class EnrichmentView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -177,3 +185,16 @@ class ArticleDetail(ArticleListItem):
     content_markdown: str
     enrichment: EnrichmentView | None
     translation: TranslationView
+
+
+class ArticleSearchHit(ArticleListItem):
+    match_type: SearchMode
+    score: float
+    semantic_similarity: float | None = None
+
+
+class ArticleSearchResult(BaseModel):
+    items: list[ArticleSearchHit]
+    mode_used: SearchMode
+    semantic_available: bool
+    fallback_reason: str | None = None

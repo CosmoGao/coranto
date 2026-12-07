@@ -10,15 +10,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
+from app.models.accounts import User
+from app.models.reports import Report
 from app.models.sources import Article, JobRun, Source
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
 from app.services.ai.queue import AIQueueItem, enqueue_ai
+from app.services.ai.quota import Quota
 from app.services.drift_service import observe_capture
 from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
 from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
+from app.services.report_service import (
+    GENERATION_TIMEOUT,
+    WORKER_REPORT_TRIGGERS,
+    claim_report,
+    enqueue_report_generation,
+    error_report,
+    report_job_id,
+)
+from app.services.report_stream import report_events
 from app.services.scraper_studio_service import (
     active_spec_query,
     cleanup_expired_studio_sessions,
@@ -44,6 +56,7 @@ from app.workers.ai_jobs import translate_article_job as translate_article_job
 RETRY_DELAYS = (30, 120, 300)
 FETCH_TIMEOUT = 90
 WECHAT_IMPORT_TIMEOUT = 60
+REPORT_JOB_TIMEOUT = GENERATION_TIMEOUT + 40
 RECOVERY_LEASE = timedelta(seconds=FETCH_TIMEOUT + 15)
 FETCH_ERRORS = {
     *SANDBOX_ERRORS,
@@ -60,6 +73,75 @@ FETCH_ERRORS = {
     "EXTRACTION_EMPTY",
     "BRIDGE_UNAVAILABLE",
 }
+
+
+async def recover_pending_reports_cron(ctx) -> None:
+    async with ctx["sessions"]() as db:
+        ids = list(
+            await db.scalars(
+                select(Report.id)
+                .where(Report.trigger_mode.in_(WORKER_REPORT_TRIGGERS), Report.status == "pending")
+                .order_by(Report.created_at, Report.id)
+                .limit(50)
+            )
+        )
+    for report_id in ids:
+        await enqueue_report_generation(ctx["redis"], report_id)
+
+
+async def generate_report_job(ctx, report_id: str) -> None:
+    report_uuid = UUID(report_id)
+    sessions, settings = ctx["sessions"], ctx["settings"]
+    started = datetime.now(UTC)
+    async with sessions() as db:
+        result = (
+            await db.execute(
+                select(Report, User)
+                .join(User, User.id == Report.user_id)
+                .where(
+                    Report.id == report_uuid,
+                    Report.trigger_mode.in_(WORKER_REPORT_TRIGGERS),
+                    Report.status == "pending",
+                )
+                .with_for_update(of=Report)
+            )
+        ).one_or_none()
+        if result is None:
+            return
+        report, user = result
+        generation = None
+        if user.is_active:
+            report, citations, generation = await claim_report(
+                db, user, report_uuid, settings, Quota(sessions, settings), worker=True
+            )
+        else:
+            error_report(report, "USER_INACTIVE", "报告所属账号已停用。")
+            await db.commit()
+    if generation is not None:
+        # 复用流式成稿与取消处理，异步任务仅持久化最终结果。
+        async for _ in report_events(sessions, ctx["redis"], report, citations, generation):
+            pass
+
+    async with sessions() as db:
+        final = await db.get(Report, report_uuid)
+        if final is None:
+            return
+        finished = datetime.now(UTC)
+        status = {"completed": "succeeded", "cancelled": "skipped"}.get(final.status, "failed")
+        db.add(
+            JobRun(
+                job_type="generate_report",
+                idempotency_key=report_job_id(report_uuid),
+                user_id=final.user_id,
+                status=status,
+                error_code=final.error_code,
+                error_summary=final.error_message,
+                duration_ms=round((finished - started).total_seconds() * 1000),
+                started_at=started,
+                finished_at=finished,
+            )
+        )
+        await db.commit()
 
 
 def _active_sources():

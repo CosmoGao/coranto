@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, literal_col
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
+from sqlalchemy.sql import ColumnElement
 
 from app.core.errors import AppError
 from app.models.accounts import User
@@ -100,8 +101,28 @@ def article_tags_match(user_id: UUID, tag_ids: list[UUID], tag_mode: str):
     return matching.exists()
 
 
+def keyword_query(term: str):
+    return func.plainto_tsquery(literal_column("'simple'::regconfig"), term)
+
+
+def keyword_substrings(term: str):
+    return tuple(
+        column.icontains(term, autoescape=True)
+        for column in (
+            Article.title,
+            ArticleEnrichment.title_translated,
+            ArticleEnrichment.one_liner,
+            Article.content_text,
+        )
+    )
+
+
 def _filtered(
-    user: User, filters: ArticleFilter, *, date_window: tuple[datetime, datetime] | None = None
+    user: User,
+    filters: ArticleFilter,
+    *,
+    date_window: tuple[datetime, datetime] | None = None,
+    match: ColumnElement[bool] | None = None,
 ):
     query = article_rows(user)
     if filters.source_id:
@@ -139,21 +160,10 @@ def _filtered(
         query = query.where(in_basket if filters.in_basket else ~in_basket)
     if term := filters.q.strip():
         query = query.where(
-            or_(
-                Article.search_tsv.op("@@")(
-                    func.plainto_tsquery(literal_column("'simple'::regconfig"), term)
-                ),
-                *[
-                    column.icontains(term, autoescape=True)
-                    for column in (
-                        Article.title,
-                        ArticleEnrichment.title_translated,
-                        ArticleEnrichment.one_liner,
-                        Article.content_text,
-                    )
-                ],
-            )
+            or_(Article.search_tsv.op("@@")(keyword_query(term)), *keyword_substrings(term))
         )
+    if match is not None:
+        query = query.where(match)
     if filters.dedupe_clusters:
         matches = query.with_only_columns(Article.id).cte()
         duplicate = EventClusterArticle

@@ -2,7 +2,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.schemas.accounts import InputModel
 from app.schemas.ai import ModelTier
@@ -20,7 +27,7 @@ Language = Annotated[
 ]
 ReportStatus = Literal["pending", "streaming", "completed", "failed", "cancelled"]
 Strategy = Literal["direct", "map_reduce"]
-ReportTrigger = Literal["manual", "scheduled", "schedule_manual"]
+ReportTrigger = Literal["manual", "scheduled", "schedule_manual", "api", "mcp"]
 
 
 class BasketAdd(InputModel):
@@ -96,8 +103,17 @@ class ReportCreate(InputModel):
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] | None
     ) = None
     article_ids: ArticleIDs | None = None
+    filters: ArticleFilter | None = None
+    max_articles: Annotated[int, Field(ge=1, le=200)] = 30
+    execution_mode: Literal["stream", "async"] = "stream"
     filter_snapshot: ArticleFilter | None = None
     clear_basket_after: bool = False
+
+    @model_validator(mode="after")
+    def exclusive_selection(self):
+        if self.article_ids is not None and self.filters is not None:
+            raise ValueError("文章 ID 和筛选条件只能填写一项")
+        return self
 
 
 class CitationView(BaseModel):

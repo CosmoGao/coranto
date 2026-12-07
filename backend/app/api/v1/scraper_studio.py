@@ -6,7 +6,7 @@ from redis.exceptions import RedisError
 
 from app.core.db import DB
 from app.core.errors import AppError
-from app.core.security import RATE_LIMIT_SCRIPT, SignedIn
+from app.core.security import RATE_LIMIT_SCRIPT, Identity, ReadSources, WriteSources
 from app.schemas.scraper import (
     ExtractorSpecView,
     PreviewResult,
@@ -44,13 +44,13 @@ async def _limit_studio(request: Request, user_id: UUID) -> None:
 
 
 @router.get("/studio/capabilities")
-async def capabilities(request: Request, identity: SignedIn) -> StudioCapabilities:
+async def capabilities(request: Request, identity: WriteSources) -> StudioCapabilities:
     return await request.app.state.sandbox.capabilities()
 
 
 @router.post("/studio/sessions", status_code=201)
 async def create_session(
-    data: StudioCreate, db: DB, identity: SignedIn, request: Request
+    data: StudioCreate, db: DB, identity: WriteSources, request: Request
 ) -> StudioSessionView:
     await _limit_studio(request, identity.user.id)
     session = await studio.create_session(db, identity.user.id, request.app.state.settings, data)
@@ -59,12 +59,12 @@ async def create_session(
 
 
 @router.get("/studio/sessions/{session_id}")
-async def read_session(session_id: UUID, db: DB, identity: SignedIn) -> StudioSessionView:
+async def read_session(session_id: UUID, db: DB, identity: WriteSources) -> StudioSessionView:
     return studio.session_view(await studio.require_session(db, identity.user.id, session_id))
 
 
 async def _generate_or_refine(
-    session_id: UUID, db: DB, identity: SignedIn, request: Request, data: StudioRefine | None = None
+    session_id: UUID, db: DB, identity: Identity, request: Request, data: StudioRefine | None = None
 ) -> StudioSessionView:
     await _limit_studio(request, identity.user.id)
     session = await studio.require_session(db, identity.user.id, session_id, lock=True)
@@ -77,7 +77,7 @@ async def _generate_or_refine(
 
 @router.post("/studio/sessions/{session_id}/probe-sandbox")
 async def probe_sandbox(
-    session_id: UUID, db: DB, identity: SignedIn, request: Request
+    session_id: UUID, db: DB, identity: WriteSources, request: Request
 ) -> StudioSessionView:
     await _limit_studio(request, identity.user.id)
     session = await studio.require_session(db, identity.user.id, session_id, lock=True)
@@ -88,14 +88,14 @@ async def probe_sandbox(
 
 @router.post("/studio/sessions/{session_id}/generate")
 async def generate(
-    session_id: UUID, db: DB, identity: SignedIn, request: Request
+    session_id: UUID, db: DB, identity: WriteSources, request: Request
 ) -> StudioSessionView:
     return await _generate_or_refine(session_id, db, identity, request)
 
 
 @router.post("/studio/sessions/{session_id}/refine")
 async def refine(
-    session_id: UUID, data: StudioRefine, db: DB, identity: SignedIn, request: Request
+    session_id: UUID, data: StudioRefine, db: DB, identity: WriteSources, request: Request
 ) -> StudioSessionView:
     return await _generate_or_refine(session_id, db, identity, request, data)
 
@@ -104,7 +104,7 @@ async def refine(
 async def preview(
     session_id: UUID,
     db: DB,
-    identity: SignedIn,
+    identity: WriteSources,
     request: Request,
     data: StudioPreview | None = None,
 ) -> PreviewResult:
@@ -119,7 +119,7 @@ async def preview(
 
 @router.post("/studio/sessions/{session_id}/save", status_code=201)
 async def save(
-    session_id: UUID, data: StudioSave, db: DB, identity: SignedIn, request: Request
+    session_id: UUID, data: StudioSave, db: DB, identity: WriteSources, request: Request
 ) -> SourceView:
     session = await studio.require_session(db, identity.user.id, session_id, lock=True)
     source, subscription = await studio.save_session(db, request.app.state.settings, session, data)
@@ -129,7 +129,7 @@ async def save(
 
 
 @router.get("/{source_id}/extractor-specs")
-async def versions(source_id: UUID, db: DB, identity: SignedIn) -> list[ExtractorSpecView]:
+async def versions(source_id: UUID, db: DB, identity: ReadSources) -> list[ExtractorSpecView]:
     return await studio.list_versions(db, identity.user.id, source_id)
 
 
@@ -138,7 +138,7 @@ async def rollback(
     source_id: UUID,
     version: Annotated[int, Path(ge=1, lt=2**31)],
     db: DB,
-    identity: SignedIn,
+    identity: WriteSources,
     request: Request,
 ) -> ExtractorSpecView:
     source, row = await studio.rollback_version(db, identity, source_id, version)

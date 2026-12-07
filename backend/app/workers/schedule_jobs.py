@@ -10,7 +10,6 @@ from uuid6 import uuid7
 
 from app.core.errors import AppError
 from app.models.accounts import User
-from app.models.reader import ArticleEnrichment
 from app.models.reports import Report
 from app.models.schedules import (
     NotificationChannel,
@@ -19,15 +18,14 @@ from app.models.schedules import (
     ReportScheduleChannel,
     ReportScheduleRun,
 )
-from app.models.sources import Article
 from app.schemas.reports import ReportCreate
 from app.schemas.schedules import ScheduleFilter
 from app.services.ai.quota import Quota
-from app.services.article_service import _filtered
 from app.services.notify.base import NotificationPayload, NotifyFailure
 from app.services.report_service import (
     GENERATION_TIMEOUT,
     claim_report,
+    filtered_material_rows,
     generate_report,
     get_template,
     prepare_report,
@@ -138,17 +136,13 @@ def _finish_run(
 async def _prepare_run(db: AsyncSession, run, schedule, user, settings, quota) -> None:
     filters = ScheduleFilter.model_validate(schedule.filter_config_json)
     window = run.scheduled_for - timedelta(hours=schedule.lookback_hours), run.scheduled_for
-    query = (
-        _filtered(user, filters, date_window=window)
-        .order_by(
-            ArticleEnrichment.importance_score.desc().nulls_last(),
-            Article.published_at.desc().nulls_last(),
-            Article.fetched_at.desc(),
-            Article.id,
-        )
-        .limit(min(schedule.max_articles, settings.coranto_basket_limit))
+    rows = await filtered_material_rows(
+        db,
+        user,
+        filters,
+        min(schedule.max_articles, settings.coranto_basket_limit),
+        date_window=window,
     )
-    rows = (await db.execute(query.with_for_update(of=Article, read=True, key_share=True))).all()
     run.matched_articles = len(rows)
     if not rows and schedule.skip_if_empty:
         _finish_run(run, schedule, "skipped_empty")
