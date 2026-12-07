@@ -26,6 +26,7 @@ from app.services.ai.scraper_repair import Diagnosis, diagnose_declarative, vali
 from app.services.ingest import rss
 from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.urls import SecretRedactor, credential_values, origin, public_target
+from app.services.ingest.wechat import WECHAT_BRIDGE, bridge_signatures, read_bridge_feed
 from app.services.scraper_studio_service import (
     DECLARATIVE_TIER,
     DECLARATIVE_TYPE,
@@ -310,11 +311,11 @@ async def _diagnose_rss(source: Source, credentials: dict) -> Diagnosis:
     if not url:
         return Diagnosis("缺少 Feed 地址。请编辑信息源，填写有效的 RSS 或 Atom 地址。")
     shared = source.visibility == "shared"
+    wechat = source.source_type == WECHAT_BRIDGE
 
     def allowed(target: httpx.URL) -> bool:
-        return (not shared or public_target(target)) and (
-            not credentials or origin(target) == origin(url)
-        )
+        public = not bridge_signatures(str(target)) if wechat else public_target(target)
+        return (not shared or public) and (not credentials or origin(target) == origin(url))
 
     try:
         response = await SafeHttpClient().get(
@@ -334,19 +335,25 @@ async def _diagnose_rss(source: Source, credentials: dict) -> Diagnosis:
         )
     if code != 200:
         return Diagnosis(f"Feed 返回 HTTP {code}。请检查上游服务状态后重新诊断。")
-    parsed = await asyncio.to_thread(rss.parse_feed, response)
     try:
-        rss.feed_format(parsed)
+        if wechat:
+            count, _ = await asyncio.to_thread(
+                read_bridge_feed, response, str(response.request.url), allow_json=True
+            )
+        else:
+            parsed = await asyncio.to_thread(rss.parse_feed, response)
+            rss.feed_format(parsed)
+            count = len(parsed.entries)
     except AppError:
+        if wechat:
+            return Diagnosis("无法识别公众号 Feed 格式。请核对桥接地址和访问凭据。")
         return Diagnosis(
             "当前地址已无法解析为 RSS 或 Atom。请更新 Feed 地址，或在抓取器工作室配置站点页面。",
             studio_url=(source.site_url or source.feed_url) if not credentials else None,
         )
-    if not parsed.entries:
+    if not count:
         return Diagnosis("Feed 格式有效，当前没有条目。请检查站点是否仍在发布订阅内容。")
-    return Diagnosis(
-        f"Feed 格式有效，返回 {len(parsed.entries)} 条条目。请检查条目链接、正文和近期采集记录。"
-    )
+    return Diagnosis(f"Feed 格式有效，返回 {count} 条条目。请检查条目链接、正文和近期采集记录。")
 
 
 async def _diagnose_search(db: AsyncSession, settings: Settings, source: Source) -> Diagnosis:
@@ -424,7 +431,9 @@ async def diagnose(
             ],
             shared=source.visibility == "shared",
         )
-    elif source.source_type == "rss":
+    elif source.source_type == WECHAT_BRIDGE and source.config_json.get("mode") == "provider":
+        diagnosis = Diagnosis("请核对 Feed ID 或 RSSHub 路由，并让管理员在系统管理中测试桥接服务。")
+    elif source.source_type in ("rss", WECHAT_BRIDGE):
         diagnosis = await _diagnose_rss(source, credentials)
     else:
         diagnosis = await _diagnose_search(db, settings, source)

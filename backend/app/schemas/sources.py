@@ -8,7 +8,7 @@ from pydantic.aliases import AliasChoices
 
 from app.core.ssrf import HOSTNAME, TRANSPORT_HEADERS
 
-SourceType = Literal["rss", "search", "ai_declarative"]
+SourceType = Literal["rss", "search", "ai_declarative", "wechat_bridge"]
 Visibility = Literal["shared", "private"]
 Health = Literal["healthy", "degraded", "failing", "paused"]
 DriftState = Literal["none", "alerting", "repair_proposed"]
@@ -86,13 +86,48 @@ class SearchSourceConfig(WriteModel):
         return sorted(normalized)
 
 
+WechatFeedFormat = Literal["atom", "rss", "json"]
+
+
+class WechatProviderConfig(WriteModel):
+    mode: Literal["provider"]
+    bridge_provider_id: UUID
+    feed_identifier: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")] | None = (
+        None
+    )
+    feed_format: WechatFeedFormat | None = None
+    route_path: str | None = None
+
+    @field_validator("route_path")
+    @classmethod
+    def valid_route(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if (
+            not re.fullmatch(r"/?[A-Za-z0-9_./-]{1,256}", value)
+            or ".." in value
+            or "//" in value
+            or "." in value.split("/")
+        ):
+            raise ValueError("请输入有效的 RSSHub 路由")
+        return value.removeprefix("/")
+
+
+class WechatDirectConfig(WriteModel):
+    mode: Literal["direct_url"]
+
+
+WechatConfig = Annotated[WechatProviderConfig | WechatDirectConfig, Field(discriminator="mode")]
+
+
 class SourceCreate(WriteModel):
-    source_type: Literal["rss", "search"]
+    source_type: Literal["rss", "search", "wechat_bridge"]
     visibility: Visibility = "shared"
     title: Title
     feed_url: Url | None = None
     site_url: Url | None = None
     config_json: SearchSourceConfig | None = None
+    wechat_config: WechatConfig | None = None
     credentials: SourceCredentials | None = None
     fetch_interval_minutes: Interval = 30
     group_id: UUID | None = None
@@ -104,6 +139,7 @@ class SourcePatch(WriteModel):
     feed_url: Url | None = None
     site_url: Url | None = None
     config_json: SearchSourceConfig | None = None
+    wechat_config: WechatConfig | None = None
     credentials: SourceCredentials | None = None
     clear_credentials: bool = False
     fetch_interval_minutes: Interval | None = None

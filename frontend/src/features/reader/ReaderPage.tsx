@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, RefreshCw, Search } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, Link2, RefreshCw, Search } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
@@ -15,6 +15,7 @@ import { Checkbox, Input, Select } from "../../components/ui/Fields";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { useBasket } from "../reports/Basket";
+import { WechatImportDialog } from "../sources/WechatImportDialog";
 import { ArticleTagEditor, ReaderArticleDetail, type UpdateState } from "./ArticleDetails";
 import { ReaderFilterPane } from "./ReaderFilters";
 
@@ -244,6 +245,9 @@ export function ReaderPage({ user }: { user: User }) {
     <header className="reader-header">
       <h1>阅读器</h1>
       <div className="reader-header-actions">
+        <WechatImportDialog userId={user.id} trigger={<Button variant="secondary">
+          <Link2 aria-hidden="true" />导入公众号文章
+        </Button>} />
         {!desktop && <Drawer side="left" open={filterOpen} onOpenChange={setFilterOpen}
           title="筛选与来源" description="按来源、阅读状态或个人标签筛选文章。"
           trigger={<Button ref={filterTrigger} variant="secondary"><Filter aria-hidden="true" />筛选与来源</Button>}>

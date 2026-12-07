@@ -75,8 +75,8 @@ def add_error_handlers(app: FastAPI) -> None:
         # 校验异常可能包含密码原文，仅从受信任的类型与字段位置生成提示。
         fields = {}
         for issue in error.errors():
-            if len(issue["loc"]) == 2 and issue["type"] != "extra_forbidden":
-                field = str(issue["loc"][-1])
+            if len(issue["loc"]) >= 2 and issue["type"] != "extra_forbidden":
+                field = str(issue["loc"][1])
                 fields[field] = VALIDATION_MESSAGES.get(issue["type"], "请检查此字段。")
         return error_response(
             request,

@@ -8,6 +8,7 @@ import {
   formatTime, groupQuery, parseSourceCredentials, providerNames, sourceNames, sourceQuery, sourcesKey,
   type Choice, type FeedCandidate, type Source, type SourceType,
 } from "../../api/sources";
+import { bridgeChoicesQuery, bridgeNames, feedFormats, type BridgeMode, type FeedFormat } from "../../api/wechat";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
@@ -21,6 +22,7 @@ type Draft = {
   visibility: Source["visibility"]; interval: string; paused: boolean;
   group: string; keywords: string; domains: string; provider: string; maxResults: string;
   headers: string; cookies: string; clear: boolean;
+  bridgeMode: BridgeMode; bridgeProvider: string; feedIdentifier: string; feedFormat: FeedFormat | "default"; routePath: string;
 };
 function initialValues(source?: Source, prefill = ""): Draft {
   return {
@@ -31,6 +33,10 @@ function initialValues(source?: Source, prefill = ""): Draft {
     keywords: source?.config_json.keywords ?? "", domains: source?.config_json.site_domains?.join(", ") ?? "",
     provider: source?.config_json.search_provider_id ?? "default",
     maxResults: String(source?.config_json.max_results_per_run ?? 10),
+    bridgeMode: source?.config_json.mode === "direct_url" ? "direct_url" : "provider",
+    bridgeProvider: source?.config_json.bridge_provider_id ?? "",
+    feedIdentifier: source?.config_json.feed_identifier ?? "", feedFormat: source?.config_json.feed_format ?? "default",
+    routePath: source?.config_json.route_path ?? "",
     headers: "", cookies: "", clear: false,
   };
 }
@@ -47,6 +53,11 @@ export function SourceEditor({ user }: { user: User }) {
     </div>
   );
   if (source.data?.visibility === "shared" && user.role !== "admin") return <PermissionPage />;
+  if (source.data?.config_json.mode === "single_import") return (
+    <div className="content"><Card><EmptyState icon={Radio} heading="h1" title="公众号单篇导入"
+      description="分组和全文翻译可在该信息源的订阅设置中调整。"
+      action={<Link className="button" data-variant="secondary" to="/sources">返回信息源</Link>} /></Card></div>
+  );
   const prefill = id ? "" : params.get("url") ?? "";
   return <Editor key={id ?? prefill} user={user} source={source.data} prefill={prefill} />;
 }
@@ -68,6 +79,9 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
   const [showVersions, setShowVersions] = useState(false);
   const versionsAction = useRef<HTMLButtonElement>(null);
   const declarative = draft.kind === "ai_declarative";
+  const wechat = draft.kind === "wechat_bridge";
+  const managed = wechat && draft.bridgeMode === "provider";
+  const needsCredentials = draft.kind === "rss" || (wechat && !managed) || (declarative && source?.visibility === "private");
   const credentials = () => parseSourceCredentials({ headers: draft.headers, cookies: draft.cookies });
   const allowed = useRef(false);
   const isDirty = Object.keys(draft).some((field) => draft[field as keyof Draft] !== initial[field as keyof Draft]);
@@ -85,6 +99,16 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
     enabled: draft.kind === "search",
     retry: false,
   });
+  const bridges = useQuery({ ...bridgeChoicesQuery(user.id), enabled: managed });
+  const bridgeId = draft.bridgeProvider || bridges.data?.find((item) => item.is_default)?.id || "";
+  const bridgeType = bridges.data?.find((item) => item.id === bridgeId)?.provider_type
+    ?? (source?.config_json.route_path ? "rsshub" : "wewe_rss");
+  const bridgeOptions = (bridges.data ?? []).map((item) => ({
+    value: item.id, label: item.name + " · " + bridgeNames[item.provider_type],
+  }));
+  if (bridgeId && !bridgeOptions.some(({ value }) => value === bridgeId)) {
+    bridgeOptions.push({ value: bridgeId, label: "当前桥接服务不可用" });
+  }
 
   function change<K extends keyof Draft>(field: K, value: Draft[K], fieldError: string = field) {
     setDraft((old) => ({ ...old, [field]: value }));
@@ -129,6 +153,14 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
     try {
       const searchChanged = !source || (["keywords", "domains", "provider", "maxResults"] as const)
         .some((field) => draft[field] !== initial[field]);
+      const bridgeChanged = !source || (["bridgeMode", "bridgeProvider", "feedIdentifier", "feedFormat", "routePath"] as const)
+        .some((field) => draft[field] !== initial[field]);
+      const wechatConfig = managed ? {
+        mode: "provider", bridge_provider_id: bridgeId,
+        ...(bridgeType === "wewe_rss" ? {
+          feed_identifier: draft.feedIdentifier.trim(), feed_format: draft.feedFormat === "default" ? undefined : draft.feedFormat,
+        } : { route_path: draft.routePath.trim() }),
+      } : { mode: "direct_url" };
       const body = {
         ...(source ? {} : { source_type: draft.kind, group_id: draft.group === "none" ? null : draft.group }),
         title: draft.title.trim(), visibility: draft.visibility,
@@ -138,6 +170,11 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
           feed_url: draft.feed.trim() || undefined,
           credentials: draft.clear ? undefined : credentials(),
           ...(draft.site !== initial.site ? { site_url: draft.site.trim() || null } : {}),
+        } : wechat ? {
+          wechat_config: bridgeChanged ? wechatConfig : undefined,
+          ...(managed ? {} : {
+            feed_url: draft.feed.trim() || undefined, credentials: draft.clear ? undefined : credentials(),
+          }),
         } : declarative ? { credentials: draft.clear ? undefined : credentials() } : searchChanged ? {
           config_json: {
             keywords: draft.keywords.trim(), site_domains: draft.domains.split(/[,，\s]+/).filter(Boolean),
@@ -174,7 +211,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
       <header className="content source-form-header">
         <Link to="/sources" className="inline-link"><ArrowLeft aria-hidden="true" />返回信息源</Link>
         <h1>{source ? "编辑信息源" : "新增信息源"}</h1>
-        <p className="muted">{source ? "管理采集周期和来源设置。" : "订阅 RSS、Atom 或定时网页搜索。"}</p>
+        <p className="muted">{source ? "管理采集周期和来源设置。" : "订阅 RSS、Atom、微信公众号或定时网页搜索。"}</p>
       </header>
       <div className="source-form-scroll">
         <div className="content source-form-fields">
@@ -184,7 +221,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
             {!source && <Field label="来源类型">
               {(props) => <Select {...props} value={draft.kind}
                 onValueChange={(kind) => change("kind", kind as SourceType)}
-                options={(["rss", "search"] as const).map((value) => ({ value, label: sourceNames[value] }))} />}
+                options={(["rss", "search", "wechat_bridge"] as const).map((value) => ({ value, label: sourceNames[value] }))} />}
             </Field>}
             <Field label="名称" required error={errors.title}>
               {(props) => <Input {...props} required maxLength={255} value={draft.title}
@@ -241,6 +278,52 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
                   onChange={(event) => change("site", event.target.value, "site_url")} />}
               </Field>
             </section>
+          ) : wechat ? (
+            <section className="source-fieldset" aria-labelledby="wechat-settings">
+              <h2 id="wechat-settings"><Radio aria-hidden="true" />微信公众号</h2>
+              <Field label="接入方式">
+                {(props) => <Select {...props} value={draft.bridgeMode} options={[
+                  { value: "provider", label: "管理员托管桥接" },
+                  { value: "direct_url", label: "直填公开桥接地址" },
+                ]} onValueChange={(value) => change("bridgeMode", value as BridgeMode)} />}
+              </Field>
+              {managed ? <>
+                <Field label="桥接服务" required error={bridges.isError ? errorMessage(bridges.error) : errors.wechat_config}
+                  help={bridges.data?.length === 0 ? "暂无启用的桥接服务，可切换为直填地址。" : undefined}>
+                  {(props) => <Select {...props} value={bridgeId} required disabled={!bridgeOptions.length}
+                    placeholder={bridges.isPending ? "正在读取桥接服务…" : "选择桥接服务"} options={bridgeOptions}
+                    onValueChange={(value) => change("bridgeProvider", value)} />}
+                </Field>
+                {bridges.isError && <div className="source-actions">
+                  <Button variant="secondary" onClick={() => void bridges.refetch()}>重试读取服务</Button>
+                </div>}
+                {bridges.data?.length === 0 && user.role === "admin" &&
+                  <Link className="inline-link" to="/admin?tab=wechat-bridges">配置公众号桥接服务</Link>}
+                {bridgeId && bridgeType === "wewe_rss" && <>
+                  <Field label="WeWe-RSS Feed ID" required help="例如 MP_WXS_123456，或 all 获取全部订阅。"
+                    error={errors.wechat_config}>
+                    {(props) => <Input {...props} required maxLength={128}
+                      value={draft.feedIdentifier} onChange={(event) => change("feedIdentifier", event.target.value, "wechat_config")} />}
+                  </Field>
+                  <Field label="Feed 格式">
+                    {(props) => <Select {...props} value={draft.feedFormat} options={[{ value: "default", label: "使用服务默认格式" }, ...feedFormats]}
+                      onValueChange={(value) => change("feedFormat", value as Draft["feedFormat"])} />}
+                  </Field>
+                </>}
+                {bridgeId && bridgeType === "rsshub" && <Field label="RSSHub 路由" required
+                  help="填写相对路由，例如 wechat/mp/msgalbum/账号标识/专辑编号。" error={errors.wechat_config}>
+                  {(props) => <Input {...props} required maxLength={257} value={draft.routePath}
+                    onChange={(event) => change("routePath", event.target.value, "wechat_config")} />}
+                </Field>}
+              </> : <Field label="桥接 Feed 地址" required={source?.config_json.mode !== "direct_url" || !!source.feed_url}
+                help={source?.config_json.mode === "direct_url" && !source.feed_url
+                  ? "已加密保存。留空时使用原地址。" : "使用公网 HTTPS 的 WeWe-RSS 或 RSSHub Feed 地址。"}
+                error={errors.feed_url}>
+                {(props) => <Input {...props} type="url" inputMode="url" value={draft.feed} maxLength={2048}
+                  required={source?.config_json.mode !== "direct_url" || !!source.feed_url}
+                  onChange={(event) => change("feed", event.target.value, "feed_url")} />}
+              </Field>}
+            </section>
           ) : declarative && source ? (
             <section className="source-fieldset" aria-labelledby="scraper-settings">
               <h2 id="scraper-settings"><Sparkles aria-hidden="true" />AI 声明式抓取器</h2>
@@ -274,7 +357,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
               </Field>
             </section>
           )}
-          {(draft.kind === "rss" || (declarative && source?.visibility === "private")) && <section className="source-fieldset" aria-labelledby="feed-credentials">
+          {needsCredentials && <section className="source-fieldset" aria-labelledby="feed-credentials">
             <h2 id="feed-credentials">访问凭据</h2>
             <p className="muted">{source?.credential_configured
               ? "已配置 · 更新于 " + formatTime(source.credential_updated_at) : "无需认证时可以留空。"}</p>
@@ -294,7 +377,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
       </div>
       <div className="form-actions source-form-footer">
         <Link to="/sources" className="button" data-variant="secondary">取消</Link>
-        <Button type="submit" loading={saving} loadingLabel="正在保存…" disabled={discovering}>保存</Button>
+        <Button type="submit" loading={saving} loadingLabel="正在保存…" disabled={discovering || (managed && !bridgeId)}>保存</Button>
       </div>
       <Dialog open={protect.state === "blocked"} title="离开编辑页？" description="这次填写的内容尚未保存。"
         onOpenChange={(open) => { if (!open && protect.state === "blocked") protect.reset(); }}>

@@ -6,12 +6,15 @@
 
 名字源于 17 世纪初欧洲最早的印刷新闻简报 *Coranto*（*currents of news*，现代 *Gazette* 的前身），中文取自中国历史上汇总多方讯息、供决策者阅览的「邸报」。
 
-> 当前状态为 **Phase 1 MVP**。完整规划见 [`docs/plan.md`](./docs/plan.md)。
+> 主分支已实现 **Phase 2**。正式镜像版本见 [GitHub Releases](https://github.com/CosmoGao/coranto/releases)，完整规划见 [`docs/plan.md`](./docs/plan.md)。
 
 ## 核心特性
 
 - 公开源共享抓取与基础加工。私有源、订阅分组、个人标签、阅读状态、提示词模板和报告按用户隔离。
 - 支持 RSS / Atom 自动发现、OPML 导入导出和正文抽取，以及通过可插拔 Provider 配置网页搜索源。
+- 在 AI 抓取器工作室用自然语言创建声明式采集规则。试跑预览和对话微调后保存为定时采集源，规则可查看历史版本并回滚。
+- 「信息源」和「情报大屏」展示连续失败、连续空结果和解析率下降等告警。可一键诊断声明式规则，比较新旧规则和样本后确认修复。
+- 微信公众号可通过 WeWe-RSS 或 RSSHub 定时订阅，也可从「信息源」或「阅读器」导入单篇分享链接。单篇文章自动去重并进入私有订阅的 AI 加工流程。
 - 异步生成标题译文、摘要、要点、建议标签和重要度评分。全文双语精翻可按需触发，也可按订阅启用自动精翻。
 - 阅读器支持双语对照、快捷键和批量阅读状态管理。情报大屏提供分栏卡片墙、增量情报流、热门标签趋势和信息源健康状态。
 - 报告工作台支持组合筛选、持久化选材篮、四套系统模板与个人模板。报告正文通过 SSE 流式生成，支持行内引用核验、历史快照归档和 Markdown 导出。
@@ -32,7 +35,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。`v0.1.0` 通过发版核验后即可选用。首次试用可在正式镜像发布后使用默认的 `latest`。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`，`web` 使用 `ghcr.io/cosmogao/coranto-web`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
+生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。可从源码构建试用 Phase 2 功能，正式镜像以发布记录为准。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`，`web` 使用 `ghcr.io/cosmogao/coranto-web`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
 
 ```bash
 docker compose up -d --wait
@@ -62,6 +65,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_SECRET_KEY_PREVIOUS` | 可选，平时留空。轮换时填入上一把密钥，仅用于解密旧凭据。 |
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
+| `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
 | `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
 
 ## Zoraxy / Nginx HTTPS 反向代理
@@ -71,9 +75,17 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 3. 将 `CORANTO_ALLOWED_ORIGINS` 设置为浏览器的完整 HTTPS 来源，仅填写协议、主机与非默认端口。标准 `443` 端口用 `https://coranto.example.com`，端口 `5443` 用 `https://coranto.example.com:5443`。设置 `CORANTO_COOKIE_SECURE=true`，并通过 HTTPS 入口测试登录和后续操作。
 4. 报告的 `GET /api/v1/reports/{id}/stream` 使用 SSE。上游各层应关闭该路径的响应缓冲和缓存，留足读取超时以使事件持续送达。Nginx 可对该路径使用 `proxy_buffering off;`、`proxy_cache off;`、`gzip off;` 和 `proxy_read_timeout 600s;`，其中 `600s` 是两次读取之间允许的空闲时间，与内置 Web 代理配置一致。通过实际 HTTPS 入口生成报告，确认事件陆续到达直至完成。 [内置 Web 代理配置](./docker/nginx.conf) · [Nginx 读取超时文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
 
+## 订阅和导入微信公众号文章
+
+1. 管理员在「系统管理 → 公众号桥接配置」新增并测试桥接服务。为内网或自定义端口的端点配置 `CORANTO_BRIDGE_HOST_ALLOWLIST`，确保 Backend 和 Worker 均能解析并访问相应服务。桥接凭据保存后可替换或清空。 [WeWe-RSS](https://github.com/cooderl/wewe-rss) · [RSSHub](https://github.com/DIYgod/RSSHub)
+2. 在「信息源 → 新增信息源」选择「微信公众号」。选用托管服务时填写 WeWe-RSS 的 Feed ID（例如 `MP_WXS_123456` 或 `all`）或 RSSHub 的相对路由。也可以直填公网 HTTPS Feed 地址。含签名或访问凭据的直填源会自动设为私有。
+3. 在「信息源」或「阅读器」选择「导入公众号文章」，粘贴 `mp.weixin.qq.com` 分享链接。系统异步提取正文，按链接与正文去重，并用导入者的日配额执行 AI 加工。
+
+托管 Feed 请求及其重定向限制在配置的同源范围内。直填 Feed、条目正文和单篇导入使用公网访问策略。两种策略始终阻断链路本地和云元数据地址。模型和搜索服务使用独立的 `CORANTO_PROVIDER_HOST_ALLOWLIST`。
+
 ## 从文章生成报告
 
-1. 在「信息源」中订阅 RSS / Atom 或添加网页搜索源。首批文章入库后，在桌面阅读器详情按 `B`，也可在文章详情或情报大屏中点击「加入选材篮」。
+1. 添加信息源或导入文章。文章入库后，在桌面阅读器详情按 `B`，也可在文章详情或情报大屏中点击「加入选材篮」。
 2. 打开「选材与报告」。可组合标签交集、并集及排除条件、日期、来源、关键词和阅读状态。每次筛选后可批量追加当前结果中的文章，已选内容随账号保存。选材篮默认上限为 200 篇，可用 `CORANTO_BASKET_LIMIT` 调整。
 3. 选择提示词模板并按需追加临时要求，或仅使用临时要求生成报告。文章超过 15 篇或超出素材预算时，系统自动分批提炼并综合全部批次。界面展示分批进度，也可取消生成。
 4. 点击正文中的 `[1]` 查看文章标题、来源和摘要，再跳转站内原文。「历史报告归档」保留当时使用的模板与文章快照，原文移除后仍可查看引用信息和导出 Markdown。

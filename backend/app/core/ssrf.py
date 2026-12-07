@@ -147,27 +147,34 @@ class SafeHttpClient:
     timeout = httpx.Timeout(20, connect=10)
 
     def __init__(self) -> None:
-        self._provider_hosts: frozenset[str] = frozenset()
+        self._local_hosts: frozenset[str] = frozenset()
 
     @classmethod
     def for_provider(cls, settings: Settings) -> "SafeHttpClient":
         """仅在已鉴权的管理员 Provider 配置或 Worker 调用中使用。"""
+        return cls._with_local_hosts(settings.coranto_provider_host_allowlist)
+
+    @classmethod
+    def for_bridge(cls, settings: Settings) -> "SafeHttpClient":
+        """仅用于管理员托管的公众号桥接 Feed 和连通测试。"""
+        return cls._with_local_hosts(settings.coranto_bridge_host_allowlist)
+
+    @classmethod
+    def _with_local_hosts(cls, allowlist: str) -> "SafeHttpClient":
         client = cls()
-        client._provider_hosts = frozenset(
-            _host_key(host.strip())
-            for host in settings.coranto_provider_host_allowlist.split(",")
-            if host.strip()
+        client._local_hosts = frozenset(
+            _host_key(host.strip()) for host in allowlist.split(",") if host.strip()
         )
         return client
 
     def validate_url(self, url: str) -> httpx.URL:
-        return validate_http_url(url, self._provider_hosts)
+        return validate_http_url(url, self._local_hosts)
 
     async def validate_target(self, url: httpx.URL) -> tuple[Address, ...]:
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
         host = url.raw_host.decode()
         addresses = tuple(_normalized_address(ip) for ip in await _resolve(host, port))
-        allow_local = _host_key(host) in self._provider_hosts
+        allow_local = _host_key(host) in self._local_hosts
         if not addresses or any(not _allowed(address, allow_local) for address in addresses):
             raise _blocked()
         return addresses

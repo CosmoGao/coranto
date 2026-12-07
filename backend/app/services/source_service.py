@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -12,6 +13,7 @@ from app.core.config import Settings
 from app.core.crypto import CredentialCipher, CredentialDecryptionError, credential_aad
 from app.core.errors import AppError
 from app.core.security import Identity
+from app.core.ssrf import SafeHttpClient
 from app.models.accounts import User
 from app.models.sources import (
     ACTIVE_DRIFT_STATUSES,
@@ -29,6 +31,8 @@ from app.schemas.sources import (
     SourcePatch,
     SourceView,
     SubscriptionView,
+    WechatConfig,
+    WechatProviderConfig,
 )
 from app.services.ingest.urls import (
     SecretRedactor,
@@ -38,12 +42,14 @@ from app.services.ingest.urls import (
     normalized_url,
     sensitive_params,
 )
+from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE, bridge_signatures, managed_path
 from app.services.search_provider_service import PROVIDER_LOCK, enabled_provider
+from app.services.wechat_bridge_service import BRIDGE_LOCK, enabled_bridge
 
 SHARED_INDEX = text("visibility = 'shared' AND deleted_at IS NULL")
 PRIVATE_INDEX = text("visibility = 'private' AND deleted_at IS NULL")
 LIVE_SUB = Subscription.deleted_at.is_(None)
-SOURCE_TYPES = ("rss", "search", "ai_declarative")
+SOURCE_TYPES = ("rss", "search", "ai_declarative", WECHAT_BRIDGE)
 FETCH_JOB_TYPES = tuple(f"fetch_{kind}" for kind in SOURCE_TYPES)
 
 
@@ -87,16 +93,21 @@ def _source_parameters(
     for key, raw in urls.items():
         url = content_url(raw) if raw is not None else None
         display_urls[key] = url
-        if url and sensitive_params(url):
+        if url and (bridge_signatures(url) if kind == WECHAT_BRIDGE else sensitive_params(url)):
             stored_credentials[key] = url
             display_urls[key] = None
-    if kind == "rss":
+    if kind == WECHAT_BRIDGE and config.get("mode") == "provider":
+        if any(urls.values()) or credentials:
+            raise AppError(422, "VALIDATION_ERROR", "托管桥接源使用管理员配置的地址和凭据。")
+        target = config.get("route_path") or f"{config['feed_identifier']}.{config['feed_format']}"
+        locator = f"wechat:provider:{config['bridge_provider_id']}:{target}"
+    elif kind in ("rss", WECHAT_BRIDGE):
         feed_url = stored_credentials.get("feed_url") or display_urls.get("feed_url")
-        if not feed_url or config:
+        if not feed_url or (kind == "rss" and config):
             raise AppError(
                 422,
                 "VALIDATION_ERROR",
-                "RSS/Atom 源需要 Feed 地址。",
+                "请填写 Feed 地址。",
                 details={"fields": {"feed_url": "请填写有效的 Feed 地址。"}},
             )
         # 专用签名 URL 的参数顺序和追踪字段也可能参与签名。
@@ -126,6 +137,31 @@ def _source_parameters(
         },
         stored_credentials,
     )
+
+
+async def _prepare_wechat_config(db: AsyncSession, config: WechatConfig | None) -> dict:
+    if config is None:
+        raise AppError(422, "VALIDATION_ERROR", "请选择公众号桥接接入方式。")
+    if isinstance(config, WechatProviderConfig):
+        provider = await enabled_bridge(db, config.bridge_provider_id)
+        if provider.provider_type == "wewe_rss" and config.feed_format is None:
+            config = config.model_copy(
+                update={"feed_format": provider.config_json.get("feed_format", "atom")}
+            )
+        managed_path(config, provider.provider_type)
+    return config.model_dump(mode="json", exclude_none=True)
+
+
+async def _validate_direct_bridge(url: str) -> None:
+    client = SafeHttpClient()
+    target = client.validate_url(url)
+    if target.scheme != "https":
+        raise AppError(400, "SSRF_BLOCKED", "直填公众号桥接地址须使用公网 HTTPS。")
+    try:
+        async with asyncio.timeout(client.total_timeout):
+            await client.validate_target(target)
+    except TimeoutError:
+        raise AppError(502, "PROVIDER_UNAVAILABLE", "验证桥接地址时解析超时。") from None
 
 
 def live_subscription(source_id, user_id: UUID | None = None):
@@ -316,6 +352,7 @@ async def _insert_source(
     interval: int,
     *,
     source_id: UUID | None = None,
+    paused: bool = False,
 ) -> tuple[Source, bool]:
     private = values["visibility"] == "private"
     now = datetime.now(UTC)
@@ -331,7 +368,8 @@ async def _insert_source(
             source_type=kind,
             created_by_user_id=user_id,
             fetch_interval_minutes=interval,
-            next_fetch_at=now,
+            health_status="paused" if paused else "healthy",
+            next_fetch_at=None if paused else now,
             encrypted_credentials=_seal(settings, source_id, credentials),
             credential_updated_at=now if credentials else None,
         )
@@ -364,18 +402,30 @@ async def subscribe_source(
     """订阅冲突仅复用现有记录。公共源的标题和抓取配置由管理员统一维护。"""
     if data.group_id:
         await require_group(db, user_id, data.group_id)
+    if data.wechat_config is not None and data.source_type != WECHAT_BRIDGE:
+        raise AppError(422, "VALIDATION_ERROR", "公众号桥接配置仅用于微信公众号源。")
+    config = {}
     if data.config_json is not None:
+        if data.source_type != "search":
+            raise AppError(422, "VALIDATION_ERROR", "搜索配置仅用于网页搜索源。")
         await db.execute(PROVIDER_LOCK)
         await enabled_provider(db, data.config_json.search_provider_id)
+        config = data.config_json.model_dump(mode="json")
+    if data.source_type == WECHAT_BRIDGE:
+        if isinstance(data.wechat_config, WechatProviderConfig):
+            await db.execute(BRIDGE_LOCK)
+        config = await _prepare_wechat_config(db, data.wechat_config)
     values, credentials = _source_parameters(
         user_id,
         data.source_type,
         data.visibility,
         data.title,
-        data.config_json.model_dump(mode="json") if data.config_json else {},
+        config,
         {"feed_url": data.feed_url, "site_url": data.site_url},
         data.credentials.values_for_storage() if data.credentials else {},
     )
+    if config.get("mode") == "direct_url":
+        await _validate_direct_bridge(credentials.get("feed_url") or values["feed_url"])
     source, _ = await _insert_source(
         db, user_id, settings, data.source_type, values, credentials, data.fetch_interval_minutes
     )
@@ -420,11 +470,22 @@ async def patch_source(
     # Provider 的删除与搜索源写入按固定顺序取锁。
     if data.config_json is not None:
         await db.execute(PROVIDER_LOCK)
+    if isinstance(data.wechat_config, WechatProviderConfig):
+        await db.execute(BRIDGE_LOCK)
     user = identity.user
     source, subscription = await require_source(db, user.id, source_id, lock=True)
+    wechat = source.source_type == WECHAT_BRIDGE
+    if not wechat and data.wechat_config is not None:
+        raise AppError(422, "VALIDATION_ERROR", "公众号桥接配置仅用于微信公众号源。")
+    if wechat and source.config_json.get("mode") == SINGLE_IMPORT:
+        raise AppError(409, "CONFLICT", "单篇导入源可在订阅设置中管理分组和全文翻译。")
+    if wechat and source.visibility == "shared" and user.role != "admin":
+        raise AppError(403, "FORBIDDEN", "公共信息源的采集设置由管理员维护。")
     if source.source_type == "ai_declarative":
         _patch_declarative(source, subscription, user, settings, data)
         return source, subscription
+    if data.config_json is not None and source.source_type != "search":
+        raise AppError(422, "VALIDATION_ERROR", "搜索配置仅用于网页搜索源。")
     current = source_credentials(source, settings)
     if data.clear_credentials and data.credentials:
         raise AppError(422, "VALIDATION_ERROR", "请在替换和清空凭据中选择一项。")
@@ -441,15 +502,29 @@ async def patch_source(
             else current.get("site_url") or source.site_url
         ),
     }
+    config = source.config_json
+    if data.config_json is not None:
+        config = data.config_json.model_dump(mode="json")
+    if data.wechat_config is not None:
+        config = await _prepare_wechat_config(db, data.wechat_config)
+    if config.get("mode") == "provider":
+        # 切换为托管模式时清除旧直填地址与凭据。新输入仍按托管模式校验。
+        urls = {"feed_url": data.feed_url, "site_url": data.site_url}
+        credentials = data.credentials.values_for_storage() if data.credentials else {}
     values, credentials = _source_parameters(
         user.id,
         source.source_type,
         "private" if source.visibility == "private" else data.visibility or source.visibility,
         data.title or source.title,
-        data.config_json.model_dump(mode="json") if data.config_json else source.config_json,
+        config,
         urls,
         credentials,
     )
+    if config.get("mode") == "direct_url":
+        old_url = current.get("feed_url") or source.feed_url
+        direct_url = credentials.get("feed_url") or values["feed_url"]
+        if old_url != direct_url:
+            await _validate_direct_bridge(direct_url)
     interval = data.fetch_interval_minutes or source.fetch_interval_minutes
     if source.visibility == "shared" and values["visibility"] == "shared" and user.role != "admin":
         raise AppError(403, "FORBIDDEN", "公共信息源的采集设置由管理员维护。")

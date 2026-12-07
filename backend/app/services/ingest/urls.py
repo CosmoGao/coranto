@@ -13,7 +13,7 @@ SENSITIVE_QUERY = re.compile(r"token|key|secret|auth|sig|pass|cookie|session|cre
 TRACKING = {"fbclid", "gclid", "spm", "ref", "from", "igshid", "mc_cid", "mc_eid", "msclkid"}
 
 
-def sensitive_params(url: str | httpx.URL) -> list[str]:
+def sensitive_params(url: str | httpx.URL, *, include_code: bool = False) -> list[str]:
     try:
         query = urlsplit(str(url)).query
     except ValueError:
@@ -21,7 +21,7 @@ def sensitive_params(url: str | httpx.URL) -> list[str]:
     return [
         value
         for key, value in parse_qsl(query, keep_blank_values=True)
-        if SENSITIVE_QUERY.search(key)
+        if SENSITIVE_QUERY.search(key) or (include_code and key.lower() == "code")
     ]
 
 
@@ -132,7 +132,7 @@ def credential_values(data: dict) -> list[str]:
     values = [
         *headers.values(),
         *data.get("cookies", {}).values(),
-        *sensitive_params(data.get("feed_url", "")),
+        *sensitive_params(data.get("feed_url", ""), include_code=True),
         *sensitive_params(data.get("site_url", "")),
         *sensitive_params(data.get("entry_url", "")),
         *data.get("redirect_secrets", []),

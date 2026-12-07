@@ -6,12 +6,15 @@
 
 Named after the 17th-century *coranto* (*currents of news*, the direct forerunner of the modern *gazette*) and paired with the Chinese name **邸报** (*Dibao*, historical curated news dispatches for decision-makers).
 
-> The **Phase 1 MVP** is available. See [`docs/plan.md`](./docs/plan.md) for the full plan.
+> Phase 2 is implemented on the main branch. See [GitHub Releases](https://github.com/CosmoGao/coranto/releases) for released images and [`docs/plan.md`](./docs/plan.md) for the full plan.
 
 ## Core Features
 
 - Public sources share fetching and baseline enrichment. Private sources, subscription groups, personal tags, reading states, prompt templates, and reports are isolated per user.
 - RSS and Atom support feed discovery, OPML import and export, and full-text extraction. Search sources use configurable providers.
+- Build declarative scrapers from natural-language instructions in the AI Scraper Studio. Preview results, refine the rules in conversation, save a scheduled source, and roll back to an earlier rule version.
+- Sources and the Intelligence Wall surface consecutive failures, empty results, and drops in parsing rates. For declarative scrapers, run a diagnosis and review the proposed rule changes and preview samples before applying a repair.
+- Follow WeChat Official Accounts through WeWe-RSS or RSSHub, or import a single shared article from Sources or Reader. Imported articles are deduplicated, stored in a private subscription, and sent to AI enrichment.
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
 - The report workbench combines filters, a persistent selection basket, four built-in templates, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
@@ -32,7 +35,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-In production, pin `CORANTO_VERSION` to a published and verified release tag. Use `v0.1.0` once that release has passed verification. For a first trial, use the default `latest` once release images are published. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`, and `web` uses `ghcr.io/cosmogao/coranto-web`. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
+In production, pin `CORANTO_VERSION` to a published and verified release tag. Build from source to try Phase 2 features and check GitHub Releases for published images. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`, and `web` uses `ghcr.io/cosmogao/coranto-web`. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
 
 ```bash
 docker compose up -d --wait
@@ -62,6 +65,7 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 | `CORANTO_SECRET_KEY_PREVIOUS` | Optional. Leave blank in normal operation. During rotation, set it to the previous key for decrypting existing credentials. |
 | `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
 | `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
+| `CORANTO_BRIDGE_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for administrator-managed WeChat bridges, for example `wewe-rss,rsshub`. Matching hosts may use private addresses and custom ports. |
 | `CORANTO_ENV`, `TZ` | Default to `production` and `Asia/Shanghai`. Daily token quotas still use UTC days. |
 
 ## HTTPS Reverse Proxy with Zoraxy or Nginx
@@ -71,9 +75,17 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 3. Set `CORANTO_ALLOWED_ORIGINS` to the browser's full HTTPS origin using only the scheme, host, and any non-default port. Use `https://coranto.example.com` for standard port `443` and `https://coranto.example.com:5443` for port `5443`. Set `CORANTO_COOKIE_SECURE=true`, then test sign-in and subsequent actions through the HTTPS entry point.
 4. Report generation uses SSE at `GET /api/v1/reports/{id}/stream`. Disable response buffering and caching for this path at every upstream proxy, and allow enough read time for events to continue arriving. For this path, Nginx can use `proxy_buffering off;`, `proxy_cache off;`, `gzip off;`, and `proxy_read_timeout 600s;`. The `600s` limit applies between successive reads and matches the bundled Web proxy. Generate a report through the actual HTTPS entry point and confirm that events arrive incrementally until completion. [Bundled Web proxy configuration](./docker/nginx.conf) · [Nginx read timeout documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
 
+## Follow WeChat Official Accounts and Import Articles
+
+1. In System Administration, open WeChat Bridge Configuration to add and test a bridge. For internal endpoints or custom ports, set `CORANTO_BRIDGE_HOST_ALLOWLIST` and make sure both Backend and Worker can resolve and reach the service. Saved credentials can be replaced or cleared. [WeWe-RSS](https://github.com/cooderl/wewe-rss) · [RSSHub](https://github.com/DIYgod/RSSHub)
+2. In Sources, create a WeChat Official Account source. For a managed bridge, enter a WeWe-RSS feed ID such as `MP_WXS_123456` or `all`, or enter a relative RSSHub route. You can also enter a public HTTPS feed URL directly. A signed URL or private credentials make that source private automatically.
+3. In Sources or Reader, choose Import WeChat Article and paste an `mp.weixin.qq.com` share link. Coranto extracts the article asynchronously, deduplicates by URL and body, and runs AI enrichment against your daily quota.
+
+Managed feed requests and redirects stay on the configured origin. Direct feeds, article fetches, and single-article imports use the public-network policy. Both policies block link-local and cloud metadata addresses. LLM and search services use their own `CORANTO_PROVIDER_HOST_ALLOWLIST`.
+
 ## Generate a Report
 
-1. Add an RSS, Atom, or search source. After ingestion, press `B` with an open article in the desktop Reader or use the basket action on the article or the Intelligence Wall.
+1. Add a source or import an article. After ingestion, press `B` with an open article in the desktop Reader or use the basket action on the article or the Intelligence Wall.
 2. Open Selection and Reports. Combine required, optional, and excluded tags with date, source, keyword, and reading-state filters. Add selected results to the same basket across searches. The basket persists per account and defaults to 200 articles. Set `CORANTO_BASKET_LIMIT` to change the limit.
 3. Choose a prompt template and optionally add instructions, or generate using instructions alone. Reports with more than 15 articles or material over the context budget automatically summarize batches and synthesize the full set. You can see progress and cancel generation.
 4. Open an inline citation such as `[1]` to inspect its title, source, and summary and jump to the article. Report History preserves the original template and article snapshots. Citations and Markdown exports stay available after an article is removed.
