@@ -8,7 +8,7 @@ import { formatTime, sourcesKey, type Health } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
-import { PreviewSamples, SpecCode } from "./SpecPreviewPanel";
+import { PreviewSamples, RenderPlan, SpecCode } from "./SpecPreviewPanel";
 import "./scraper.css";
 
 const ORIGINS: Record<SpecVersion["origin"], string> = {
@@ -95,6 +95,7 @@ export function SpecVersionsDrawer({ sourceId, name, healthStatus, userId, canRo
           <p className="muted">{ORIGINS[version.origin]} · <time dateTime={version.created_at}>{formatTime(version.created_at)}</time>
             {version.parent_version !== null && ` · 源自 v${version.parent_version}`}</p>
           <p>{version.change_summary || "—"}</p>
+          <RenderPlan spec={version.spec_json} />
           <SpecCode spec={version.spec_json} />
           {!version.is_active && active && <details className="studio-details">
             <summary>与当前版本对比</summary><SpecComparison active={active.spec_json} chosen={version.spec_json} />

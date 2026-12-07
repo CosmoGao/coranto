@@ -31,7 +31,10 @@
   background: var(--color-warning-subtle);
   color: var(--color-warning-on-subtle);
 }
-.studio-notice svg { flex: none; margin-top: var(--space-1); }
+.studio-notice-content { min-width: 0; display: grid; justify-items: start; gap: var(--space-2); }
+.studio-panel > .badge { justify-self: start; }
+.studio-render-plan ol { margin-block: var(--space-2); padding-inline-start: var(--space-5); }
+.studio-notice > svg { flex: none; margin-top: var(--space-1); }
 .studio-turns, .studio-samples, .studio-version-list, .studio-feeds {
   list-style: none;
   display: grid;

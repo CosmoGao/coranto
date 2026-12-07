@@ -35,3 +35,7 @@ services:
       - ./docs/frontend-standard/tokens.css:/workspace/docs/frontend-standard/tokens.css:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1/api/v1/healthz').then(r=>{if(!r.ok)process.exitCode=1})"]
+  sandbox:
+    image: ${COMPOSE_PROJECT_NAME:-coranto}-sandbox:local
+    build:
+      context: ./sandbox

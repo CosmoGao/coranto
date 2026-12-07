@@ -28,6 +28,12 @@ HTML_SPEC = {
     "detail_fetch": {"enabled": True, "body_selector": "main .article-body"},
 }
 
+SANDBOX_SPEC = {
+    **HTML_SPEC,
+    "mode": "playwright_html",
+    "render": {"actions": [{"type": "click", "selector": "button.show-more"}]},
+}
+
 
 class StudioNetwork:
     def __init__(self, monkeypatch):

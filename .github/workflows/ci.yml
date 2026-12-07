@@ -73,6 +73,22 @@ jobs:
       - run: uv run --locked alembic upgrade head
       - run: uv run --locked pytest -v
 
+  sandbox-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sandbox
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.7"
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked playwright install --with-deps --only-shell chromium
+      - run: uv run --locked pytest -v
+
   frontend-ci:
     runs-on: ubuntu-latest
     defaults:
@@ -95,17 +111,47 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: 校验生产、源码构建和热更新 Compose 配置
+      - name: 校验生产、源码构建和热更新 Compose 配置及沙箱隔离
         run: |
-          docker compose --env-file .env.example config >/dev/null
-          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.build.yml config >/dev/null
-          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.dev.yml config >/dev/null
-      - name: 构建并验证双镜像
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          expected_networks = {
+              "postgres": {"internal"}, "redis": {"internal"}, "web": {"internal"},
+              "backend": {"internal", "sandbox_net"}, "worker": {"internal", "sandbox_net"},
+              "sandbox": {"sandbox_net"},
+          }
+          for override in ([], ["-f", "docker-compose.build.yml"], ["-f", "docker-compose.dev.yml"]):
+              config = subprocess.check_output([
+                  "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+                  *override, "config", "--format", "json",
+              ])
+              services = json.loads(config)["services"]
+              for name, networks in expected_networks.items():
+                  assert set(services[name]["networks"]) == networks, name
+              sandbox = services["sandbox"]
+              assert set(sandbox["environment"]) == {
+                  "CORANTO_SANDBOX_TOKEN", "CORANTO_SANDBOX_MAX_CONCURRENCY", "TZ",
+              }
+              for key in ("volumes", "volumes_from", "env_file", "ports", "secrets", "configs"):
+                  assert not sandbox.get(key), key
+              assert sandbox["user"] == "10001:10001" and sandbox["read_only"] and sandbox["init"]
+              assert sandbox["cap_drop"] == ["ALL"] and "no-new-privileges:true" in sandbox["security_opt"]
+              assert float(sandbox["cpus"]) == 1 and int(sandbox["mem_limit"]) == 1024 ** 3
+              assert sandbox["pids_limit"] == 256
+              assert set(sandbox["tmpfs"]) == {
+                  "/tmp:rw,noexec,nosuid,size=256m", "/dev/shm:rw,nosuid,nodev,size=256m",
+              }
+              assert all("sandbox" not in services[name].get("depends_on", {}) for name in ("backend", "worker"))
+          PY
+      - name: 构建并验证三镜像
         shell: bash
         run: |
           commit=$(git rev-parse HEAD)
           docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-backend ./backend
           docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -f frontend/Dockerfile -t coranto-web .
+          docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-sandbox ./sandbox
           docker run --rm coranto-backend python -c '
           import sys
           from app.core.buildinfo import BUILD_INFO_PATH, BuildInfo, get_build_info
@@ -114,10 +160,39 @@ jobs:
           assert BUILD_INFO_PATH.stat().st_mode & 0o777 == 0o444
           ' "${commit:0:7}"
           docker run --rm coranto-web nginx -t
+          docker run --rm -i --init --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --cpus 1 --memory 1024m --pids-limit 256 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m --tmpfs /dev/shm:rw,nosuid,nodev,size=256m \
+            coranto-sandbox python - "$commit" <<'PY'
+          import asyncio
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          from playwright.async_api import async_playwright
+
+          assert (os.getuid(), os.getgid()) == (10001, 10001)
+          info = Path("/app/buildinfo.json")
+          assert info.stat().st_mode & 0o777 == 0o444
+          assert json.loads(info.read_text()) == {"version": "ci", "commit": sys.argv[1]}
+
+          async def verify_browser():
+              async with async_playwright() as playwright:
+                  browser = await playwright.chromium.launch()
+                  try:
+                      page = await browser.new_page()
+                      await page.set_content("<h1>Coranto</h1>")
+                      assert await page.locator("h1").inner_text() == "Coranto"
+                  finally:
+                      await browser.close()
+
+          asyncio.run(verify_browser())
+          PY
 
   publish:
     if: github.event_name == 'push' && !github.event.deleted
-    needs: [frontend-standard-check, backend-ci, frontend-ci, docker-check]
+    needs: [frontend-standard-check, backend-ci, frontend-ci, sandbox-ci, docker-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -151,7 +226,7 @@ jobs:
 
           {
             printf 'publish=true\nis_release=%s\nversion=%s\ncommit=%s\n' "$is_release" "$version" "$commit"
-            for image in backend web; do
+            for image in backend web sandbox; do
               printf '%s_tags<<EOF\n' "$image"
               printf "ghcr.io/cosmogao/coranto-$image:%s\n" "${tags[@]}"
               printf 'EOF\n'
@@ -204,6 +279,24 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=coranto-web
           cache-to: type=gha,scope=coranto-web,mode=max
+      - name: 发布 Tier 2 沙箱镜像
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sandbox
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.sandbox_tags }}
+          build-args: |
+            CORANTO_VERSION=${{ steps.version.outputs.version }}
+            CORANTO_COMMIT=${{ steps.version.outputs.commit }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=coranto-sandbox
+          cache-to: type=gha,scope=coranto-sandbox,mode=max
       - name: 创建 GitHub Release
         if: steps.version.outputs.is_release == 'true'
         shell: bash

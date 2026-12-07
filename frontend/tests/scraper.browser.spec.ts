@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { chromium, expect, test, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import type { Role, User } from "../src/api/accounts";
-import type { PreviewSample, SpecVersion, StudioSession } from "../src/api/scraper";
+import type { ExtractorSpec, PreviewSample, SpecVersion, StudioSession } from "../src/api/scraper";
 import type { Source } from "../src/api/sources";
 
 const SITE = "https://fixture.test";
@@ -23,6 +23,16 @@ const SPECS = {
   fields: { title: { selector: "h2 a", attr: "text" }, link: { selector: "h2 a", attr: "href" } },
   list_selector: "main article",
 };
+const SANDBOX_SPEC: ExtractorSpec = {
+  ...SPECS, mode: "playwright_html",
+  render: {
+    wait_until: "domcontentloaded", wait_for_selector: "main article", extra_wait_ms: 0,
+    timeout_ms: 15000, detail_render: false, xhr_url_pattern: null,
+    actions: [{ type: "click", selector: "button.load-more", wait_after_ms: 200 }],
+  },
+};
+const CAPABILITIES = STUDIO + "/capabilities";
+const XHR_SAMPLES = '[{"url":"https://fixture.test/items","structure":{"length":2}}]';
 test.use({ actionTimeout: 10_000, navigationTimeout: 15_000 });
 const SAMPLES: PreviewSample[] = [
   { title: "天文观测数据开放", published_at: FIXED_TIME, link: SITE + "/news/observations",
@@ -31,7 +41,8 @@ const SAMPLES: PreviewSample[] = [
 ];
 
 type FixtureFlags = { role?: Role; source?: boolean; auth?: boolean; failHistory?: boolean;
-  emptyVersions?: boolean; deniedHistory?: boolean; deniedSession?: boolean; emptyPreview?: boolean };
+  emptyVersions?: boolean; deniedHistory?: boolean; deniedSession?: boolean; emptyPreview?: boolean;
+  sandbox?: "healthy" | "unavailable" | "disabled"; tier2?: boolean };
 type Router = Pick<BrowserContext, "route">;
 
 function deferred() {
@@ -41,7 +52,7 @@ function deferred() {
 }
 
 async function fixtures(router: Router, initial: FixtureFlags = {}) {
-  const flags = { role: "admin", source: true, auth: true, ...initial } as Required<FixtureFlags>;
+  const flags = { role: "admin", source: true, auth: true, sandbox: "disabled", tier2: false, ...initial } as Required<FixtureFlags>;
   let user: User = {
     id: "019abc03-2222-7123-a123-444455556666",
     email: "studio@example.test", username: "studio", display_name: "观测台编辑",
@@ -50,7 +61,7 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
     created_at: FIXED_TIME, updated_at: FIXED_TIME, last_login_at: null,
   };
   const source: Source = {
-    id: SOURCE, source_type: "ai_declarative", visibility: "shared", title: "观测简报",
+    id: SOURCE, source_type: flags.tier2 ? "ai_sandbox" : "ai_declarative", visibility: "shared", title: "观测简报",
     site_url: SITE + "/news", feed_url: null, config_json: {}, fetch_interval_minutes: 30,
     health_status: "healthy", credential_configured: false, credential_updated_at: null,
     consecutive_empty_runs: 0, drift_state: "none", last_parse_rate: null, active_alert: null,
@@ -60,24 +71,25 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
   };
   const first: SpecVersion = {
     version: 1, is_active: false, origin: "ai_generated", parent_version: null, change_summary: "识别新闻标题与链接",
-    spec_json: SPECS, created_at: FIXED_TIME, sample_preview_json: SAMPLES,
+    spec_json: flags.tier2 ? SANDBOX_SPEC : SPECS, created_at: FIXED_TIME, sample_preview_json: SAMPLES,
   };
   let versions: SpecVersion[] = [
     { ...first, version: 2, parent_version: 1, is_active: true, origin: "manual_edited",
-      change_summary: "增加条目样式限定", spec_json: { ...SPECS, list_selector: ".news article" } },
+      change_summary: "增加条目样式限定", spec_json: { ...first.spec_json, list_selector: ".news article" } },
     first,
   ];
   const session: StudioSession = {
-    id: SID, target_url: SITE + "/news", visibility: "shared", forced_private: false, status: "draft",
-    probe_result: { detected_kind: "html_dom", status_code: 200, discovery: { candidates: [], hidden_candidates: 0 } },
-    current_spec: SPECS, messages: [{ instruction: null, summary: "已生成文章列表规范。" }],
+    id: SID, target_url: SITE + "/news", visibility: "shared", forced_private: false, scraper_tier: flags.tier2 ? "sandbox_t2" : "declarative_t1", status: "draft",
+    probe_result: { detected_kind: "html_dom", status_code: 200, discovery: { candidates: [], hidden_candidates: 0 },
+      xhr_structure: flags.tier2 ? XHR_SAMPLES : null },
+    current_spec: flags.tier2 ? SANDBOX_SPEC : SPECS, messages: [{ instruction: null, summary: "已生成文章列表规范。" }],
     last_preview: { samples: initial.emptyPreview ? [] : SAMPLES,
       diagnostics: { items_matched: initial.emptyPreview ? 0 : 2, items_parsed: initial.emptyPreview ? 0 : 1,
         duration_ms: 84, warnings: [] } },
     suggested_title: "观测简报", saved_source_id: null, expires_at: "2026-12-08T04:30:00Z",
   };
   const controls = { generation: undefined as Promise<void> | undefined, history: undefined as Promise<void> | undefined,
-    instructions: [] as string[], save: undefined as unknown };
+    instructions: [] as string[], save: undefined as unknown, probes: [] as string[], filteredTypes: [] as string[] };
   await router.route("**/api/v1/**", async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.slice("/api/v1".length);
@@ -91,13 +103,21 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
     if (path === "/version") return json({ version: "fixture", commit: "abc1234" });
     if (path === "/basket") return json({ items: [], total: 0 });
     if (path === "/subscription-groups") return json([]);
-    if (path === "/sources") return json({
-      items: flags.source ? [source] : [], total: flags.source ? 1 : 0, page: 1, page_size: 20, has_next: false,
+    if (path === CAPABILITIES) return json({
+      sandbox_enabled: flags.sandbox !== "disabled", sandbox_healthy: flags.sandbox === "healthy",
     });
+    if (path === "/sources") {
+      const filter = new URL(req.url()).searchParams.get("source_type");
+      if (filter) controls.filteredTypes.push(filter);
+      const items = flags.source && (!filter || filter === source.source_type) ? [source] : [];
+      return json({ items, total: items.length, page: 1, page_size: 20, has_next: false });
+    }
     if (path === SOURCE_PATH) return json({ ...source, job_runs: [] });
     if (path === API_SESSION && method === "POST") {
       const body = req.postDataJSON();
       if (body.url.includes("127.0.0.1")) return error(400, "此网络目标不在允许访问的范围内。", "SSRF_BLOCKED");
+      controls.probes.push(body.tier);
+      session.scraper_tier = body.tier;
       session.current_spec = session.last_preview = session.suggested_title = null;
       session.messages = [];
       session.forced_private = Boolean(body.credentials);
@@ -109,7 +129,8 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
           title: "观测 RSS", format: "rss", use_input_url: false, feed_url: SITE + "/feed.xml",
         }];
       } else {
-        session.probe_result.detected_kind = "js_render_likely";
+        session.probe_result.detected_kind = body.tier === "sandbox_t2" ? "html_dom" : "js_render_likely";
+        session.probe_result.xhr_structure = body.tier === "sandbox_t2" ? XHR_SAMPLES : null;
       }
       return json(session, 201);
     }
@@ -117,9 +138,15 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
     if (path === draftPath) {
       return flags.deniedSession ? error(404, "找不到该草稿，会话可能已过期。", "NOT_FOUND") : json(session);
     }
+    if (path === draftPath + "/probe-sandbox" && method === "POST") {
+      session.scraper_tier = "sandbox_t2";
+      session.probe_result.detected_kind = "html_dom";
+      session.probe_result.xhr_structure = XHR_SAMPLES;
+      return json(session);
+    }
     if (path === draftPath + "/generate") {
       await controls.generation;
-      session.current_spec = SPECS;
+      session.current_spec = session.scraper_tier === "sandbox_t2" ? SANDBOX_SPEC : SPECS;
       session.suggested_title = "观测简报";
       session.messages = [{ instruction: null, summary: "已生成文章列表规范。" }];
       session.last_preview = { samples: SAMPLES, diagnostics: { items_matched: 2, items_parsed: 1, duration_ms: 84, warnings: [] } };
@@ -137,6 +164,11 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
       controls.save = req.postDataJSON();
       flags.source = true;
       source.visibility = session.visibility;
+      if (session.scraper_tier === "sandbox_t2") {
+        source.source_type = "ai_sandbox";
+        first.spec_json = SANDBOX_SPEC;
+        versions[0].spec_json = SANDBOX_SPEC;
+      }
       return json(source, 201);
     }
     if (path === VERSIONS) {
@@ -289,6 +321,7 @@ test("仅用键盘完成嗅探、生成、多轮微调、建源和版本回滚",
   await page.getByRole("link", { name: "编辑 观测简报" }).click();
   await page.getByRole("button", { name: "版本历史", exact: true }).click();
   await expect(drawer.getByRole("heading", { name: "v3" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "关闭", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "版本历史", exact: true })).toBeFocused();
 });
@@ -395,7 +428,7 @@ test("使用浏览器原生 200% 与 400% 缩放验证重排", async ({ baseURL 
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--window-size=1440,960"],
   });
   try {
-    await fixtures(context);
+    await fixtures(context, { tier2: true, sandbox: "healthy" });
     const page = context.pages()[0];
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
     await page.goto(baseURL + SESSION);
@@ -419,5 +452,140 @@ test("使用浏览器原生 200% 与 400% 缩放验证重排", async ({ baseURL 
     }
   } finally {
     await context.close();
+  }
+});
+
+test("Tier 2 键盘升级、试跑、建源、筛选及版本回滚", async ({ page }) => {
+  const { controls } = await fixtures(page, { sandbox: "healthy", source: false });
+  await page.goto(STUDIO);
+  const url = page.getByLabel("目标网址");
+  const requirement = page.getByLabel("采集需求");
+  const probe = page.getByRole("button", { name: "嗅探页面" });
+  await tabTo(page, url);
+  await page.keyboard.insertText(SITE + "/news");
+  await tabTo(page, requirement);
+  await page.keyboard.insertText("提取渲染后的文章标题及正文");
+  await tabTo(page, probe);
+  await page.keyboard.press("Enter");
+  expect(controls.probes).toEqual(["declarative_t1"]);
+
+  const upgrade = page.getByRole("button", { name: "切换到 Tier 2 沙箱渲染嗅探" });
+  await tabTo(page, upgrade);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "嗅探结果" })).toBeFocused();
+  await expect(page.getByText("Tier 2 沙箱", { exact: true })).toBeVisible();
+  const xhr = page.getByText("查看捕获的 JSON 请求", { exact: true });
+  await tabTo(page, xhr);
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("JSON 请求样本结构")).toContainText("fixture.test/items");
+
+  const generate = page.getByRole("button", { name: "生成抓取规范并试跑" });
+  await tabTo(page, generate);
+  await page.keyboard.press("Enter");
+  const renderPlan = page.getByText("查看 1 项渲染动作", { exact: true });
+  await tabTo(page, renderPlan);
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("button.load-more", { exact: true })).toBeVisible();
+  const save = page.getByRole("button", { name: "保存为信息源" });
+  await tabTo(page, save);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/sources$/);
+
+  const filter = page.getByRole("combobox", { name: "按类型筛选" });
+  await tabTo(page, filter);
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("option", { name: "全部类型" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("option", { name: "微信公众号" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("option", { name: "AI 沙箱抓取器" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  const apply = page.getByRole("button", { name: "应用", exact: true });
+  await tabTo(page, apply);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => controls.filteredTypes.at(-1)).toBe("ai_sandbox");
+  await expect(page.locator(".badge:visible").getByText("AI 沙箱抓取器")).toBeVisible();
+
+  const history = page.getByRole("button", { name: "版本历史 观测简报" });
+  await tabTo(page, history);
+  await page.keyboard.press("Enter");
+  const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
+  const rollback = drawer.getByRole("button", { name: "回滚至 v1" });
+  await tabTo(page, rollback);
+  await page.keyboard.press("Enter");
+  await expect(drawer.getByRole("button", { name: "取消回滚" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(drawer.getByRole("heading", { name: "v3" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(history).toBeFocused();
+});
+
+test("Tier 2 可直接起步，沙箱故障时 Tier 1 仍可嗅探", async ({ page }) => {
+  const { flags, controls } = await fixtures(page, { sandbox: "unavailable" });
+  await page.goto(STUDIO);
+  await expect(page.getByText("Tier 2 沙箱暂不可用，可继续使用 Tier 1。")).toBeVisible();
+  const tier = page.getByRole("combobox", { name: "抓取模式" });
+  const probe = page.getByRole("button", { name: "嗅探页面" });
+  await expect(probe).toBeEnabled();
+  await tier.click();
+  await page.getByRole("option", { name: "Tier 2 · 沙箱渲染" }).click();
+  await expect(probe).toBeDisabled();
+  flags.sandbox = "healthy";
+  await page.getByRole("button", { name: "重新检查沙箱" }).click();
+  await expect(probe).toBeEnabled();
+  await page.getByLabel("目标网址").fill(SITE + "/news");
+  await page.getByLabel("采集需求").fill("试跑动态新闻列表");
+  await probe.click();
+  await expect(page.getByText("已读取渲染后的页面")).toBeVisible();
+  expect(controls.probes).toEqual(["sandbox_t2"]);
+});
+
+test("Tier 2 和降级态在浅深主题与五档视口的浏览器验收", async ({ page }, info) => {
+  const { flags } = await fixtures(page, { tier2: true, sandbox: "healthy" });
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 760]]) {
+      await page.setViewportSize({ width, height });
+      flags.sandbox = "healthy";
+      await page.goto(SESSION);
+      const render = page.getByText("查看 1 项渲染动作", { exact: true });
+      await expect(render).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await layout(page);
+      await render.click();
+      await expect(page.getByText("button.load-more", { exact: true })).toBeVisible();
+      await scan(page);
+      const screenshot = width === 1440 || width === 390;
+      const suffix = theme + "-" + width;
+      if (screenshot) {
+        if (width === 1440) await page.locator(".source-form-scroll").evaluate((node) => node.scrollTop = 0);
+        await expect(page.getByRole("button", { name: "保存为信息源" })).toBeInViewport();
+        await photo(page, info, "tier2-studio-" + suffix);
+      }
+
+      flags.sandbox = "unavailable";
+      await page.goto(STUDIO);
+      await expect(page.getByText("Tier 2 沙箱暂不可用，可继续使用 Tier 1。")).toBeVisible();
+      await expect(page.getByRole("button", { name: "嗅探页面" })).toBeEnabled();
+      await scan(page);
+      if (screenshot) await photo(page, info, "tier2-unavailable-" + suffix);
+
+      await page.goto("/sources");
+      const opener = page.getByRole("button", { name: "版本历史 观测简报" });
+      await expect(opener).toBeVisible();
+      await expect(page.locator(".badge:visible").getByText("AI 沙箱抓取器")).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
+      await scan(page);
+      if (screenshot) await photo(page, info, "tier2-sources-" + suffix);
+      await opener.click();
+      const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
+      await expect(drawer.getByText("生效中")).toBeVisible();
+      await expect(drawer.getByText("查看 1 项渲染动作").first()).toBeVisible();
+      await scan(page);
+      if (screenshot) await photo(page, info, "tier2-versions-" + suffix);
+      await page.keyboard.press("Escape");
+      await expect(opener).toBeFocused();
+    }
   }
 });

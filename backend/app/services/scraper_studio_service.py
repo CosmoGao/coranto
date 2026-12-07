@@ -15,9 +15,11 @@ from app.models.providers import LLMUsageLog
 from app.models.sources import ExtractorSpec as SpecVersion
 from app.models.sources import ScraperStudioSession, Source, Subscription
 from app.schemas.scraper import (
-    ExtractorSpec,
+    SCRAPER_TIERS,
     ExtractorSpecView,
     PreviewResult,
+    ScraperSpec,
+    ScraperTier,
     StudioCreate,
     StudioRefine,
     StudioSave,
@@ -30,11 +32,13 @@ from app.services.ai.scraper_builder import build_spec
 from app.services.ingest.declarative import (
     check_spec_proposal,
     invalid_spec,
-    run_preview,
+    require_spec_tier,
     stored_spec,
     validate_spec_safety,
 )
 from app.services.ingest.prober import cleaned_text, display_url, probe_page
+from app.services.ingest.sandbox_client import SandboxClient
+from app.services.ingest.sandbox_extractor import probe_sandbox, run_preview
 from app.services.ingest.urls import (
     SecretRedactor,
     credential_values,
@@ -54,8 +58,7 @@ from app.services.source_service import (
 
 SESSION_TTL = timedelta(hours=24)
 MAX_REFINEMENTS = 10
-DECLARATIVE_TYPE = "ai_declarative"
-DECLARATIVE_TIER = "declarative_t1"
+SOURCE_BY_TIER = {tier: kind for kind, tier in SCRAPER_TIERS.items()}
 
 
 def _session_aad(session_id: UUID) -> bytes:
@@ -93,13 +96,18 @@ async def create_session(
     db: AsyncSession, user_id: UUID, settings: Settings, data: StudioCreate
 ) -> ScraperStudioSession:
     initial = data.credentials.values_for_storage() if data.credentials else {}
-    probe = await probe_page(data.url, initial, SafeHttpClient())
+    probe = (
+        await probe_sandbox(SandboxClient(settings), data.url, initial)
+        if data.tier == "sandbox_t2"
+        else await probe_page(data.url, initial, SafeHttpClient())
+    )
     credentials = probe.credentials
     redact = SecretRedactor(credential_values(credentials))
     session_id = uuid7()
     session = ScraperStudioSession(
         id=session_id,
         user_id=user_id,
+        scraper_tier=data.tier,
         target_url=probe.display_url,
         requirement=cleaned_text(data.requirement, redact),
         visibility="private" if credentials else data.visibility,
@@ -136,6 +144,7 @@ async def require_session(
 def session_view(session: ScraperStudioSession) -> StudioSessionView:
     return StudioSessionView(
         id=session.id,
+        scraper_tier=session.scraper_tier,
         target_url=session.target_url,
         visibility=session.visibility,
         forced_private=session.forced_private,
@@ -153,6 +162,32 @@ def session_view(session: ScraperStudioSession) -> StudioSessionView:
 def _require_draft(session: ScraperStudioSession) -> None:
     if session.status != "draft":
         raise AppError(409, "CONFLICT", "该草稿已保存，请重新发起嗅探。")
+
+
+async def reprobe_sandbox(settings: Settings, session: ScraperStudioSession) -> None:
+    _require_draft(session)
+    if session.scraper_tier == "sandbox_t2":
+        return
+    credentials = _credentials(session, settings)
+    entry = credentials.get("entry_url") or session.target_url
+    if entry is None:
+        raise invalid_spec()
+    probe = await probe_sandbox(SandboxClient(settings), entry, credentials)
+    session.scraper_tier = "sandbox_t2"
+    session.target_url = probe.display_url
+    session.probe_result_json = probe.result.model_dump(mode="json")
+    session.current_spec_json = None
+    session.last_preview_json = None
+    session.messages_json = []
+    session.forced_private = bool(probe.credentials)
+    if probe.credentials:
+        session.visibility = "private"
+        session.encrypted_credentials = CredentialCipher.from_settings(settings).encrypt(
+            json.dumps(probe.credentials, ensure_ascii=False).encode(), aad=_session_aad(session.id)
+        )
+        session.requirement = cleaned_text(
+            session.requirement, SecretRedactor(credential_values(probe.credentials))
+        )
 
 
 def _preview_json(preview: PreviewResult, suggested_title: str | None) -> dict:
@@ -182,7 +217,8 @@ async def generate_or_refine(
     redact = SecretRedactor(credential_values(credentials))
     entry = _spec_entry(session, credentials, redact)
 
-    def validate(spec: ExtractorSpec) -> ExtractorSpec:
+    def validate(spec: ScraperSpec) -> ScraperSpec:
+        require_spec_tier(spec, session.scraper_tier)
         return check_spec_proposal(spec, entry, credentials, redact)
 
     instruction = cleaned_text(data.instruction, redact) if data and data.instruction else None
@@ -208,6 +244,7 @@ async def generate_or_refine(
                 },
             },
             refinement=instruction,
+            tier=session.scraper_tier,
             validate=validate,
         )
         spec = proposal.spec
@@ -215,7 +252,11 @@ async def generate_or_refine(
         title = cleaned_text(proposal.suggested_title, redact)
         warnings = [cleaned_text(warning, redact) for warning in proposal.warnings]
     preview = await run_preview(
-        spec, SafeHttpClient(), credentials, shared=session.visibility == "shared"
+        spec,
+        SafeHttpClient(),
+        credentials,
+        sandbox=SandboxClient(settings),
+        shared=session.visibility == "shared",
     )
     preview.diagnostics.warnings.extend(warnings)
     session.current_spec_json = spec.model_dump(mode="json")
@@ -227,18 +268,23 @@ async def generate_or_refine(
 
 
 async def preview_session(
-    settings: Settings, session: ScraperStudioSession, spec: ExtractorSpec | None
+    settings: Settings, session: ScraperStudioSession, spec: ScraperSpec | None
 ) -> PreviewResult:
     _require_draft(session)
     if spec is None and not session.current_spec_json:
         raise AppError(409, "CONFLICT", "请先生成抓取规范。")
     credentials = _credentials(session, settings)
     redact = SecretRedactor(credential_values(credentials))
-    current = spec or stored_spec(session.current_spec_json)
+    current = spec or stored_spec(session.current_spec_json, session.scraper_tier)
+    require_spec_tier(current, session.scraper_tier)
     entry = _spec_entry(session, credentials, redact)
     current = check_spec_proposal(current, entry, credentials, redact)
     result = await run_preview(
-        current, SafeHttpClient(), credentials, shared=session.visibility == "shared"
+        current,
+        SafeHttpClient(),
+        credentials,
+        sandbox=SandboxClient(settings),
+        shared=session.visibility == "shared",
     )
     if spec is None:
         title = (session.last_preview_json or {}).get("suggested_title")
@@ -246,10 +292,10 @@ async def preview_session(
     return result
 
 
-def active_spec_query(source_id: UUID):
+def active_spec_query(source_id: UUID, tier: ScraperTier):
     return select(SpecVersion).where(
         SpecVersion.source_id == source_id,
-        SpecVersion.tier == DECLARATIVE_TIER,
+        SpecVersion.tier == tier,
         SpecVersion.is_active,
     )
 
@@ -267,13 +313,18 @@ async def save_session(
     if data.group_id is not None:
         await require_group(db, session.user_id, data.group_id)
     credentials = _credentials(session, settings)
-    spec = stored_spec(session.current_spec_json)
+    tier = session.scraper_tier
+    spec = stored_spec(session.current_spec_json, tier)
     snapshot = PreviewResult.model_validate(session.last_preview_json)
     if data.visibility == "shared" and session.visibility != "shared":
-        snapshot = await run_preview(spec, SafeHttpClient(), credentials, shared=True)
+        snapshot = await run_preview(
+            spec, SafeHttpClient(), credentials, sandbox=SandboxClient(settings), shared=True
+        )
     private = data.visibility == "private"
     redact = SecretRedactor(credential_values(credentials))
-    title = cleaned_text(data.title, redact).strip() or "AI 声明式抓取器"
+    title = cleaned_text(data.title, redact).strip() or (
+        "AI 沙箱抓取器" if tier == "sandbox_t2" else "AI 声明式抓取器"
+    )
     entry = credentials.get("entry_url") or spec.entry_url
     locator = normalized_url(entry) if not sensitive_params(entry) else entry
     if len(locator) > 2048 and not private:
@@ -282,7 +333,7 @@ async def save_session(
         db,
         session.user_id,
         settings,
-        DECLARATIVE_TYPE,
+        SOURCE_BY_TIER[tier],
         {
             "visibility": data.visibility,
             "owner_user_id": session.user_id if private else None,
@@ -300,7 +351,7 @@ async def save_session(
             SpecVersion(
                 source_id=source.id,
                 version=1,
-                tier=DECLARATIVE_TIER,
+                tier=tier,
                 spec_json=session.current_spec_json,
                 origin="ai_generated",
                 created_by_user_id=session.user_id,
@@ -310,7 +361,7 @@ async def save_session(
             )
         )
     else:
-        current = await db.scalar(active_spec_query(source.id))
+        current = await db.scalar(active_spec_query(source.id, tier))
         if (
             current is None
             or current.spec_json != session.current_spec_json
@@ -340,8 +391,8 @@ async def save_session(
     return source, subscription
 
 
-def _require_declarative(source: Source | None) -> Source:
-    if source is None or source.source_type != DECLARATIVE_TYPE:
+def _require_scraper(source: Source | None) -> Source:
+    if source is None or source.source_type not in SCRAPER_TIERS:
         raise AppError(404, "NOT_FOUND", "找不到该信息源的抓取规范。")
     return source
 
@@ -350,10 +401,10 @@ async def list_versions(
     db: AsyncSession, user_id: UUID, source_id: UUID
 ) -> list[ExtractorSpecView]:
     source, _ = await require_source(db, user_id, source_id)
-    _require_declarative(source)
+    tier = SCRAPER_TIERS[_require_scraper(source).source_type]
     rows = await db.scalars(
         select(SpecVersion)
-        .where(SpecVersion.source_id == source_id, SpecVersion.tier == DECLARATIVE_TIER)
+        .where(SpecVersion.source_id == source_id, SpecVersion.tier == tier)
         .order_by(SpecVersion.version.desc())
     )
     return [ExtractorSpecView.model_validate(row) for row in rows]
@@ -387,7 +438,8 @@ async def rollback_version(
         )
     else:
         source, _ = await require_source(db, user.id, source_id, lock=True)
-    source = _require_declarative(source)
+    source = _require_scraper(source)
+    tier = SCRAPER_TIERS[source.source_type]
     if source.visibility == "shared" and user.role != "admin":
         raise AppError(403, "FORBIDDEN", "公共信息源的规范由管理员回滚。")
 
@@ -395,15 +447,15 @@ async def rollback_version(
         select(SpecVersion).where(
             SpecVersion.source_id == source.id,
             SpecVersion.version == version,
-            SpecVersion.tier == DECLARATIVE_TIER,
+            SpecVersion.tier == tier,
         )
     )
     if target is None:
         raise AppError(404, "NOT_FOUND", "找不到该抓取规范版本。")
-    validate_spec_safety(stored_spec(target.spec_json))
+    validate_spec_safety(stored_spec(target.spec_json, tier))
     row = SpecVersion(
         source_id=source.id,
-        tier=DECLARATIVE_TIER,
+        tier=tier,
         spec_json=target.spec_json,
         created_by_user_id=user.id,
         origin="rollback",

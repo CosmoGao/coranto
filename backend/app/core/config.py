@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     coranto_default_user_daily_token_quota: int = Field(200_000, ge=0, le=2**53 - 1)
     coranto_provider_host_allowlist: str = ""
     coranto_bridge_host_allowlist: str = ""
+    coranto_sandbox_url: str = ""
+    coranto_sandbox_token: SecretStr | None = None
+    coranto_sandbox_timeout_seconds: int = Field(30, ge=5, le=60)
     coranto_worker_max_jobs: int = Field(16, ge=1)
     coranto_basket_limit: int = Field(200, ge=1, le=500)
 

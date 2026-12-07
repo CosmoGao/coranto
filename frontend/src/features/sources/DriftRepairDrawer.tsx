@@ -7,11 +7,11 @@ import {
   driftHealthQuery, formatParseRate, submitDriftAction, type DriftAction, type DriftHealth, type SpecChange,
 } from "../../api/drift";
 import { versionsQuery } from "../../api/scraper";
-import { formatTime, sourcesKey, type JobRun } from "../../api/sources";
+import { formatTime, isScraperSource, sourcesKey, type JobRun } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { Drawer } from "../../components/ui/Overlay";
 import { EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
-import { PreviewSamples } from "../scraper/SpecPreviewPanel";
+import { PreviewSamples, RenderPlan } from "../scraper/SpecPreviewPanel";
 import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 import { DriftAlertBadge, hasDriftDetails, SourceHealthBadge } from "./SourceHealthBadge";
 
@@ -68,7 +68,7 @@ function HealthMetrics({ data }: { data: DriftHealth }) {
       <div><dt>最近解析率</dt><dd>{formatParseRate(data.last_parse_rate)}</dd></div>
       <div><dt>连续失败</dt><dd>{data.consecutive_failures} 次</dd></div>
       <div><dt>连续空结果</dt><dd>{data.consecutive_empty_runs} 次</dd></div>
-      {data.source_type === "ai_declarative" &&
+      {isScraperSource(data.source_type) &&
         <div><dt>生效规范</dt><dd>{data.active_spec_version === null ? "—" : `v${data.active_spec_version}`}</dd></div>}
     </dl>
   </section>;
@@ -141,10 +141,10 @@ export function DriftRepairDrawer({ sourceId, userId, close, focusOnClose }: {
               variant={ready ? "secondary" : "primary"} disabled={!data.can_repair || busy}
               loading={running === "diagnose"} loadingLabel="正在诊断…"
               onClick={() => change.mutate({ kind: "diagnose" })}>
-              {data.source_type === "ai_declarative" && <Sparkles aria-hidden="true" />}
-              {alert?.diagnosis_summary ? "重新诊断" : data.source_type === "ai_declarative" ? "发起 AI 诊断" : "发起诊断"}
+              {isScraperSource(data.source_type) && <Sparkles aria-hidden="true" />}
+              {alert?.diagnosis_summary ? "重新诊断" : isScraperSource(data.source_type) ? "发起 AI 诊断" : "发起诊断"}
             </Button>}
-            {data.source_type === "ai_declarative" && <Button ref={versionsButton} variant="secondary" disabled={busy}
+            {isScraperSource(data.source_type) && <Button ref={versionsButton} variant="secondary" disabled={busy}
               onClick={() => { switchingDrawer.current = true; setVersions(true); }}>
               <History aria-hidden="true" />版本历史与回滚
             </Button>}
@@ -173,6 +173,7 @@ export function DriftRepairDrawer({ sourceId, userId, close, focusOnClose }: {
           {alert.change_summary && <p>{alert.change_summary}</p>}
           <p className="drift-scroll-note muted">左右滚动可查看完整差异。</p>
           <RepairDiff changes={alert.spec_diff} />
+          {alert.proposed_spec && <RenderPlan spec={alert.proposed_spec} />}
           <h3>沙箱试跑样本</h3>
           <PreviewSamples samples={alert.preview_samples} heading="h4" />
           <div className="drift-apply">

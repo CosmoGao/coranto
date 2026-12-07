@@ -11,14 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.sources import Article, JobRun, Source
+from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
 from app.services.ai.queue import AIQueueItem, enqueue_ai
 from app.services.drift_service import observe_capture
 from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
+from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
 from app.services.scraper_studio_service import (
-    DECLARATIVE_TYPE,
     active_spec_query,
     cleanup_expired_studio_sessions,
 )
@@ -45,6 +46,7 @@ FETCH_TIMEOUT = 90
 WECHAT_IMPORT_TIMEOUT = 60
 RECOVERY_LEASE = timedelta(seconds=FETCH_TIMEOUT + 15)
 FETCH_ERRORS = {
+    *SANDBOX_ERRORS,
     "SSRF_BLOCKED",
     "PROVIDER_UNAVAILABLE",
     "INVALID_SEARCH_QUERY",
@@ -68,7 +70,7 @@ def _active_sources():
         or_(
             Source.health_status != "paused",
             # 暂停源只有显式回滚才会写入一次验证的调度时间。
-            (Source.source_type == DECLARATIVE_TYPE) & Source.next_fetch_at.is_not(None),
+            (Source.source_type.in_(SCRAPER_TIERS)) & Source.next_fetch_at.is_not(None),
         ),
         or_(live_subscription(Source.id), Source.is_pinned_by_admin.is_(True)),
     )
@@ -199,17 +201,25 @@ async def _capture(ctx, source: Source) -> Capture:
             adapter, key = adapter_for(
                 await enabled_provider(db, config.search_provider_id), settings
             )
-        if source.source_type == DECLARATIVE_TYPE:
-            version = await db.scalar(active_spec_query(source.id))
+        if tier := SCRAPER_TIERS.get(source.source_type):
+            version = await db.scalar(active_spec_query(source.id, tier))
             if version is None:
                 raise invalid_spec()
-            spec = stored_spec(version.spec_json)
+            spec = stored_spec(version.spec_json, tier)
         if source.source_type == WECHAT_BRIDGE and source.config_json.get("mode") == "provider":
             config = WechatProviderConfig.model_validate(source.config_json)
             provider = await enabled_bridge(db, config.bridge_provider_id)
             bridge = bridge_feed(provider, settings, config)
     return await capture_source(
-        source, credentials, existing_urls, SafeHttpClient(), adapter, key, spec=spec, bridge=bridge
+        source,
+        credentials,
+        existing_urls,
+        SafeHttpClient(),
+        adapter,
+        key,
+        spec=spec,
+        bridge=bridge,
+        settings=settings,
     )
 
 
@@ -263,7 +273,11 @@ async def _finish(
             interval = min(
                 timedelta(hours=6), interval * 2 ** min(source.consecutive_failures - 3, 6)
             )
-        if not verify_paused and run.attempt <= len(RETRY_DELAYS):
+        if (
+            not verify_paused
+            and error.code != "SANDBOX_DISABLED"
+            and run.attempt <= len(RETRY_DELAYS)
+        ):
             retry = RETRY_DELAYS[run.attempt - 1]
     source.next_fetch_at = now + (
         interval if retry is None else timedelta(seconds=retry) + RECOVERY_LEASE

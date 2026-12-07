@@ -6,6 +6,7 @@
 
 ### 新增
 
+- AI 抓取器工作室支持 Tier 2 沙箱渲染。可从 Tier 1 嗅探切换或直接创建 Tier 2 源，试跑 DOM 与 JSON 提取规则，再保存为可调度、可回滚、可诊断修复的采集源。
 - AI 声明式抓取器工作室支持探测 RSS / Atom、JSON API 与静态 HTML，根据自然语言需求生成规则，试跑预览后可多轮微调并保存为定时采集源。规则版本可追溯与回滚。 [PR #13](https://github.com/CosmoGao/coranto/pull/13)
 - 采集健康监控记录匹配条数、有效解析条数和解析率，在信息源和情报大屏展示连续失败、连续空结果和解析率下降告警。声明式源可一键生成 AI 修复提议，查看新旧规则差异和试跑样本后确认应用。 [PR #14](https://github.com/CosmoGao/coranto/pull/14)
 - 管理员可托管和测试 WeWe-RSS、RSSHub 桥接服务。成员可选用托管服务，或填写公网 HTTPS 桥接 Feed 地址订阅公众号。支持 RSS、Atom 及 WeWe-RSS 的 JSON Feed。
@@ -13,6 +14,7 @@
 
 ### 变更
 
+- Compose、Portainer 和 GHCR 发布纳入独立的沙箱镜像。新增迁移 `0007_phase3_sandbox_scraper`，保留原有工作室会话的 Tier 1 行为。
 - 定时采集纳入声明式源和公众号桥接源。HTTP 304 不计为空结果，旧文去重后仍计为有效解析，以减少漂移误报。Token 审计支持抓取器生成、微调和漂移修复。
 - Alembic 从 `0003_reports` 顺序升级至 `0006_phase2_wechat_adapter`，覆盖抓取器版本和工作室会话、漂移遥测和告警、公众号桥接服务及采集任务类型。
 

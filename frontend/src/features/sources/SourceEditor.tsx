@@ -5,7 +5,7 @@ import { Link, useBeforeUnload, useBlocker, useNavigate, useParams, useSearchPar
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import {
-  formatTime, groupQuery, parseSourceCredentials, providerNames, sourceNames, sourceQuery, sourcesKey,
+  formatTime, groupQuery, isScraperSource, parseSourceCredentials, providerNames, sourceNames, sourceQuery, sourcesKey,
   type Choice, type FeedCandidate, type Source, type SourceType,
 } from "../../api/sources";
 import { bridgeChoicesQuery, bridgeNames, feedFormats, type BridgeMode, type FeedFormat } from "../../api/wechat";
@@ -78,10 +78,10 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [showVersions, setShowVersions] = useState(false);
   const versionsAction = useRef<HTMLButtonElement>(null);
-  const declarative = draft.kind === "ai_declarative";
+  const scraper = isScraperSource(draft.kind);
   const wechat = draft.kind === "wechat_bridge";
   const managed = wechat && draft.bridgeMode === "provider";
-  const needsCredentials = draft.kind === "rss" || (wechat && !managed) || (declarative && source?.visibility === "private");
+  const needsCredentials = draft.kind === "rss" || (wechat && !managed) || (scraper && source?.visibility === "private");
   const credentials = () => parseSourceCredentials({ headers: draft.headers, cookies: draft.cookies });
   const allowed = useRef(false);
   const isDirty = Object.keys(draft).some((field) => draft[field as keyof Draft] !== initial[field as keyof Draft]);
@@ -175,7 +175,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
           ...(managed ? {} : {
             feed_url: draft.feed.trim() || undefined, credentials: draft.clear ? undefined : credentials(),
           }),
-        } : declarative ? { credentials: draft.clear ? undefined : credentials() } : searchChanged ? {
+        } : scraper ? { credentials: draft.clear ? undefined : credentials() } : searchChanged ? {
           config_json: {
             keywords: draft.keywords.trim(), site_domains: draft.domains.split(/[,，\s]+/).filter(Boolean),
             search_provider_id: draft.provider === "default" ? null : draft.provider,
@@ -232,10 +232,10 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
                 {(props) => <Input {...props} type="number" min={10} max={2147483647} required value={draft.interval}
                   onChange={(event) => change("interval", event.target.value, "fetch_interval_minutes")} />}
               </Field>
-              <Field label="可见性" help={declarative ? "可见性在工作室建源时设置。" : source?.visibility === "private" ? "私有源仅本人可访问。"
+              <Field label="可见性" help={scraper ? "可见性在工作室建源时设置。" : source?.visibility === "private" ? "私有源仅本人可访问。"
                 : source ? "选为私有时，会为你的订阅建立私有副本。" : "含凭据的源会自动设为私有。"}>
                 {(props) => <Select {...props} value={draft.visibility}
-                  disabled={declarative || source?.visibility === "private"}
+                  disabled={scraper || source?.visibility === "private"}
                   onValueChange={(value) => change("visibility", value as Source["visibility"])}
                   options={[{ value: "shared", label: "公开 · 共享采集" }, { value: "private", label: "私有 · 仅自己" }]} />}
               </Field>
@@ -324,7 +324,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
                   onChange={(event) => change("feed", event.target.value, "feed_url")} />}
               </Field>}
             </section>
-          ) : declarative && source ? (
+          ) : scraper && source ? (
             <section className="source-fieldset" aria-labelledby="scraper-settings">
               <h2 id="scraper-settings"><Sparkles aria-hidden="true" />AI 声明式抓取器</h2>
               <p className="muted">{source.site_url ?? "目标地址已加密保存。"}</p>

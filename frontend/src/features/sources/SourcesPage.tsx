@@ -1,20 +1,20 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight,
-  Download, FolderOpen, Link2, Plus, Radio, Sparkles, Upload,
+  Download, FolderOpen, Link2, Plus, Radio, ScanEye, Sparkles, Upload,
 } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import {
-  formatTime, groupQuery, sourceNames, sourcesKey, type Page, type Source,
+  formatTime, groupQuery, isScraperSource, sourceNames, sourcesKey, type Page, type Source,
 } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Input, Select } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
-import { Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
+import { Badge, Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
 import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 import { DriftRepairDrawer } from "./DriftRepairDrawer";
@@ -29,6 +29,13 @@ type Overlay = { mode: "import" | "export" | "groups" } | { mode: "preview" | "s
 
 function sourceLabel(source: Source) {
   return source.subscription.custom_title || source.title;
+}
+
+function SourceKind({ source }: { source: Source }) {
+  const name = sourceNames[source.source_type];
+  return source.source_type === "ai_sandbox"
+    ? <Badge tone="info"><ScanEye aria-hidden="true" />{name}</Badge>
+    : name;
 }
 
 export function SourcesPage({ user }: { user: User }) {
@@ -148,7 +155,7 @@ export function SourcesPage({ user }: { user: User }) {
             <Link to={"/sources/" + source.id + "/edit"} className="button" data-size="compact"
               data-variant="ghost" aria-label={"编辑 " + name}>编辑</Link>
           )}
-          {source.source_type === "ai_declarative" && <Button variant="ghost" size="compact"
+          {isScraperSource(source.source_type) && <Button variant="ghost" size="compact"
             aria-label={"版本历史 " + name} onClick={(event) => open(event, { mode: "versions", source })}>版本历史</Button>}
           <Button variant="ghost" size="compact" aria-label={"订阅设置 " + name}
             onClick={(event) => open(event, { mode: "subscribe", source })}>订阅设置</Button>
@@ -249,7 +256,7 @@ export function SourcesPage({ user }: { user: User }) {
               <tbody>{displayed.map((source) => (
                 <tr key={source.id}>
                   <td><strong>{sourceLabel(source)}</strong>
-                    <p className="muted">{sourceNames[source.source_type]} · <span className="source-visibility">
+                    <p className="muted"><SourceKind source={source} /> · <span className="source-visibility">
                       {source.visibility === "private" ? "私有" : "公开"}
                     </span></p>
                   </td>
@@ -274,7 +281,7 @@ export function SourcesPage({ user }: { user: User }) {
                 <h2>{sourceLabel(source)}</h2><SourceHealthBadge status={source.health_status} />
               </div>
               {source.active_alert && <DriftAlertBadge alert={source.active_alert} />}
-              <p className="muted">{sourceNames[source.source_type]} · {source.visibility === "private" ? "私有" : "公开"} · {groupName(source)}</p>
+              <p className="muted"><SourceKind source={source} /> · {source.visibility === "private" ? "私有" : "公开"} · {groupName(source)}</p>
               <dl className="source-card-data">
                 <div><dt>最近采集</dt><dd>{source.last_fetched_at ? formatTime(source.last_fetched_at) : "待首次采集"}</dd></div>
                 <div><dt>入库 / 未读</dt><dd className="number">{source.article_count} / {source.unread_count}</dd></div>

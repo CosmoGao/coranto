@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue, StringConstraints
 
-from app.schemas.scraper import ExtractorSpec, PreviewSample
+from app.schemas.scraper import PreviewSample, ScraperSpec
 from app.schemas.sources import (
     DriftAlertSummary,
     DriftState,
@@ -30,7 +30,7 @@ class SpecChange(View):
 class DriftRepairOutput(WriteModel):
     diagnosis_summary: Summary
     can_repair_declaratively: bool
-    proposed_spec: ExtractorSpec | None
+    proposed_spec: ScraperSpec | None
     change_summary: ChangeSummary
     warnings: list[ChangeSummary] = Field(max_length=8)
 
@@ -42,7 +42,7 @@ class DriftAlertView(DriftAlertSummary):
     change_summary: str | None
     warnings: list[str]
     studio_url: str | None
-    proposed_spec: ExtractorSpec | None
+    proposed_spec: ScraperSpec | None
     spec_diff: list[SpecChange]
     preview_samples: list[PreviewSample]
     proposed_from_version: int | None

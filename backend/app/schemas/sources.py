@@ -8,7 +8,7 @@ from pydantic.aliases import AliasChoices
 
 from app.core.ssrf import HOSTNAME, TRANSPORT_HEADERS
 
-SourceType = Literal["rss", "search", "ai_declarative", "wechat_bridge"]
+SourceType = Literal["rss", "search", "ai_declarative", "ai_sandbox", "wechat_bridge"]
 Visibility = Literal["shared", "private"]
 Health = Literal["healthy", "degraded", "failing", "paused"]
 DriftState = Literal["none", "alerting", "repair_proposed"]

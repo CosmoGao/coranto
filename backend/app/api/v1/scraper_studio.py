@@ -10,6 +10,7 @@ from app.core.security import RATE_LIMIT_SCRIPT, SignedIn
 from app.schemas.scraper import (
     ExtractorSpecView,
     PreviewResult,
+    StudioCapabilities,
     StudioCreate,
     StudioPreview,
     StudioRefine,
@@ -42,6 +43,11 @@ async def _limit_studio(request: Request, user_id: UUID) -> None:
         )
 
 
+@router.get("/studio/capabilities")
+async def capabilities(request: Request, identity: SignedIn) -> StudioCapabilities:
+    return await request.app.state.sandbox.capabilities()
+
+
 @router.post("/studio/sessions", status_code=201)
 async def create_session(
     data: StudioCreate, db: DB, identity: SignedIn, request: Request
@@ -65,6 +71,17 @@ async def _generate_or_refine(
     await studio.generate_or_refine(
         db, request.app.state.sessions, request.app.state.settings, session, data
     )
+    await db.commit()
+    return studio.session_view(session)
+
+
+@router.post("/studio/sessions/{session_id}/probe-sandbox")
+async def probe_sandbox(
+    session_id: UUID, db: DB, identity: SignedIn, request: Request
+) -> StudioSessionView:
+    await _limit_studio(request, identity.user.id)
+    session = await studio.require_session(db, identity.user.id, session_id, lock=True)
+    await studio.reprobe_sandbox(request.app.state.settings, session)
     await db.commit()
     return studio.session_view(session)
 

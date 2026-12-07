@@ -23,6 +23,7 @@ from app.schemas.wall import (
     WallTrends,
 )
 from app.services.article_service import article_rows, item_view, list_item_fields, visible_articles
+from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.source_service import FETCH_JOB_TYPES, active_drift_summaries, source_rows
 from app.services.tag_service import article_tags
 
@@ -36,6 +37,7 @@ DEFINITIONS: dict[MetricKey, str] = {
 }
 HEALTH_ORDER = {"failing": 0, "degraded": 1, "paused": 2, "healthy": 3}
 FETCH_MESSAGES = {
+    **SANDBOX_ERRORS,
     "FETCH_TIMEOUT": "采集超时，可稍后重试。",
     "SSRF_BLOCKED": "采集地址超出允许访问的范围。",
     "INVALID_FEED": "无法解析 Feed，请检查格式。",

@@ -2,7 +2,7 @@ from collections.abc import Callable
 from uuid import UUID
 
 from app.core.errors import AppError
-from app.schemas.scraper import ExtractorSpec, GeneratedSpecResponse
+from app.schemas.scraper import GeneratedSpecResponse, ScraperSpec, ScraperTier
 from app.services.ai.provider import LLMClient, json_text
 
 SYSTEM = (
@@ -16,6 +16,17 @@ SYSTEM = (
 )
 
 
+SANDBOX = (
+    "当前为 Tier 2。只能生成 playwright_html 或 playwright_xhr_json，必须提供 render。"
+    "DOM 模式使用列表 CSS，XHR 模式使用 JSON 路径并设置短的 xhr_url_pattern。"
+    "可以使用 wait_selector(selector)、scroll(times,delay_ms)、"
+    "click(selector,wait_after_ms)、wait_ms(ms) 四类动作，最多 8 步。"
+    "动作以外禁止脚本。单步等待最多 3000 毫秒，总渲染上限 25000 毫秒。"
+    "只有详情页也依赖 JavaScript 时设置 detail_render=true。"
+)
+STATIC = "当前为 Tier 1。只能生成 html_list 或 json_api。"
+
+
 async def build_spec(
     client: LLMClient,
     user_id: UUID,
@@ -23,7 +34,8 @@ async def build_spec(
     *,
     context: dict,
     refinement: str | None,
-    validate: Callable[[ExtractorSpec], ExtractorSpec],
+    tier: ScraperTier,
+    validate: Callable[[ScraperSpec], ScraperSpec],
 ) -> GeneratedSpecResponse:
     def validated(output: GeneratedSpecResponse) -> GeneratedSpecResponse:
         try:
@@ -36,7 +48,7 @@ async def build_spec(
     return await client.structured(
         client.charge(task, user_id, source_id=source_id, tier="reasoning"),
         [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": SYSTEM + (SANDBOX if tier == "sandbox_t2" else STATIC)},
             {"role": "user", "content": json_text({**context, "refinement": refinement})},
         ],
         GeneratedSpecResponse,

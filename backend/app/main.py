@@ -27,6 +27,7 @@ from app.core.errors import AppError, add_error_handlers, error_response
 from app.core.logging import configure_logging
 from app.core.redis import make_redis
 from app.core.security import check_origin, hash_password
+from app.services.ingest.sandbox_client import SandboxClient
 
 logger = logging.getLogger(__name__)
 WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.sandbox = SandboxClient(settings)
     app.state.engine = make_engine(settings)
     app.state.redis = make_redis(settings)
     add_error_handlers(app)

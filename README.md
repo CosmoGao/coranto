@@ -35,7 +35,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。可从源码构建试用 Phase 2 功能，正式镜像以发布记录为准。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`，`web` 使用 `ghcr.io/cosmogao/coranto-web`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
+生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。未发布的功能可从源码构建试用。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`。`web` 和 Tier 2 沙箱分别使用 `ghcr.io/cosmogao/coranto-web` 和 `ghcr.io/cosmogao/coranto-sandbox`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
 
 ```bash
 docker compose up -d --wait
@@ -56,7 +56,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 | 变量 | 要求与说明 |
 | --- | --- |
-| `CORANTO_VERSION` | 两个 Coranto 镜像共用的标签。默认 `latest`，生产填写已核验的正式标签。按 digest 固定时，在 Compose 中为 `backend`、`worker` 和 `web` 分别填写对应的完整 `image` 引用。 |
+| `CORANTO_VERSION` | 三个 Coranto 镜像共用的标签。默认 `latest`，生产填写已核验的正式标签。按 digest 固定时，在 Compose 中为 `backend`、`worker`、`web` 和 `sandbox` 分别填写对应的完整 `image` 引用。 |
 | `CORANTO_BIND_ADDR`、`CORANTO_PORT` | Web 的宿主机绑定地址和端口，默认 `127.0.0.1` 和 `8080`。变更后同步调整入口和允许的来源。 |
 | `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` | 内置 PostgreSQL 的初始角色、密码和库名。密码必填，角色和库名默认 `coranto`。 |
 | `DATABASE_URL` | 必填。使用 `postgresql+asyncpg://`，按 [`.env.example`](./.env.example) 填写内置服务 `postgres:5432` 的角色、密码和库名。 |
@@ -66,6 +66,10 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
+| `CORANTO_SANDBOX_URL` | Compose 默认使用 `http://sandbox:8090`。设为空值可关闭 Tier 2 调用。 |
+| `CORANTO_SANDBOX_TOKEN` | 可选内部令牌，由后端、Worker 和沙箱共用同一值。 |
+| `CORANTO_SANDBOX_MAX_CONCURRENCY` | 同时渲染的请求数，默认 `2`。 |
+| `CORANTO_SANDBOX_TIMEOUT_SECONDS` | 后端调用沙箱的超时，默认 `30` 秒。 |
 | `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
 
 ## Zoraxy / Nginx HTTPS 反向代理
@@ -83,6 +87,12 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 托管 Feed 请求及其重定向限制在配置的同源范围内。直填 Feed、条目正文和单篇导入使用公网访问策略。两种策略始终阻断链路本地和云元数据地址。模型和搜索服务使用独立的 `CORANTO_PROVIDER_HOST_ALLOWLIST`。
 
+## 在抓取器工作室渲染动态站点
+
+打开「信息源 → AI 抓取器工作室」，可直接选择 Tier 2，也可在 Tier 1 提示需要脚本渲染时切换。生成规范后试跑，按需微调并保存为定时采集源。「信息源」提供版本历史、回滚和漂移诊断。
+
+Chromium 在独立的只读容器内以 UID/GID `10001` 运行。回环代理只连接已校验的公网地址和 `80`、`443` 端口。渲染执行受限声明式动作，私有源凭据仅附于和入口严格同源的请求。Tier 2 暂不可用时可用 `docker compose ps sandbox` 查看健康状态，也可用 `docker compose up -d --wait web worker` 单独启动主服务。
+
 ## 从文章生成报告
 
 1. 添加信息源或导入文章。文章入库后，在桌面阅读器详情按 `B`，也可在文章详情或情报大屏中点击「加入选材篮」。
@@ -94,7 +104,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 先按快速启动步骤准备本地 `.env`，再根据用途选择启动方式。
 
-- 从源码构建生产栈（FastAPI、Worker、Nginx Web）使用 `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`。
+- 从源码构建生产栈（FastAPI、Worker、Nginx Web、Tier 2 沙箱）使用 `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`。
 - 开发时启用 Vite 热更新使用 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`。
 
 浏览器验收使用空白且独立的源码构建生产栈，配置专用测试密码和密钥。选用未被占用的 Compose 项目名和端口，例如下面的 `coranto-browser` 和 `18081`，并使允许的来源、发布端口和测试入口一致。
@@ -155,7 +165,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
    ```
 
    也可用 `pg_restore` 将 `postgres.dump` 恢复到已初始化的空 PostgreSQL 数据库，作为恢复 PostgreSQL 卷的替代方法。仍需恢复同一维护窗口的 Redis 卷。
-3. 确认恢复项目选用上一固定版本的 Backend/Worker 和 Web 镜像，执行 `docker compose -p coranto-rollback up -d --wait`。核对健康、就绪、版本、登录和既有数据，再恢复代理流量。如果代理直连 Docker 网络，先将上游切换到恢复项目的 Web 服务。
+3. 确认恢复项目选用上一套部署的固定镜像，执行 `docker compose -p coranto-rollback up -d --wait`。核对健康、就绪、版本、登录和既有数据，再恢复代理流量。如果代理直连 Docker 网络，先将上游切换到恢复项目的 Web 服务。
 
 ## 更新记录与发版
 
