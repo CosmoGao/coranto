@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-Use a user API key to manage subscriptions, search articles, inspect clusters, generate reports and export Markdown from your Coranto instance. Use Python 3.12 or later and run these installation commands from the repository root.
+Use a user API key to manage subscriptions and team source packs, search articles, inspect clusters, generate reports and export Markdown from your Coranto instance. Use Python 3.12 or later and run these installation commands from the repository root.
 
 ```sh
 uv tool install ./cli
@@ -44,6 +44,8 @@ Run `coranto <group> <command> --help` for all options. Use the actual UUIDs ret
 | `whoami` | Any valid API key |
 | `sources list [--q] [--type] [--health] [--page] [--page-size]`, `sources get <id>` | `read:sources` |
 | `sources fetch <id>` | `write:sources` |
+| `packs list [--q] [--category] [--page] [--page-size]`, `packs get <id>` | `read:sources` |
+| `packs subscribe <id> [--group-id ID \| --create-group NAME] [--source-id ID …]` | `write:sources` |
 | `tags list`, `clusters list [--window 24h\|72h\|7d] [--multi-source-only]`, `clusters get <id>` | `read:articles` |
 | `articles list [--source-id] [--tag-id] [--q] [--unread\|--read] [--starred] [--min-importance] [--dedupe] [--date-from] [--date-to] [--sort]`, `articles get <id> [--content]`, `articles search <query> [--mode hybrid\|keyword\|semantic] [--limit] [--source-id] [--tag-id]` | `read:articles` |
 | `articles mark <id> [--read\|--unread] [--star\|--unstar] [--note]` | `write:articles` |
@@ -52,6 +54,9 @@ Run `coranto <group> <command> --help` for all options. Use the actual UUIDs ret
 
 ```sh
 coranto sources list --type rss
+coranto packs list --q "infrastructure" -o json
+coranto packs get "$PACK_ID" -o json
+coranto packs subscribe "$PACK_ID" --create-group "Team monitoring" -o json
 coranto articles search "infrastructure" --mode hybrid --limit 10 -o json
 coranto reports generate --q "infrastructure" --max-articles 12 \
   --extra "Summarize developments and cite the source articles" --export briefing.md -o json
@@ -59,7 +64,9 @@ coranto reports generate --extra "Summarize my current selection basket" --async
 coranto reports export "$REPORT_ID" --out briefing.md
 ```
 
-Supply `--template-id` or `--extra` when generating a report. Repeat `--article-id` to choose articles in order, or select articles using `--q`, `--tag-id`, `--source-id`, date bounds and `--dedupe`. Without selection options, the server uses your basket. `--wait` is the default and reads SSE until the report is complete, including citations and usage. With `--async`, use the returned ID to check progress with `reports get` and export after completion. For `reports export` without `--out`, table mode writes Markdown to stdout and JSON mode puts it in `content_markdown`.
+`packs subscribe` subscribes to all available sources in a pack by default. Repeat `--source-id` to pick a subset. Creating a group reuses a personal group with the same name. Existing subscriptions keep their original groups.
+
+Supply `--template-id` or `--extra` when generating a report. `templates list` returns the built-in, shared, and personal templates you can use. Repeat `--article-id` to choose articles in order, or select articles using `--q`, `--tag-id`, `--source-id`, date bounds and `--dedupe`. Without selection options, the server uses your basket. `--wait` is the default and reads SSE until the report is complete, including citations and usage. With `--async`, use the returned ID to check progress with `reports get` and export after completion. For `reports export` without `--out`, table mode writes Markdown to stdout and JSON mode puts it in `content_markdown`.
 
 The default output mode is `table`. In `--output json` mode (or `-o json`), a successful command writes one JSON value to stdout. Progress, errors and warnings go to stderr. Regular HTTP I/O defaults to a 30-second timeout, and SSE reads default to 600 seconds. Use `--timeout` to set a timeout up to 600 seconds.
 

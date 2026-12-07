@@ -6,18 +6,18 @@
 
 名字源于 17 世纪初欧洲最早的印刷新闻简报 *Coranto*（*currents of news*，现代 *Gazette* 的前身），中文取自中国历史上汇总多方讯息、供决策者阅览的「邸报」。
 
-> 主分支已实现 **Phase 3**。正式镜像版本见 [GitHub Releases](https://github.com/CosmoGao/coranto/releases)，完整规划见 [`docs/plan.md`](./docs/plan.md)。
+> 主分支已实现 **Phase 1–4**。正式镜像版本见 [GitHub Releases](https://github.com/CosmoGao/coranto/releases)，完整规划见 [`docs/plan.md`](./docs/plan.md)。
 
 ## 核心特性
 
-- 公开源共享抓取与基础加工。私有源、订阅分组、个人标签、阅读状态、提示词模板和报告按用户隔离。
+- 公开源共享抓取与基础加工。私有源、订阅分组、个人标签、阅读状态、私有模板和报告按用户隔离。
 - 支持 RSS / Atom 自动发现、OPML 导入导出和正文抽取，以及通过可插拔 Provider 配置网页搜索源。
 - 在 AI 抓取器工作室用自然语言创建声明式采集规则。试跑预览和对话微调后保存为定时采集源，规则可查看历史版本并回滚。
 - 「信息源」和「情报大屏」展示连续失败、连续空结果和解析率下降等告警。可一键诊断声明式规则，比较新旧规则和样本后确认修复。
 - 微信公众号可通过 WeWe-RSS 或 RSSHub 定时订阅，也可从「信息源」或「阅读器」导入单篇分享链接。单篇文章自动去重并进入私有订阅的 AI 加工流程。
 - 异步生成标题译文、摘要、要点、建议标签和重要度评分。全文双语精翻可按需触发，也可按订阅启用自动精翻。
 - 阅读器支持双语对照、快捷键和批量阅读状态管理。情报大屏提供分栏卡片墙、增量情报流、热门标签趋势和信息源健康状态。
-- 报告工作台支持组合筛选、持久化选材篮、四套系统模板与个人模板。报告正文通过 SSE 流式生成，支持行内引用核验、历史快照归档和 Markdown 导出。
+- 报告工作台支持组合筛选、持久化选材篮以及系统、团队共享和个人模板。报告正文通过 SSE 流式生成，支持行内引用核验、历史快照归档和 Markdown 导出。
 
 ## Phase 3 能力
 
@@ -25,6 +25,37 @@
 - **跨源语义去重与事件聚类**：启用 1536 维向量模型后，阅读器可合并跨源近似重复并查看关联报道，大屏可按事件比较多源报道。事件簇和候选文章按当前用户的订阅隔离。缺少兼容向量模型时，采集与阅读仍可使用。
 - **自定义大屏与投屏**：在「情报大屏 → 自定义布局」增删、显隐和排序 8 类组件，设置宽度、标签或来源筛选。布局按用户保存。全屏投屏支持浅深主题切换、可选时钟、可配置刷新间隔与最近同步时间。
 - **定时简报与推送**：按日报、周报或 Cron 自动筛选、生成并归档带原文引用的简报。可绑定飞书机器人、SMTP 邮件或通用 Webhook，并查看每次推送的结果。 [定时简报配置](#配置定时简报和推送)
+
+## Phase 4 生态接入
+
+### API Key、REST API 与 MCP
+
+在侧栏账号区打开「个人设置 → API Key 与接入」。按用途授予最小权限，创建时将一次性展示的完整密钥保存到客户端凭据存储。REST 路径统一以 `/api/v1` 开头，支持按订阅范围检索、读取信息源和报告，以及筛选选材后的异步成稿。
+
+MCP 客户端使用 **Streamable HTTP** 连接 `https://coranto.example.com/api/v1/mcp`，请求头设置 `Authorization: Bearer <API Key>`。密钥需要 `mcp` 及工具对应的权限。例如，搜索文章需要 `read:articles`，生成报告需要 `write:reports`。经过 Zoraxy 或 Nginx 时请同时配置流式反代。 [REST API 和 MCP 参考](./docs/api.md) · [反向代理配置](#zoraxy--nginx-https-反向代理)
+
+从仓库根目录安装官方 CLI。配置时按提示输入密钥。
+
+```bash
+uv tool install ./cli
+coranto config set --server https://coranto.example.com
+coranto whoami -o json
+coranto articles search "基础设施" --mode hybrid -o json
+coranto packs list -o json
+```
+
+自动化可从凭据存储注入 `CORANTO_SERVER` 和 `CORANTO_API_KEY`。 [CLI 安装与命令](./cli/README.md)
+
+### 飞书 OAuth 与通用 OIDC
+
+先通过本地账号完成初始化。在「系统管理 → 单点登录」添加飞书或 OIDC 提供商，填写 Client ID 和 Client Secret，通用 OIDC 还须填写 Issuer URL。将页面提供的回调地址登记到 IdP，例如 `https://coranto.example.com/api/v1/auth/oauth/<slug>/callback`。使用子域名或非默认端口时，回调地址应与公开入口完全一致。HTTPS 反代可设置 `CORANTO_PUBLIC_BASE_URL`。
+
+也可用下方环境变量托管，回调中的 slug 分别固定为 `feishu` 和 `oidc`。托管项在后台只读，Client Secret 只写入。未配置提供商时单点登录默认关闭，本地密码登录可用。自动注册和按已验证邮箱自动关联默认关闭。已有账号可在「个人设置 → 外部账号绑定」手动关联。
+
+### 团队共享源包与模板
+
+- 在「信息源 → 团队共享源包」中，从本人已订阅且无凭据的公开源发布源包。团队成员可查看推荐说明，一次订阅多个源到已有或新建分组。新订阅直接复用现有信息源和历史文章，原有订阅保留原设置。作者和管理员可编辑或删除源包，管理员可设为官方推荐。
+- 在「选材与报告 → 提示词模板」中选择个人私有或团队共享。成员可将共享模板直接用于报告及定时简报，也可将系统或共享模板复制为个人模板。作者和管理员可撤回共享，原作者保留模板，需要继续运行的其他成员的简报计划应改选模板。历史报告保留生成时的提示词快照。
 
 ## 技术栈
 
@@ -74,12 +105,23 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_SECRET_KEY_PREVIOUS` | 可选，平时留空。轮换时填入上一把密钥，仅用于解密旧凭据。 |
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
+| `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | 默认每个 API Key 每分钟 `120` 次，`0` 表示不限频。 |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算和新用户默认日预算，分别为 `2000000`、`200000`，`0` 表示不限。 |
+| `CORANTO_PROVIDER_HOST_ALLOWLIST` | 默认留空。填写逗号分隔的精确主机名，用于通过标准 HTTP(S) 端口访问自托管模型与搜索 Provider。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | 默认留空，SMTP 仅可访问公网。需使用内网邮件中继时，由运维填写以逗号分隔的精确主机名。允许端口为 `25`、`465`、`587`、`2525`，云元数据和链路本地地址始终封禁。 |
+| `CORANTO_PUBLIC_BASE_URL`、`CORANTO_OAUTH_HOST_ALLOWLIST` | 默认留空。前者可固定 OAuth 回调的公开来源，填写协议、主机与非默认端口。后者是逗号分隔的内网 IdP 精确主机名。 |
+| `CORANTO_FEISHU_CLIENT_ID`、`CORANTO_FEISHU_CLIENT_SECRET`、`CORANTO_FEISHU_DISPLAY_NAME` | 默认留空。ID 和密钥同时设置时启用托管飞书 OAuth，显示名默认「飞书」。 |
+| `CORANTO_FEISHU_AUTHORIZE_URL`、`CORANTO_FEISHU_TOKEN_URL`、`CORANTO_FEISHU_USERINFO_URL` | 默认留空并使用飞书官方端点。 |
+| `CORANTO_FEISHU_AUTO_REGISTER`、`CORANTO_FEISHU_DEFAULT_ROLE`、`CORANTO_FEISHU_ALLOWED_DOMAINS` | 留空时分别使用 `false`、`member`、空白名单。允许域名以逗号分隔，要求提供商返回已验证邮箱。 |
+| `CORANTO_OIDC_CLIENT_ID`、`CORANTO_OIDC_CLIENT_SECRET`、`CORANTO_OIDC_ISSUER_URL` | 默认留空，三项同时配置时启用托管 OIDC。 |
+| `CORANTO_OIDC_DISPLAY_NAME`、`CORANTO_OIDC_SCOPES` | 留空时分别为「OIDC 单点登录」和 `openid email profile`，Scope 以空格分隔。 |
+| `CORANTO_OIDC_AUTO_REGISTER`、`CORANTO_OIDC_DEFAULT_ROLE`、`CORANTO_OIDC_ALLOWED_DOMAINS` | 留空时分别使用 `false`、`member`、空白名单。允许域名以逗号分隔，要求提供商返回已验证邮箱。 |
 | `CORANTO_SANDBOX_URL` | Compose 默认使用 `http://sandbox:8090`。设为空值可关闭 Tier 2 调用。 |
 | `CORANTO_SANDBOX_TOKEN` | 可选内部令牌，由后端、Worker 和沙箱共用同一值。 |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | 同时渲染的请求数，默认 `2`。 |
 | `CORANTO_SANDBOX_TIMEOUT_SECONDS` | 后端调用沙箱的超时，默认 `30` 秒。 |
+| `CORANTO_WORKER_MAX_JOBS`、`CORANTO_BASKET_LIMIT` | Worker 最大并发任务数和每用户选材篮上限，默认 `16`、`200`。 |
 | `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
 
 ## Zoraxy / Nginx HTTPS 反向代理
@@ -88,6 +130,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 2. 保留外部 `Host`（含非默认端口），由受信入口根据实际连接设置 `X-Forwarded-Proto` 和 `X-Forwarded-For`，覆盖客户端直接传入的转发头。Zoraxy 的 HTTP 代理规则应保留原始主机名并核对 HTTPS 转发协议与客户端地址。在直接终止 TLS 的 Nginx 上，分别可用 `proxy_set_header Host $http_host;`、`proxy_set_header X-Forwarded-Proto $scheme;` 和 `proxy_set_header X-Forwarded-For $remote_addr;`。 [Zoraxy 转发头文档](https://github.com/tobychui/zoraxy/wiki/Custom-Headers) · [Nginx 代理文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
 3. 将 `CORANTO_ALLOWED_ORIGINS` 设置为浏览器的完整 HTTPS 来源，仅填写协议、主机与非默认端口。标准 `443` 端口用 `https://coranto.example.com`，端口 `5443` 用 `https://coranto.example.com:5443`。设置 `CORANTO_COOKIE_SECURE=true`，并通过 HTTPS 入口测试登录和后续操作。
 4. 报告的 `GET /api/v1/reports/{id}/stream` 使用 SSE。上游各层应关闭该路径的响应缓冲和缓存，留足读取超时以使事件持续送达。Nginx 可对该路径使用 `proxy_buffering off;`、`proxy_cache off;`、`gzip off;` 和 `proxy_read_timeout 600s;`，其中 `600s` 是两次读取之间允许的空闲时间，与内置 Web 代理配置一致。通过实际 HTTPS 入口生成报告，确认事件陆续到达直至完成。 [内置 Web 代理配置](./docker/nginx.conf) · [Nginx 读取超时文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
+5. MCP 的精确路径为 `/api/v1/mcp`。Zoraxy 或外层 Nginx 应保留 HTTP 流式传输，按路径关闭请求和响应缓冲、缓存、压缩，读写超时至少 `600s`。透传 `Authorization`、`Origin`、`Mcp-Session-Id`、`MCP-Protocol-Version` 和 `Last-Event-ID`，保留响应的 `X-Accel-Buffering` 与 MCP 头。通过实际入口使用 MCP 客户端连接并调用只读工具。 [流式反代配置与验收命令](./docs/api.md#zoraxy-与-nginx-流式反代)
 
 ## 订阅和导入微信公众号文章
 
@@ -136,10 +179,11 @@ CORANTO_PORT=18081 CORANTO_ALLOWED_ORIGINS=http://127.0.0.1:18081 \
 cd frontend
 npm ci
 npx playwright install chromium
-CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
+CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
+  tests/browser.spec.ts tests/settings.browser.spec.ts tests/team-sharing.browser.spec.ts
 ```
 
-如果 Linux 主机缺少 Chromium 系统依赖，可用 `npx playwright install --with-deps chromium` 安装。空白栈用于基础浏览器用例，需要预置数据或模拟服务的用例须先准备各自的测试夹具。
+如果 Linux 主机缺少 Chromium 系统依赖，可用 `npx playwright install --with-deps chromium` 安装。上述命令在空白栈验收初始化、个人设置、团队共享和核心路由。需要专用测试数据或模拟服务的用例可使用对应的夹具。 [浏览器测试夹具](./backend/tests/fixtures/)
 
 ## 升级前备份与回退
 
@@ -167,11 +211,11 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
 )
 ```
 
-将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的固定版本镜像，执行 `docker compose up -d --wait`，再通过三个探针和应用登录验证升级结果。后端启动时自动执行 `alembic upgrade head`。 Phase 2 数据库沿 `0006 → 0007 → 0008 → 0009 → 0010` 线性迁移，保留既有报告。 [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的同版本镜像（Backend/Worker、Web 和 Sandbox），执行 `docker compose up -d --wait`，再核对三个探针、登录、既有订阅/报告和新功能。后端启动时自动执行 `alembic upgrade head`，从 `v0.1.1` 的 `0003_reports` 顺序升级至 `0013_phase4_team_sharing`。可用 `docker compose exec backend alembic current` 核对迁移版本。 [逐步迁移记录](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### 回退
 
-1. 暂停入口流量，执行 `docker compose stop` 停止升级后的整个栈。保留升级后的卷。回退应恢复执行前向 Alembic 迁移前的数据快照。
+1. 暂停入口流量，执行 `docker compose stop` 停止升级后的整个栈。保留升级后的卷。回退使用迁移前的 PostgreSQL、Redis 快照以及原配置、加密密钥和固定镜像。快照切换会回到备份时点，升级后写入的数据仍在升级卷中。
 2. 恢复升级前的 Compose、原环境配置和密钥。使用原 PostgreSQL 和 Redis 镜像，将同一份备份中的两份卷归档恢复到一组空卷。下方在恢复的 Compose 文件目录中运行，将 `backup_dir` 改为备份目录，并为 `-p` 选择一个未用过的项目名。
 
    ```bash

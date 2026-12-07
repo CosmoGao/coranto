@@ -97,6 +97,12 @@ function ScheduleEditor({ schedule, userId, close, focusOnClose }: {
   const timeError = fieldError(save.error, "schedule_config");
   const weekdayErrorId = useId();
   const selectionsError = templates.error ?? channels.error ?? groups.error;
+  const templateChoices = (templates.data ?? []).map((template) => ({
+    value: template.id, label: template.visibility === "shared" ? "团队 · " + template.name : template.name,
+  }));
+  const missingTemplate = !!(templates.isSuccess && draft.template_id
+    && !templateChoices.some(({ value }) => value === draft.template_id));
+  if (missingTemplate && draft.template_id) templateChoices.push({ value: draft.template_id, label: "原模板已不可用" });
   return <ReportEditor title={schedule ? "编辑简报计划" : "新建简报计划"}
     description="设置运行时间、选材范围与推送通道。" submitLabel="保存计划"
     onSubmit={submit} saving={save.isPending} error={save.error} dirty={dirty} close={close} focusOnClose={focusOnClose}>
@@ -174,9 +180,10 @@ function ScheduleEditor({ schedule, userId, close, focusOnClose }: {
       if (channels.isError) void channels.refetch();
       if (groups.isError) void groups.refetch();
     }} />}
-    <Field label="报告模板" error={fieldError(save.error, "template_id")}>{(field) =>
+    <Field label="报告模板" error={fieldError(save.error, "template_id")}
+      help={missingTemplate ? "请为此计划改选一个可用模板。" : undefined}>{(field) =>
       <Select {...field} value={draft.template_id ?? "default"} disabled={templates.isPending || templates.isError}
-        options={[{ value: "default", label: "默认综合报告" }, ...(templates.data ?? []).map(({ id, name }) => ({ value: id, label: name }))]}
+        options={[{ value: "default", label: "默认综合报告" }, ...templateChoices]}
         onValueChange={(value) => change("template_id", value === "default" ? null : value)} />}</Field>
     <Field label="附加要求" error={fieldError(save.error, "extra_instructions")}>{(field) =>
       <Textarea {...field} maxLength={4000} value={draft.extra_instructions ?? ""}

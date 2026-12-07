@@ -6,18 +6,18 @@
 
 Named after the 17th-century *coranto* (*currents of news*, the direct forerunner of the modern *gazette*) and paired with the Chinese name **邸报** (*Dibao*, historical curated news dispatches for decision-makers).
 
-> Phase 3 is implemented on the main branch. See [GitHub Releases](https://github.com/CosmoGao/coranto/releases) for released images and [`docs/plan.md`](./docs/plan.md) for the full plan.
+> Phases 1–4 are implemented on the main branch. See [GitHub Releases](https://github.com/CosmoGao/coranto/releases) for released images and [`docs/plan.md`](./docs/plan.md) for the full plan.
 
 ## Core Features
 
-- Public sources share fetching and baseline enrichment. Private sources, subscription groups, personal tags, reading states, prompt templates, and reports are isolated per user.
+- Public sources share fetching and baseline enrichment. Private sources, subscription groups, personal tags, reading states, private templates, and reports are isolated per user.
 - RSS and Atom support feed discovery, OPML import and export, and full-text extraction. Search sources use configurable providers.
 - Build declarative scrapers from natural-language instructions in the AI Scraper Studio. Preview results, refine the rules in conversation, save a scheduled source, and roll back to an earlier rule version.
 - Sources and the Intelligence Wall surface consecutive failures, empty results, and drops in parsing rates. For declarative scrapers, run a diagnosis and review the proposed rule changes and preview samples before applying a repair.
 - Follow WeChat Official Accounts through WeWe-RSS or RSSHub, or import a single shared article from Sources or Reader. Imported articles are deduplicated, stored in a private subscription, and sent to AI enrichment.
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
-- The report workbench combines filters, a persistent selection basket, four built-in templates, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
+- The report workbench combines filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
 
 ## Phase 3 Features
 
@@ -25,6 +25,37 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - **Cross-source semantic deduplication and event clustering**. With a compatible 1536-dimensional embedding model, merge near-duplicates in the Reader and compare event coverage on the Intelligence Wall. Clusters and article selections respect each user's subscriptions. Ingestion and reading work without embeddings.
 - **Custom Intelligence Wall and presentation mode**. Add, hide, resize, and reorder eight widget types, including tag and source feeds. Layouts are saved per user. Fullscreen presentation supports a theme switch, optional clock, refresh interval, and last-sync time.
 - **Scheduled briefings and delivery**. Generate daily, weekly, or Cron briefings with source citations and archive them automatically. Optionally deliver them via Feishu bot, SMTP, or generic Webhook and track the results. [Scheduled briefing setup](#configure-scheduled-briefings-and-delivery)
+
+## Phase 4 Integrations
+
+### API keys, REST API, and MCP
+
+From the sidebar account area, open **Personal settings → API keys**. Grant the scopes your client needs and save the complete key in your credential store when it appears. The REST API uses the `/api/v1` prefix. It searches articles visible to the key owner, lists sources and reports, and can generate reports asynchronously from filtered material.
+
+Connect an MCP client using **Streamable HTTP** at `https://coranto.example.com/api/v1/mcp` with the header `Authorization: Bearer <API Key>`. Grant the `mcp` scope and the scopes for the tools you use, such as `read:articles` for article search or `write:reports` for report generation. Configure streaming on any upstream Zoraxy or Nginx proxy. [REST and MCP reference](./docs/api.md) · [Reverse proxy setup](#https-reverse-proxy-with-zoraxy-or-nginx)
+
+Install the official CLI from the repository root and enter the key at the prompt.
+
+```bash
+uv tool install ./cli
+coranto config set --server https://coranto.example.com
+coranto whoami -o json
+coranto articles search "infrastructure" --mode hybrid -o json
+coranto packs list -o json
+```
+
+For automation, inject `CORANTO_SERVER` and `CORANTO_API_KEY` from your credential store. [CLI installation and commands](./cli/README.en.md)
+
+### Feishu OAuth and OpenID Connect
+
+Complete initial setup with a local account. In **System administration → Single sign-on**, add a Feishu or OIDC provider with its client ID and secret. OIDC also requires an issuer URL. Register the displayed callback at the identity provider, for example `https://coranto.example.com/api/v1/auth/oauth/<slug>/callback`. Match the public hostname and nondefault port exactly. Set `CORANTO_PUBLIC_BASE_URL` to pin the public origin behind an HTTPS proxy.
+
+You can also manage providers through the environment variables below. Their callback slugs are `feishu` and `oidc`. Environment-managed providers appear read-only in the admin UI, and client secrets are write-only. With no provider configured, the external sign-in option is disabled and local password sign-in is available. Automatic registration and verified-email linking are off by default. Existing users can link an identity from **Personal settings → External accounts**.
+
+### Team source packs and templates
+
+- In **Sources → Team source packs**, publish a pack from your eligible public subscriptions. Team members can read recommendations and subscribe to several sources in an existing or new group. The new subscriptions reuse the sources and existing articles, while existing subscriptions keep their settings. Authors and admins can edit or delete packs. Admins can mark a pack as official.
+- In **Reports → Prompt templates**, choose private or shared visibility. Team members can use a shared template in reports and scheduled briefings, or copy a system or shared template to their personal library. Authors and admins can withdraw a shared template while keeping its original owner. Other members can choose a replacement for affected schedules. Archived reports keep their template snapshots.
 
 ## Tech Stack
 
@@ -74,12 +105,23 @@ Set an optional embedding model on the default provider to enable related covera
 | `CORANTO_SECRET_KEY_PREVIOUS` | Optional. Leave blank in normal operation. During rotation, set it to the previous key for decrypting existing credentials. |
 | `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
 | `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
+| `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | Defaults to `120` requests per minute per API key. `0` disables rate limiting. |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`, `CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | Shared budget and default individual daily budget. Defaults to `2000000` and `200000`. `0` means unlimited. |
+| `CORANTO_PROVIDER_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hosts for self-hosted model and search providers on standard HTTP(S) ports. |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for administrator-managed WeChat bridges, for example `wewe-rss,rsshub`. Matching hosts may use private addresses and custom ports. |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | Empty by default, so SMTP connects only to public networks. Set comma-separated exact relay hostnames to allow private SMTP addresses. Allowed ports are `25`, `465`, `587`, and `2525`. Link-local and cloud metadata addresses are always blocked. |
+| `CORANTO_PUBLIC_BASE_URL`, `CORANTO_OAUTH_HOST_ALLOWLIST` | Empty by default. Set the public OAuth origin with scheme, hostname and nondefault port, or specify a comma-separated list of exact hosts for private identity providers, respectively. |
+| `CORANTO_FEISHU_CLIENT_ID`, `CORANTO_FEISHU_CLIENT_SECRET`, `CORANTO_FEISHU_DISPLAY_NAME` | Empty by default. The ID and secret enable an environment-managed Feishu provider. Its default display name is “飞书”. |
+| `CORANTO_FEISHU_AUTHORIZE_URL`, `CORANTO_FEISHU_TOKEN_URL`, `CORANTO_FEISHU_USERINFO_URL` | Empty values use the official Feishu endpoints. |
+| `CORANTO_FEISHU_AUTO_REGISTER`, `CORANTO_FEISHU_DEFAULT_ROLE`, `CORANTO_FEISHU_ALLOWED_DOMAINS` | Defaults to `false`, `member`, and an empty allowlist. Set comma-separated domains to require a matching verified email. |
+| `CORANTO_OIDC_CLIENT_ID`, `CORANTO_OIDC_CLIENT_SECRET`, `CORANTO_OIDC_ISSUER_URL` | Empty by default. Set all three to enable an environment-managed OIDC provider. |
+| `CORANTO_OIDC_DISPLAY_NAME`, `CORANTO_OIDC_SCOPES` | Empty values use “OIDC 单点登录” and `openid email profile`. Separate scopes with spaces. |
+| `CORANTO_OIDC_AUTO_REGISTER`, `CORANTO_OIDC_DEFAULT_ROLE`, `CORANTO_OIDC_ALLOWED_DOMAINS` | Defaults to `false`, `member`, and an empty allowlist. Set comma-separated domains to require a matching verified email. |
 | `CORANTO_SANDBOX_URL` | Defaults to `http://sandbox:8090` in Compose. Set an empty value to disable Tier 2 calls. |
 | `CORANTO_SANDBOX_TOKEN` | Optional internal token. Backend, Worker, and sandbox use the same value. |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | Concurrent render slots, default `2`. |
 | `CORANTO_SANDBOX_TIMEOUT_SECONDS` | Backend-to-sandbox call timeout, default `30` seconds. |
+| `CORANTO_WORKER_MAX_JOBS`, `CORANTO_BASKET_LIMIT` | Worker concurrency and per-user basket capacity. Defaults to `16` and `200`. |
 | `CORANTO_ENV`, `TZ` | Default to `production` and `Asia/Shanghai`. Daily token quotas still use UTC days. |
 
 ## HTTPS Reverse Proxy with Zoraxy or Nginx
@@ -88,6 +130,7 @@ Set an optional embedding model on the default provider to enable related covera
 2. Preserve the public `Host`, including any non-default port. The trusted edge sets `X-Forwarded-Proto` and `X-Forwarded-For` from the actual connection, replacing any client-supplied forwarding headers. In Zoraxy's HTTP proxy rule, preserve the original host and verify the forwarded HTTPS scheme and client address. When Nginx terminates TLS directly, use `proxy_set_header Host $http_host;`, `proxy_set_header X-Forwarded-Proto $scheme;`, and `proxy_set_header X-Forwarded-For $remote_addr;`. [Zoraxy forwarding header documentation](https://github.com/tobychui/zoraxy/wiki/Custom-Headers) · [Nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
 3. Set `CORANTO_ALLOWED_ORIGINS` to the browser's full HTTPS origin using only the scheme, host, and any non-default port. Use `https://coranto.example.com` for standard port `443` and `https://coranto.example.com:5443` for port `5443`. Set `CORANTO_COOKIE_SECURE=true`, then test sign-in and subsequent actions through the HTTPS entry point.
 4. Report generation uses SSE at `GET /api/v1/reports/{id}/stream`. Disable response buffering and caching for this path at every upstream proxy, and allow enough read time for events to continue arriving. For this path, Nginx can use `proxy_buffering off;`, `proxy_cache off;`, `gzip off;`, and `proxy_read_timeout 600s;`. The `600s` limit applies between successive reads and matches the bundled Web proxy. Generate a report through the actual HTTPS entry point and confirm that events arrive incrementally until completion. [Bundled Web proxy configuration](./docker/nginx.conf) · [Nginx read timeout documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout)
+5. For the exact MCP path `/api/v1/mcp`, keep streaming enabled in Zoraxy or Nginx, disable request and response buffering, caching and compression, and use a read and write timeout of at least `600s`. Forward `Authorization`, `Origin`, `Mcp-Session-Id`, `MCP-Protocol-Version`, and `Last-Event-ID`, and pass through the response's `X-Accel-Buffering` and MCP headers. Connect your MCP client and call a read-only tool through the actual entry point. [Streaming proxy configuration and verification](./docs/api.md#zoraxy-与-nginx-流式反代)
 
 ## Follow WeChat Official Accounts and Import Articles
 
@@ -136,10 +179,11 @@ CORANTO_PORT=18081 CORANTO_ALLOWED_ORIGINS=http://127.0.0.1:18081 \
 cd frontend
 npm ci
 npx playwright install chromium
-CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
+CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
+  tests/browser.spec.ts tests/settings.browser.spec.ts tests/team-sharing.browser.spec.ts
 ```
 
-On Linux hosts that lack Chromium system dependencies, run `npx playwright install --with-deps chromium`. The empty stack is for basic browser acceptance tests. Prepare the relevant fixtures for tests that require preloaded data or mock services.
+On Linux hosts that lack Chromium system dependencies, run `npx playwright install --with-deps chromium`. The command above uses an empty stack to test initial setup, personal settings, team sharing, and core routes. Test cases that require preloaded data or mock services have separate fixtures. [Browser test fixtures](./backend/tests/fixtures/)
 
 ## Backup Before Upgrades and Rollback
 
@@ -167,11 +211,11 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 )
 ```
 
-Store the logical backup and both volume archives in encrypted storage and keep them associated with the original configuration. After backup verification, select the verified, pinned target images, run `docker compose up -d --wait`, then check all three probes and sign in to verify the upgrade. The backend runs `alembic upgrade head` at startup. Phase 2 databases upgrade through `0006 → 0007 → 0008 → 0009 → 0010`, preserving existing reports. [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+Store the logical backup and both volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of the Backend/Worker, Web, and Sandbox images and run `docker compose up -d --wait`. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying each migration from `v0.1.1` (`0003_reports`) through `0013_phase4_team_sharing`. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### Rollback
 
-1. Pause incoming traffic and stop the entire upgraded stack with `docker compose stop`. Keep the upgraded volumes. Restore the snapshot from before the forward Alembic migration when rolling back.
+1. Pause incoming traffic and stop the entire upgraded stack with `docker compose stop`. Keep its volumes. Restore the pre-upgrade PostgreSQL and Redis snapshots with their original configuration, encryption keys, and pinned images. The restored deployment returns to the backup point. Writes made after the backup remain on the upgraded volumes.
 2. Restore the pre-upgrade Compose file, environment settings, and keys. Use the original PostgreSQL and Redis images to restore both archives from the same backup into a pair of empty volumes. Run the following from the restored Compose directory. Set `backup_dir` to the backup directory and use an unused project name with `-p`.
 
    ```bash

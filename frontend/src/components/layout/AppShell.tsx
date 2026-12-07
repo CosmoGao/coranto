@@ -50,6 +50,7 @@ function AccountActions({ user, basket, close }: { user: User; basket?: ReactNod
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
     query.removeQueries({ queryKey: ["sources"] });
+    query.removeQueries({ queryKey: ["source-packs"] });
     query.removeQueries({ queryKey: ["studio"] });
     query.removeQueries({ queryKey: ["drift"] });
     query.removeQueries({ queryKey: ["wechat"] });
@@ -79,7 +80,7 @@ function AccountActions({ user, basket, close }: { user: User; basket?: ReactNod
   return (
     <div className="account-actions">
       {basket}
-      <NavLink to="/settings" end className="sidebar-account" aria-label={`个人设置，${user.display_name}`} onClick={close}>
+      <NavLink to="/settings" end className="sidebar-account" onClick={close}>
         <span className="account-icon"><UserRound aria-hidden="true" /></span>
         <div>
           <p>{user.display_name}</p>

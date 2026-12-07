@@ -22,10 +22,10 @@ curl --fail-with-body \
 | --- | --- |
 | `read:articles` | `GET /articles*`、`/tags*`、`/clusters*`、`/wall/*`、`/basket` |
 | `write:articles` | 状态、标签、精翻、选材篮写入和大屏布局写入 |
-| `read:sources` | 信息源和分组读取、采集健康、漂移告警、微信公众号导入记录、抓取器版本 |
-| `write:sources` | 建源和订阅变更、抓取、OPML 导入与导出、抓取器工作室、微信公众号导入、漂移处理 |
+| `read:sources` | 信息源、团队源包和分组读取、采集健康、漂移告警、微信公众号导入记录、抓取器版本 |
+| `write:sources` | 建源和订阅变更、团队源包发布与订阅、抓取、OPML 导入与导出、抓取器工作室、微信公众号导入、漂移处理 |
 | `read:reports` | 报告列表、详情和导出、模板、计划、推送通道、运行与投递记录 |
-| `write:reports` | 创建、流式生成、取消、删除和推送报告，管理模板、计划和推送通道，以及投递重试 |
+| `write:reports` | 创建、流式生成、取消、删除和推送报告，发布或复制模板，管理计划和通道，以及投递重试 |
 | `mcp` | 原生 MCP 入口的基础权限，工具同时检查相应领域 Scope |
 
 浏览器使用 HttpOnly 会话 Cookie 调用接口，写操作须来自允许的 Origin。请求携带 `Authorization` 时采用 Bearer 身份。密钥管理、账号偏好、退出和管理端点要求浏览器会话。密钥管理客户端可以通过浏览器会话调用以下接口。
@@ -37,6 +37,20 @@ curl --fail-with-body \
 | `DELETE /api-keys/{id}` | 吊销本人指定密钥，返回 `204` |
 
 `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` 默认 120，按密钥独立计数，设为 0 时关闭。超限返回 `429 RATE_LIMITED` 与 `Retry-After` 秒数。语义检索、精翻和报告生成另受用户日配额限制。日配额与请求限频分别计算。
+
+### 飞书 OAuth 与 OIDC
+
+以下入口供浏览器登录和绑定使用。登录流不要求已有会话，但标记为绑定或管理的操作须使用浏览器 Cookie。OAuth 端点拒绝携带 `Authorization` 头的请求。
+
+| 方法和路径 | 行为 |
+| --- | --- |
+| `GET /auth/oauth/providers` | 返回已启用提供商的显示名、类型和 slug。默认返回空数组 |
+| `GET /auth/oauth/{slug}/start?intent=login` | 发起授权并返回 `302`。绑定时使用 `intent=link`，可指定允许的站内 `next` |
+| `GET /auth/oauth/{slug}/callback` | 校验授权响应与绑定 Cookie，返回站内 `302` |
+| `GET /auth/oauth/identities`、`DELETE /auth/oauth/identities/{id}` | 管理本人的绑定。只有一个登录方式时，先设置本地密码或绑定另一身份再解绑 |
+| `GET/POST /admin/oauth-providers`、`PATCH/DELETE /admin/oauth-providers/{id}`、`POST /admin/oauth-providers/{id}/test` | 管理员管理和验证提供商。环境变量托管项只读，Client Secret 只写入 |
+
+回调地址和托管变量见 [飞书 OAuth 与通用 OIDC 配置](../README.md#飞书-oauth-与通用-oidc)。
 
 ## 统一错误响应
 
@@ -59,11 +73,11 @@ curl --fail-with-body \
 | 403 | `INSUFFICIENT_SCOPE`、`SESSION_REQUIRED`、`CSRF_REJECTED`、`FORBIDDEN` | 对应权限、浏览器会话、请求来源或业务角色校验失败 |
 | 404 | `NOT_FOUND` | 资源不存在或调用者不可见 |
 | 409 | `CONFLICT`、`API_KEY_LIMIT` | 资源状态冲突，或活跃密钥已达上限 |
-| 422 | `VALIDATION_ERROR`、`BASKET_EMPTY`、`BASKET_LIMIT` | 参数或选材无效，字段提示见 `error.details.fields` |
+| 422 | `VALIDATION_ERROR`、`BASKET_EMPTY`、`BASKET_LIMIT`、`PRIVATE_SOURCE_FORBIDDEN` | 参数、选材或源包成员不合规，字段提示见 `error.details.fields` |
 | 429 | `RATE_LIMITED`、`QUOTA_EXCEEDED`、`EMBEDDING_RATE_LIMITED` | 请求限频、用户配额或上游向量服务限频 |
 | 502 / 503 | `PROVIDER_UNAVAILABLE`、`EMBEDDING_UNSUPPORTED`、`EMBEDDING_NOT_CONFIGURED`、`SERVICE_UNAVAILABLE` | 上游服务、模型配置或依赖服务异常 |
 
-分页接口通常返回 `{"items":[],"total":0,"page":1,"page_size":20,"has_next":false}`。文章、信息源和报告归档列表的 `page_size` 取 20、50 或 100。表中的 `{id}` 等路径参数使用资源实际 UUID。
+分页接口通常返回 `{"items":[],"total":0,"page":1,"page_size":20,"has_next":false}`。文章、信息源、源包和报告归档列表的 `page_size` 取 20、50 或 100。表中的 `{id}` 等路径参数使用资源实际 UUID。
 
 ## 文章与检索
 
@@ -134,6 +148,20 @@ curl --fail-with-body -G \
 | `POST /wechat/import-article` | 传真实的微信文章分享地址 `{"url":"https://mp.weixin.qq.com/s/ARTICLE_ID"}`。返回 `202`，重复导入返回 `200`。`/wechat/import` 同样可用 |
 | `GET /wechat/imports`、`GET /wechat/imports/{job_id}` | 查询本人导入列表或指定任务的 `status` |
 
+### 团队共享源包
+
+| 方法和路径 | Scope | 请求及结果 |
+| --- | --- | --- |
+| `GET /source-packs` | `read:sources` | 支持按名称或说明搜索 `q`、精确匹配 `category` 及分页。官方推荐置顶，其次按更新时间倒序 |
+| `GET /source-packs/{id}` | `read:sources` | 返回包信息与当前可用的公开源，成员源包含 `id`、`title`、`source_type`、公开链接、`health_status`、`note` 和调用者的 `already_subscribed` |
+| `POST /source-packs` | `write:sources` | 传 `name`、`source_ids`，可附 `description`、`category`、`notes`。成功返回 `201` 与详情 |
+| `PATCH /source-packs/{id}`、`DELETE /source-packs/{id}` | `write:sources` | 作者或管理员更新、删除。删除返回 `204`，已添加的订阅保留 |
+| `POST /source-packs/{id}/subscribe` | `write:sources` | 传 `{}` 订阅全部可用源。可传 `source_ids` 选定部分源，或传 `group_id` / `create_group_name` 分组，两种分组参数互斥 |
+
+列表返回 `source_count`、`created_by_user_id`、`owner_display_name`、`can_edit` 与 `is_official`。管理员可以设定 `is_official`。写入的 `source_ids` 为 1–50 个 UUID，须为提交者当前已订阅的、无归属无凭据的有效公开源。任一源不符合条件时整个提交返回 `422 PRIVATE_SOURCE_FORBIDDEN`。可用 `GET /sources?pack_eligible=true` 查看本人能加入源包的订阅。`notes` 是以提交的源 ID 为键的推荐说明，每条最多 255 字。PATCH 省略 `source_ids` 时仅更新元数据。
+
+订阅响应为 `{"subscribed":2,"existing":1,"skipped":0,"group_id":null}`。同名分组按当前用户创建或复用，已有订阅保留原来的分组和偏好。失效源从列表计数和详情剔除。订阅时，无法使用的项目或传入的非包成员计为 `skipped`。响应使用 `Cache-Control: no-store`。
+
 ## 模板、报告与推送
 
 报告至少需要模板 `template_id` 或临时要求 `extra_instructions`。可传 `filters` 直接选材，或传 `article_ids` 保留自定义文章顺序。两项都省略时使用当前选材篮。筛选选材按重要度、发布时间、入库时间、文章 ID 排序，最多取 `max_articles` 篇（1–200，默认 30），同时受 `CORANTO_BASKET_LIMIT` 约束。既有 `filter_snapshot` 可用于保存手动选材上下文，筛选成稿会保存实际使用的 `filters`。`clear_basket_after=true` 在成功后清理已选且在篮中的条目。
@@ -158,14 +186,15 @@ curl --fail-with-body -X POST \
 
 | 方法和路径 | 请求及结果 |
 | --- | --- |
-| `GET /report-templates`、`GET /report-templates/{id}` | 可用模板列表和详情 |
-| `POST /report-templates`、`PATCH /report-templates/{id}`、`DELETE /report-templates/{id}` | 创建示例 `{"name":"每日综述","system_prompt":"你是简报编辑。","user_prompt_template":"汇总 {{article_count}} 篇材料。"}`。删除个人模板返回 `204` |
+| `GET /report-templates`、`GET /report-templates/{id}` | 系统模板、团队共享模板和调用者的私有模板 |
+| `POST /report-templates`、`PATCH /report-templates/{id}`、`DELETE /report-templates/{id}` | 创建示例 `{"name":"每日综述","system_prompt":"你是简报编辑。","user_prompt_template":"汇总 {{article_count}} 篇材料。","visibility":"shared"}`。省略可见性时新模板默认为私有。删除返回 `204` |
+| `POST /report-templates/{id}/fork` | 使用 `write:reports` 将系统或共享模板派生为调用者的私有模板，返回 `201` |
 | `GET /reports?page=1&page_size=20`、`GET /reports/{id}` | 本人的概览分页或正文、引用、模板快照和用量详情 |
 | `GET /reports/{id}/stream` | `write:reports`，返回 SSE，详见下文 |
 | `POST /reports/{id}/cancel` | 取消报告，返回 `{"status":"cancelled"}` |
 | `GET /reports/{id}/export?format=markdown` | 完成后下载 `text/markdown`，附带原文参考文献 |
 | `DELETE /reports/{id}` | 删除非生成中的报告，返回 `204` |
-| `GET /report-schedules`、`GET /report-schedules/{id}`、`/report-schedules/{id}/runs` | 计划、详情和运行记录 |
+| `GET /report-schedules`、`GET /report-schedules/{id}`、`GET /report-schedules/{id}/runs` | 计划、详情和运行记录 |
 | `POST /report-schedules`、`PATCH /report-schedules/{id}`、`DELETE /report-schedules/{id}` | 创建示例 `{"name":"早报","schedule_type":"daily","schedule_config":{"hour":8},"extra_instructions":"整理今日要点"}`。删除返回 `204` |
 | `POST /report-schedules/{id}/run-now` | 试跑，返回 `202` 和运行对象 |
 | `GET /notification-channels`、`GET /notification-channels/{id}` | 推送通道列表和详情，包含脱敏的 `target_hint` |
@@ -223,7 +252,7 @@ curl --no-buffer --fail-with-body \
 | `get_cluster` | `read:articles` | `cluster_id`，返回事件簇及其可见成员 |
 | `list_reports` | `read:reports` | 返回本人报告归档分页 |
 | `get_report` | `read:reports` | `report_id`、`format`（默认 `structured`），也可用 `markdown` 导出已完成报告 |
-| `list_report_templates` | `read:reports` | 返回当前用户可使用的模板 |
+| `list_report_templates` | `read:reports` | 返回系统、团队共享和当前用户的私有模板 |
 | `generate_report` | `write:reports` | 支持 `title`、`template_id`、`extra_instructions`、`article_ids` 或 `filters`、`max_articles`（默认 20）、`wait` |
 
 文章筛选的 `source_id` 支持单个 UUID 或 UUID 数组，`tag_ids` 使用数组。分页参数默认 `page=1`、`page_size=20`，MCP 支持每页 1–100 条。报告 `wait=true` 为默认值，返回完整正文和可核验的 `[n]` 引用。传 `wait=false` 将任务提交给 Worker，立即返回 `report_id` 与状态，可用 `get_report` 或 REST 查询后续状态。
@@ -251,6 +280,8 @@ curl --no-buffer --fail-with-body \
 coranto whoami -o json
 coranto articles search "基础设施" --mode hybrid -o json
 coranto reports generate --q "基础设施" --extra "按原文引用整理" --export briefing.md
+coranto packs list --q "观察" -o json
+coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 ```
 
 完整命令、权限、配置及退出码见 [中文 CLI 手册](../cli/README.md) 和 [英文 CLI 手册](../cli/README.en.md)。

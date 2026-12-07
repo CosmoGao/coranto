@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from alembic import context
 from app.core.config import get_settings
 from app.core.db import Base
-from app.models import accounts, reports, schedules, wall  # noqa: F401
+from app.models import accounts, reports, schedules, sharing, sources, wall  # noqa: F401
 
 LOCK = text("SELECT pg_advisory_xact_lock(113013, 1)")
 

@@ -1,3 +1,4 @@
+import * as Tabs from "@radix-ui/react-tabs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight,
@@ -7,6 +8,7 @@ import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
+import { packsKey } from "../../api/sharing";
 import {
   formatTime, groupQuery, isScraperSource, sourceNames, sourcesKey, type Page, type Source,
 } from "../../api/sources";
@@ -20,6 +22,7 @@ import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 import { DriftRepairDrawer } from "./DriftRepairDrawer";
 import { ArticleDrawer, GroupDialog, OpmlDialog, SubscriptionDialog } from "./SourceDialogs";
 import { DriftAlertBadge, hasDriftDetails, SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
+import { SourcePacksPanel } from "./SourcePacksPanel";
 import { WechatImportDialog } from "./WechatImportDialog";
 
 const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all", driftOnly: false };
@@ -39,9 +42,36 @@ function SourceKind({ source }: { source: Source }) {
 }
 
 export function SourcesPage({ user }: { user: User }) {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "packs" ? "packs" : "subscriptions";
+  return <section className="sources-page">
+    <header className="page-header">
+      <div><h1>信息源</h1><p>管理订阅、查看采集状态和入库原文。</p></div>
+    </header>
+    <Tabs.Root value={tab} activationMode="manual" onValueChange={(value) => {
+      const next = new URLSearchParams(params);
+      if (value === "packs") { next.set("tab", "packs"); next.delete("drift"); }
+      else next.delete("tab");
+      setParams(next);
+    }}>
+      <Tabs.List className="source-tabs" aria-label="信息源管理">
+        <Tabs.Trigger value="subscriptions" asChild><Button variant="ghost">我的订阅</Button></Tabs.Trigger>
+        <Tabs.Trigger value="packs" asChild><Button variant="ghost">团队共享源包</Button></Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content className="source-tab-panel" value="subscriptions" forceMount>
+        <MySubscriptions user={user} activeTab={tab === "subscriptions"} />
+      </Tabs.Content>
+      <Tabs.Content className="source-tab-panel" value="packs">
+        <SourcePacksPanel user={user} />
+      </Tabs.Content>
+    </Tabs.Root>
+  </section>;
+}
+
+function MySubscriptions({ user, activeTab }: { user: User; activeTab: boolean }) {
   const cache = useQueryClient();
   const notify = useToast();
-  const groups = useQuery(groupQuery(user.id));
+  const groups = useQuery({ ...groupQuery(user.id), enabled: activeTab });
   const [searchParams, setSearchParams] = useSearchParams();
   const driftId = searchParams.get("drift");
   const [page, setPage] = useState(1);
@@ -71,6 +101,7 @@ export function SourcesPage({ user }: { user: User }) {
       return api<Page<Source>>("/sources?" + params, { signal });
     },
     refetchInterval: 5000,
+    enabled: activeTab,
     placeholderData: keepPreviousData,
     retry: false,
   });
@@ -127,6 +158,7 @@ export function SourcesPage({ user }: { user: User }) {
       cache.removeQueries({ queryKey: ["reader", user.id] });
       cache.removeQueries({ queryKey: ["wall", user.id] });
       void cache.invalidateQueries({ queryKey: ["basket", user.id] });
+      void cache.invalidateQueries({ queryKey: packsKey(user.id) });
       opener.current = null;
       close();
       notify("已取消订阅");
@@ -190,9 +222,7 @@ export function SourcesPage({ user }: { user: User }) {
   }
 
   return (
-    <section className="sources-page">
-      <header className="page-header">
-        <div><h1>信息源</h1><p>管理订阅、查看采集状态和入库原文。</p></div>
+    <div className="sources-page">
         <div className="source-actions">
           <Button variant="secondary" onClick={(event) => open(event, { mode: "groups" })}>
             <FolderOpen aria-hidden="true" />订阅分组
@@ -209,7 +239,6 @@ export function SourcesPage({ user }: { user: User }) {
           </Button>} />
           <Link to="/sources/new" ref={newAction} className="button" data-variant="primary"><Plus aria-hidden="true" />新增信息源</Link>
         </div>
-      </header>
       <Card className="source-list">
         <form className="source-filters" role="search" aria-label="筛选信息源" onSubmit={apply}>
           <Input aria-label="搜索信息源" placeholder="搜索名称或 Feed 地址" maxLength={255}
@@ -334,6 +363,6 @@ export function SourcesPage({ user }: { user: User }) {
           <Button variant="danger" loading={removing} loadingLabel="正在取消…" onClick={() => void unsubscribe()}>取消订阅</Button>
         </div>
       </Dialog>}
-    </section>
+    </div>
   );
 }

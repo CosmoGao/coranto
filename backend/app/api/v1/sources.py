@@ -47,6 +47,7 @@ from app.services.source_service import (
     commit_conflict,
     filtered_source_rows,
     patch_source,
+    public_pack_source,
     recent_runs,
     require_group,
     require_source,
@@ -110,10 +111,13 @@ async def list_sources(
     group_id: UUID | None = None,
     drift_only: bool = False,
     sort: Literal["name_asc", "name_desc", "created_desc"] = "created_desc",
+    pack_eligible: bool = False,
 ) -> Page[SourceView]:
     _page_size(page_size)
     user_id = identity.user.id
     query = filtered_source_rows(user_id, q, source_type, health_status)
+    if pack_eligible:
+        query = query.where(public_pack_source())
     if group_id is not None:
         query = query.where(Subscription.group_id == group_id)
     if drift_only:

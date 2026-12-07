@@ -4,7 +4,7 @@ import sys
 import httpx
 
 from coranto_cli.client import Client, CliError, safe_message
-from coranto_cli.commands import articles_cmd, config_cmd, reports_cmd, sources_cmd
+from coranto_cli.commands import articles_cmd, config_cmd, packs_cmd, reports_cmd, sources_cmd
 from coranto_cli.config import (
     ConfigError,
     ConfigStore,
@@ -55,7 +55,7 @@ def parser() -> ArgumentParser:
         return command
 
     commands = root.add_subparsers(dest="group", required=True)
-    for module in (config_cmd, sources_cmd, articles_cmd, reports_cmd):
+    for module in (config_cmd, sources_cmd, articles_cmd, reports_cmd, packs_cmd):
         module.register(commands, add)
     return root
 

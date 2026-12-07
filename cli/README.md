@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-使用用户级 API Key 从终端访问自部署的 Coranto，包括信息源、文章检索、事件簇、报告生成和 Markdown 导出。需要 Python 3.12 或更新版本。以下安装命令从仓库根目录执行。
+使用用户级 API Key 从终端访问自部署的 Coranto，包括信息源、团队源包、文章检索、事件簇、报告生成和 Markdown 导出。需要 Python 3.12 或更新版本。以下安装命令从仓库根目录执行。
 
 ```sh
 uv tool install ./cli
@@ -44,6 +44,8 @@ printf '%s\n' "$CORANTO_API_KEY" | coranto config set --api-key-stdin \
 | `whoami` | 任意有效 API Key |
 | `sources list [--q] [--type] [--health] [--page] [--page-size]`、`sources get <id>` | `read:sources` |
 | `sources fetch <id>` | `write:sources` |
+| `packs list [--q] [--category] [--page] [--page-size]`、`packs get <id>` | `read:sources` |
+| `packs subscribe <id> [--group-id ID \| --create-group NAME] [--source-id ID …]` | `write:sources` |
 | `tags list`、`clusters list [--window 24h\|72h\|7d] [--multi-source-only]`、`clusters get <id>` | `read:articles` |
 | `articles list [--source-id] [--tag-id] [--q] [--unread\|--read] [--starred] [--min-importance] [--dedupe] [--date-from] [--date-to] [--sort]`、`articles get <id> [--content]`、`articles search <query> [--mode hybrid\|keyword\|semantic] [--limit] [--source-id] [--tag-id]` | `read:articles` |
 | `articles mark <id> [--read\|--unread] [--star\|--unstar] [--note]` | `write:articles` |
@@ -52,6 +54,9 @@ printf '%s\n' "$CORANTO_API_KEY" | coranto config set --api-key-stdin \
 
 ```sh
 coranto sources list --type rss
+coranto packs list --q "观察" -o json
+coranto packs get "$PACK_ID" -o json
+coranto packs subscribe "$PACK_ID" --create-group "团队观察" -o json
 coranto articles search "基础设施" --mode hybrid --limit 10 -o json
 coranto reports generate --q "基础设施" --max-articles 12 \
   --extra "整理进展并标出引用" --export briefing.md -o json
@@ -59,7 +64,9 @@ coranto reports generate --extra "整理选材篮中的文章" --async -o json
 coranto reports export "$REPORT_ID" --out briefing.md
 ```
 
-生成报告时，`--template-id` 或 `--extra` 至少填一项。重复传 `--article-id` 可按顺序选材，也可用 `--q`、`--tag-id`、`--source-id`、日期和 `--dedupe` 筛选。省略选材参数时使用当前选材篮。`--wait` 为默认模式，消费 SSE 并输出成稿、引用与用量。`--async` 返回报告 ID，可用 `reports get` 查看状态，再导出已完成的报告。单独运行 `reports export` 时，省略 `--out` 会把 Markdown 输出到 stdout。在 JSON 模式下，正文放在 `content_markdown` 字段。
+`packs subscribe` 默认订阅包内全部可用源。重复传 `--source-id` 可选部分源。新建分组时复用同名个人分组，已有订阅保留原分组。
+
+生成报告时，`--template-id` 或 `--extra` 至少填一项。`templates list` 返回可使用的系统、团队共享和个人模板。重复传 `--article-id` 可按顺序选材，也可用 `--q`、`--tag-id`、`--source-id`、日期和 `--dedupe` 筛选。省略选材参数时使用当前选材篮。`--wait` 为默认模式，消费 SSE 并输出成稿、引用与用量。`--async` 返回报告 ID，可用 `reports get` 查看状态，再导出已完成的报告。单独运行 `reports export` 时，省略 `--out` 会把 Markdown 输出到 stdout。在 JSON 模式下，正文放在 `content_markdown` 字段。
 
 默认输出 `table`。`--output json`（或 `-o json`）在成功时只向 stdout 写一个 JSON 值，进度、错误和告警写入 stderr。普通 HTTP I/O 默认超时 30 秒，SSE 读取默认等待 600 秒。通过 `--timeout` 可设置最长 600 秒的超时。
 

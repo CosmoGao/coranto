@@ -1,4 +1,67 @@
 .sources-page { display: grid; gap: var(--space-5); }
+.source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.source-tabs .button[data-state="active"] {
+  color: var(--color-selected-fg);
+  background: var(--color-selected-bg);
+  font-weight: var(--font-weight-heading);
+}
+.source-tab-panel { margin-top: var(--space-4); min-width: 0; }
+.source-tab-panel[data-state="inactive"] { display: none; }
+.source-pack-content, .source-pack-choice {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.source-pack-content { gap: var(--space-4); }
+.source-pack-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.source-pack-list, .source-pack-row > .source-pack-content { min-width: 0; }
+.source-pack-list .source-pack-row > .source-pack-content { gap: var(--space-1); }
+.source-pack-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+.source-pack-items { margin: 0; padding: 0; list-style: none; min-width: 0; }
+.source-pack-items > li {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.source-pack-items > li:last-child { border-bottom: 0; }
+.source-pack-list .source-pack-items > li { padding-inline: var(--space-4); }
+.source-pack-choice {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+}
+.source-pack-choice[aria-invalid="true"] { border-color: var(--color-danger-text); }
+.source-pack-choice > legend { padding-inline: var(--space-1); font-weight: var(--font-weight-label); }
+.source-pack-choice .checkbox-field { width: fit-content; max-width: 100%; }
+.source-pack-overlay .overlay-header { overflow-wrap: anywhere; }
+.source-pack-overlay .overlay-body[hidden] { display: none; }
+@media (max-width: 767px) {
+  .source-pack-filters { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .source-tabs .button[data-state="active"] { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 .source-actions, .source-input-action {
   display: flex;
   flex-wrap: wrap;
