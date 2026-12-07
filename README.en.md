@@ -48,6 +48,8 @@ Both `healthz` and `readyz` should return `{"status":"ok"}`. `readyz` checks Pos
 
 Open `http://127.0.0.1:8080` to create the first administrator. New passwords must contain at least 10 characters. For a team deployment, complete setup through a restricted entry point before opening access. In System Administration, configure the base URL, light model, and reasoning model for the default OpenAI-compatible provider. You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider there before adding search sources.
 
+Set an optional embedding model on the default provider to enable related coverage and event clusters. The OpenAI-compatible endpoint must return 1536-dimensional vectors. Use the provider connection test to verify compatibility. Embedding calls count toward token usage and daily quotas. The reader can fold near duplicates across sources, and the intelligence wall can compare coverage of the same event. Both use the reader's current subscriptions.
+
 ## Deploy a Portainer Stack
 
 1. In a Docker Standalone environment, open **Stacks → Add stack → Web editor** and paste [`docker-compose.yml`](./docker-compose.yml) as-is. The production Compose file references images directly and injects container settings via `environment:`, so it can be deployed independently of a local `.env` file and source `build:` definitions.

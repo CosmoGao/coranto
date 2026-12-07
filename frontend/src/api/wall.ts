@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { User } from "./accounts";
 import { api } from "./client";
+import { clustersKey, type ClusterView, type ClusterWindow } from "./clusters";
 import type { DriftAlertSummary, DriftState } from "./drift";
 import type { Article } from "./reader";
 import type { Health, SourceType } from "./sources";
@@ -12,7 +13,7 @@ export type WallOverview = Record<MetricKey, number> & {
   definitions: Record<MetricKey, string>;
 };
 
-export type WallCard = Omit<Article, "state"> & {
+export type WallCard = Omit<Article, "state" | "cluster"> & {
   state: Pick<Article["state"], "is_read" | "is_starred">;
   in_basket: boolean;
 };
@@ -56,6 +57,16 @@ export function wallQuery<T>(user: User, endpoint: string) {
     refetchInterval: 60_000,
   };
 }
+
+type WallClusters = { window: ClusterWindow; items: ClusterView[] };
+
+export const wallClustersQuery = (user: User, window: ClusterWindow) => ({
+  queryKey: [...clustersKey(user.id), "wall", user.preferred_lang, window],
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    api<WallClusters>(`/wall/clusters?window=${window}&multi_source_only=true`, { signal }),
+  retry: false as const,
+  refetchInterval: 60_000,
+});
 
 const STREAM_LIMIT = 30;
 export const STREAM_REFRESH_SECONDS = 30;

@@ -9,10 +9,10 @@ import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Drawer } from "../../components/ui/Overlay";
-import { EmptyState, Skeleton } from "../../components/ui/Surfaces";
+import { EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 import "./basket.css";
 
-type Change = { action: "add" | "remove"; ids: string[] } | { action: "clear" };
+type Change = ({ action: "add" | "remove"; ids: string[] } | { action: "clear" }) & { inlineFeedback?: boolean };
 
 function useBasketData(userId: string) {
   const client = useQueryClient();
@@ -43,13 +43,14 @@ function useBasketData(userId: string) {
       client.setQueryData(key, basket);
       void client.invalidateQueries({ queryKey: readerLists(userId) });
       void client.invalidateQueries({ queryKey: ["wall", userId] });
+      if (input.inlineFeedback) return;
       if (input.action === "add") {
         notify(basket.items.length > previous ? "已加入报告选材篮" : "文章已在报告选材篮中");
       } else {
         notify(input.action === "clear" ? "报告选材篮已清空" : "已移出报告选材篮");
       }
     },
-    onError: (error) => notify(errorMessage(error), "info"),
+    onError: (error, input) => { if (!input.inlineFeedback) notify(errorMessage(error), "info"); },
   });
   const ids = new Set((query.data?.items ?? []).map(({ article }) => article.id));
   const toggle = (id: string) => change.mutate({ action: ids.has(id) ? "remove" : "add", ids: [id] });
@@ -69,16 +70,34 @@ export function useBasket() {
   return value;
 }
 
-export function BasketAction({ id, title, compact = false }: { id: string; title: string; compact?: boolean }) {
+export function BasketAction({ id, title, compact = false, inlineFeedback = false }: {
+  id: string; title: string; compact?: boolean; inlineFeedback?: boolean;
+}) {
   const { ids, toggle, available, change } = useBasket();
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
   const selected = ids.has(id);
   const busy = change.isPending && change.variables?.action !== "clear" && change.variables?.ids.includes(id);
   const label = selected ? "移出选材篮" : "加入选材篮";
-  return <Button variant={compact ? "ghost" : "secondary"} size="compact" aria-label={label + (compact ? " " + title : "")}
+  const button = <Button variant={compact ? "ghost" : "secondary"} size="compact" aria-label={label + (compact ? " " + title : "")}
     disabled={!available} loading={busy} loadingLabel="正在更新…"
-    onClick={() => toggle(id)}>
+    onClick={() => {
+      if (!inlineFeedback) {
+        toggle(id);
+        return;
+      }
+      setError("");
+      setMessage("");
+      change.mutate({ action: selected ? "remove" : "add", ids: [id], inlineFeedback: true }, {
+        onSuccess: () => setMessage(selected ? "已移出选材篮" : "已加入选材篮"),
+        onError: (failure) => setError(errorMessage(failure)),
+      });
+    }}>
     {selected ? <X aria-hidden="true" /> : <Plus aria-hidden="true" />}{label}
   </Button>;
+  return inlineFeedback ? <div>{button}<FormError message={error} />
+    <span className="visually-hidden" role="status">{message}</span>
+  </div> : button;
 }
 
 export function BasketContents({ close, compact = false }: { close?: () => void; compact?: boolean }) {

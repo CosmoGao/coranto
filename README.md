@@ -48,6 +48,8 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 打开 `http://127.0.0.1:8080` 创建首位管理员，新密码至少需要 10 个字符。团队部署应在受控入口完成初始化后再开放访问。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个搜索 Provider。
 
+在默认模型服务中填写「向量模型（Embedding）」可启用关联报道和热点事件。模型须通过 OpenAI 兼容的向量接口返回 1536 维向量，可用「测试连接」核对。向量调用计入 Token 用量和日配额。阅读器可合并跨源近似重复，情报大屏可比较同一事件的多源报道。两处都只显示当前订阅可见的内容。
+
 ## Portainer Stack 部署
 
 1. 在 Docker Standalone 环境进入 **Stacks → Add stack → Web editor**，将 [`docker-compose.yml`](./docker-compose.yml) 原样粘贴到编辑器。生产 Compose 直接引用镜像，通过 `environment:` 注入容器配置，可独立于本地 `.env` 文件和源码 `build:` 部署。

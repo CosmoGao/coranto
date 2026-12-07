@@ -19,7 +19,7 @@ from app.services.ai.quota import Quota
 from app.services.ai.translator import markdown_blocks
 from app.services.ingest.urls import digest
 from app.workers import jobs
-from app.workers.ai_jobs import recover_ai_queue_cron
+from app.workers.ai_jobs import embed_article_job, recover_ai_queue_cron
 from tests.fixtures.llm_server import ENGLISH_BODY, ENGLISH_HTML, ENGLISH_NEXT, KEY, MockLLM
 from tests.fixtures.source_network import FixtureNetwork
 from tests.integration.test_accounts import USERS
@@ -87,6 +87,7 @@ async def drain(app, name):
             func(jobs.fetch_source_job, timeout=15),
             func(jobs.enrich_article_job, timeout=15, keep_result=0),
             func(jobs.translate_article_job, timeout=15, keep_result=0),
+            func(embed_article_job, timeout=15, keep_result=0),
         ],
         queue_name=name,
         redis_pool=redis,

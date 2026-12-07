@@ -15,6 +15,8 @@ TABLES = {
     "subscription_groups",
     "subscriptions",
     "articles",
+    "event_clusters",
+    "event_cluster_articles",
     "article_enrichments",
     "article_translations",
     "tags",

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.schemas.clusters import ClusterView, ClusterWindow
 from app.schemas.reader import ArticleCard
 from app.schemas.sources import DriftAlertSummary, DriftState, Health, SourceType
 
@@ -74,6 +75,11 @@ class WallTrends(BaseModel):
     current: TimeWindow
     previous: TimeWindow
     items: list[TrendingTag]
+
+
+class WallClusters(BaseModel):
+    window: ClusterWindow
+    items: list[ClusterView]
 
 
 class SourceHealth(BaseModel):

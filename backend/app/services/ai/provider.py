@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from math import hypot, isfinite
 from time import perf_counter
 from typing import Annotated, Any
 from uuid import UUID
@@ -17,6 +18,7 @@ from app.core.crypto import CredentialCipher, CredentialDecryptionError, credent
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.providers import LLMProvider
+from app.models.sources import EMBEDDING_DIMENSIONS
 from app.schemas.ai import (
     LLMProviderCreate,
     LLMProviderPatch,
@@ -40,6 +42,11 @@ class ProviderUsage(BaseModel):
     total_tokens: TokenCount
 
 
+class EmbeddingUsage(BaseModel):
+    prompt_tokens: TokenCount
+    total_tokens: TokenCount
+
+
 class CompletionMessage(BaseModel):
     content: CompletionText
 
@@ -58,6 +65,33 @@ def unavailable(message: str = "模型服务暂不可用，请检查配置后重
 
 def _format_error() -> AppError:
     return AppError(502, "INVALID_MODEL_OUTPUT", "模型返回的内容格式不符合要求。")
+
+
+def _embedding_vector(data: Any) -> list[float]:
+    try:
+        values = data["data"][0]["embedding"]
+        if not isinstance(values, list):
+            raise ValueError
+        if len(values) != EMBEDDING_DIMENSIONS:
+            raise AppError(502, "EMBEDDING_DIMENSION_MISMATCH", "向量模型须返回 1536 维向量。")
+        if not all(type(value) in (int, float) and isfinite(value) for value in values):
+            raise ValueError
+        scale = max(map(abs, values))
+        scaled = [value / scale for value in values]
+        length = hypot(*scaled)
+        return [value / length for value in scaled]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, ArithmeticError):
+        raise _format_error() from None
+
+
+def _dimensions_rejected(data: Any) -> bool:
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        parameter, message = error.get("param"), error.get("message")
+        return parameter == "dimensions" or (
+            not parameter and (not message or "dimensions" in str(message).lower())
+        )
+    return not error or "dimensions" in str(error).lower()
 
 
 def _aad(provider_id: UUID) -> bytes:
@@ -232,7 +266,8 @@ class LLMClient:
         self.http.max_redirects = 0
         self.api_key = _key(provider, settings)
         self.redact = SecretRedactor([self.api_key] if self.api_key else [])
-        self.url = provider.base_url.rstrip("/") + "/chat/completions"
+        self.base_url = provider.base_url.rstrip("/")
+        self.url = self.base_url + "/chat/completions"
 
     def charge(
         self,
@@ -244,7 +279,13 @@ class LLMClient:
         report_id: UUID | None = None,
         source_id: UUID | None = None,
     ) -> Charge:
-        model = self.provider.light_model if tier == "light" else self.provider.reasoning_model
+        model = {
+            "light": self.provider.light_model,
+            "reasoning": self.provider.reasoning_model,
+            "embedding": self.provider.embedding_model,
+        }[tier]
+        if model is None:
+            raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未配置向量模型。")
         return Charge(
             self.provider.id, model, task, tier, user_id, article_id, report_id, source_id
         )
@@ -368,6 +409,62 @@ class LLMClient:
         )
         if status == 400:
             raise unavailable()
+
+    async def embed(
+        self,
+        value: str,
+        user_id: UUID | None,
+        article_id: UUID | None = None,
+        *,
+        source_id: UUID | None = None,
+    ) -> list[float]:
+        charge = self.charge("embed", user_id, article_id, tier="embedding", source_id=source_id)
+        body = {"model": charge.model_name, "input": value}
+        vector = await self._embed_request(charge, {**body, "dimensions": EMBEDDING_DIMENSIONS})
+        if vector is None:
+            vector = await self._embed_request(charge, body)
+        assert vector is not None
+        return vector
+
+    async def _embed_request(self, charge: Charge, body: dict) -> list[float] | None:
+        estimate = _tokens(body["input"])
+        reservation = await self.quota.reserve(charge, estimate)
+        started = perf_counter()
+        status: UsageStatus = "error"
+        tokens = Tokens()
+        try:
+            response = await self.http.request(
+                "POST", self.base_url + "/embeddings", headers=self._headers(), json=body
+            )
+            try:
+                data = response.json()
+            except (ValueError, RecursionError):
+                data = None
+            usage = data.get("usage") if isinstance(data, dict) else None
+            if response.is_success:
+                # 兼容未提供 usage 的服务，按输入估算用量。
+                tokens = Tokens(estimate, 0, estimate)
+            if usage is not None:
+                try:
+                    parsed = EmbeddingUsage.model_validate(usage)
+                    tokens = Tokens(parsed.prompt_tokens, 0, parsed.total_tokens)
+                except ValueError:
+                    pass
+            if response.status_code == 400 and "dimensions" in body and _dimensions_rejected(data):
+                return None
+            if response.status_code in {404, 405, 501}:
+                raise AppError(502, "EMBEDDING_UNSUPPORTED", "模型服务未提供兼容的向量接口。")
+            if response.status_code == 429:
+                raise AppError(429, "EMBEDDING_RATE_LIMITED", "向量模型服务限流。")
+            if not response.is_success:
+                raise unavailable("向量模型服务暂不可用，请检查配置。")
+            vector = _embedding_vector(data)
+            status = "ok"
+            return vector
+        finally:
+            await self.quota.finish(
+                charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
+            )
 
     async def stream_text(
         self,

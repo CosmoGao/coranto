@@ -8,11 +8,13 @@ from pydantic import AwareDatetime, BeforeValidator, Field, model_validator
 from app.core.db import DB
 from app.core.security import SignedIn
 from app.schemas.accounts import InputModel
+from app.schemas.clusters import ClusterWindow
 from app.schemas.wall import (
     GroupBy,
     SourceHealth,
     StreamCursor,
     TrendWindow,
+    WallClusters,
     WallColumns,
     WallOverview,
     WallStream,
@@ -89,6 +91,17 @@ async def stream(query: Annotated[StreamQuery, Query()], identity: SignedIn, db:
 @router.get("/trending-tags")
 async def trending_tags(identity: SignedIn, db: DB, window: TrendWindow = "24h") -> WallTrends:
     return await wall_service.trending_tags(db, identity.user.id, window)
+
+
+@router.get("/clusters")
+async def clusters(
+    identity: SignedIn,
+    db: DB,
+    window: ClusterWindow = "72h",
+    limit: Annotated[int, Query(ge=1, le=50)] = 8,
+    multi_source_only: bool = True,
+) -> WallClusters:
+    return await wall_service.clusters(db, identity.user, window, limit, multi_source_only)
 
 
 @router.get("/source-health")

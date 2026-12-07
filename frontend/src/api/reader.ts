@@ -1,5 +1,6 @@
 import type { User } from "./accounts";
 import { api } from "./client";
+import { clustersKey, type ClusterSummary, type RelatedArticles } from "./clusters";
 import { sourcesKey, type Page, type Source } from "./sources";
 
 export type Tag = {
@@ -31,6 +32,7 @@ export type Article = {
   fetched_at: string;
   tags: ArticleTag[];
   state: ArticleState;
+  cluster?: ClusterSummary | null;
 };
 export type WorkStatus = "pending" | "processing" | "completed" | "failed";
 export type Translation = {
@@ -63,6 +65,7 @@ export type ReaderFilters = {
   tag_ids: string;
   is_read: string;
   is_starred: string;
+  dedupe_clusters: boolean;
 };
 export type ArticleFilters = {
   q?: string;
@@ -78,6 +81,7 @@ export type ArticleFilters = {
   is_starred?: boolean | string;
   min_importance?: number;
   in_basket?: boolean;
+  dedupe_clusters?: boolean;
 };
 
 export const tagsKey = (userId: string) => ["tags", userId] as const;
@@ -113,6 +117,13 @@ export const detailQuery = (user: User, id: string) => ({
   queryKey: articleKey(user, id),
   queryFn: ({ signal }: { signal: AbortSignal }) => api<ArticleDetail>(`/articles/${id}`, { signal }),
   retry: false,
+});
+
+export const relatedQuery = (user: User, id: string) => ({
+  queryKey: [...clustersKey(user.id), "related", user.preferred_lang, id],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<RelatedArticles>(`/articles/${id}/related`, { signal }),
+  retry: false as const,
+  refetchInterval: 15_000,
 });
 
 export const readerSourcesQuery = (userId: string) => ({

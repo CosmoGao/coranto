@@ -60,6 +60,14 @@
   text-decoration: underline;
 }
 .wall-empty { color: var(--color-text-muted); padding-block: var(--space-2); }
+.wall-cluster-card, .wall-cluster-detail {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wall-cluster-detail > .wall-entries > li { padding-block: var(--space-3); }
 .wall-drift {
   display: flex;
   flex-wrap: wrap;

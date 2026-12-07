@@ -151,6 +151,7 @@ class Quota:
                 strict = charge.report_id is not None or charge.task_type in (
                     *STUDIO_TASKS,
                     "scraper_repair",
+                    "embed",
                 )
                 limit, used = await self._check(db, charge, estimate if strict else 0)
                 if limit is None:

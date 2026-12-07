@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { LayoutGrid, Maximize, Minimize, Rss, Tag, TriangleAlert } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { formatTime } from "../../api/sources";
 import { wallQuery, type GroupBy, type MetricKey, type WallCard, type WallColumns, type WallOverview } from "../../api/wall";
@@ -9,6 +9,7 @@ import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Surfaces";
 import { BasketAction } from "../reports/Basket";
 import { WallArticle, WallArticleDrawer, type OpenArticle } from "./WallArticle";
+import { WallClusterPanel } from "./WallClusterPanel";
 import { WallQueryContent } from "./WallQueryContent";
 import { WallHealthPanel, WallStreamPanel, WallTrendsPanel } from "./WallSidePanels";
 import { usePresentation } from "./usePresentation";
@@ -99,13 +100,23 @@ function Columns({ user, open }: { user: User; open: OpenArticle }) {
 
 export function WallPage({ user }: { user: User }) {
   const [article, setArticle] = useState<WallCard | null>(null);
+  const [params, setParams] = useSearchParams();
+  const cluster = params.get("cluster") ?? "";
+  const clusterId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(cluster) ? cluster : null;
   const opener = useRef<HTMLButtonElement>(null);
+  const clusterOpener = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { presenting, toggle } = usePresentation(article !== null);
+  const { presenting, toggle } = usePresentation(article !== null || clusterId !== null);
   const open: OpenArticle = (selection, trigger) => {
     opener.current = trigger;
     setArticle(selection);
   };
+  function chooseCluster(id: string | null) {
+    const next = new URLSearchParams(params);
+    if (id) next.set("cluster", id);
+    else next.delete("cluster");
+    setParams(next, { replace: true });
+  }
   const FullscreenIcon = presenting ? Minimize : Maximize;
   return <div className="wall-page" data-presenting={presenting || undefined}>
     <header className="page-header wall-header">
@@ -118,6 +129,11 @@ export function WallPage({ user }: { user: User }) {
     <div className="wall-dashboard">
       <Columns user={user} open={open} />
       <div className="wall-side">
+        <WallClusterPanel user={user} selected={clusterId} open={(id, trigger) => {
+          clusterOpener.current = trigger;
+          chooseCluster(id);
+        }} close={() => chooseCluster(null)}
+          focusOnClose={() => clusterOpener.current?.isConnected ? clusterOpener.current : heading.current} />
         <WallStreamPanel user={user} open={open} />
         <WallTrendsPanel user={user} />
         <WallHealthPanel user={user} />

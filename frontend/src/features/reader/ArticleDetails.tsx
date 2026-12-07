@@ -1,7 +1,10 @@
-import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Tags } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Layers2, Tags } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, errorMessage } from "../../api/client";
-import { tagOptions, type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation } from "../../api/reader";
+import { Link } from "react-router";
+import type { User } from "../../api/accounts";
+import { api, ApiError, errorMessage } from "../../api/client";
+import { relatedQuery, tagOptions, type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation } from "../../api/reader";
 import { formatTime } from "../../api/sources";
 import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Button } from "../../components/ui/Button";
@@ -20,15 +23,55 @@ type Mode = typeof MODES[number]["id"];
 
 const normalizedTag = (name: string) => name.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
 
+function RelatedCoverage({ user, id, onFollow }: { user: User; id: string; onFollow: (id: string) => void }) {
+  const query = useQuery(relatedQuery(user, id));
+  const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  const related = denied ? undefined : query.data;
+  return <section className="reader-related" aria-labelledby="reader-related-title">
+    <div className="reader-section-heading">
+      <h3 id="reader-related-title">关联事件与多源报道</h3>
+      {related?.cluster && related.cluster.source_count > 1 && <Badge>
+        <Layers2 aria-hidden="true" />{related.cluster.source_count} 个来源
+      </Badge>}
+    </div>
+    {query.isPending && <Skeleton label="正在查找关联报道…" rows={2} />}
+    {query.isError && <div className="reader-section-heading">
+      <p className="field-error" role="status">{errorMessage(query.error)}</p>
+      <Button variant="secondary" size="compact" onClick={() => void query.refetch()}>重试关联报道</Button>
+    </div>}
+    {related && !related.items.length && <p className="muted">
+      {related.embedding_available ? "近 72 小时暂无匹配的报道。" : "这篇文章暂时没有可用的向量。"}
+    </p>}
+    {!!related?.items.length && <ul className="reader-related-list">
+      {related.items.map((item) => {
+        const title = item.title_translated || item.title;
+        return <li key={item.id}>
+          <div>
+            <Link to={`/reader?article=${item.id}`} replace onClick={(event) => {
+              if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onFollow(item.id);
+            }}>{title}</Link>
+            <p className="reader-meta">{item.source_title} · {formatTime(item.published_at ?? item.fetched_at)}</p>
+            {item.one_liner && <p>{item.one_liner}</p>}
+          </div>
+          <BasketAction id={item.id} title={title} compact inlineFeedback />
+        </li>;
+      })}
+    </ul>}
+    {related?.cluster && <Link className="reader-external" to={`/wall?cluster=${related.cluster.id}`}>查看事件全部报道</Link>}
+  </section>;
+}
+
 export function ReaderArticleDetail({
-  article, onState, updatingState, onEditTags, onTags, onTranslation,
+  user, article, onState, updatingState, onEditTags, onTags, onTranslation, onRelated,
 }: {
+  user: User;
   article: ArticleDetail;
   onState: (values: UpdateState) => void;
   updatingState: boolean;
   onEditTags: (element: HTMLButtonElement) => void;
   onTags: (tags: ArticleTag[]) => void;
   onTranslation: (translation: Translation) => void;
+  onRelated: (id: string) => void;
 }) {
   const [mode, setMode] = useState<Mode>("original");
   const [translationBusy, setTranslationBusy] = useState(false);
@@ -76,7 +119,7 @@ export function ReaderArticleDetail({
       <header className="reader-article-header">
         <div className="reader-meta">{article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}
           {article.author && <span> · {article.author}</span>}</div>
-        <h2>{heading}</h2>
+        <h2 tabIndex={-1} data-article-heading>{heading}</h2>
         {heading !== article.title && <p className="muted">{article.title}</p>}
         <div className="reader-actions">
           <Button variant="secondary" size="compact" disabled={updatingState} aria-pressed={article.state.is_read}
@@ -87,7 +130,7 @@ export function ReaderArticleDetail({
             onClick={() => onState({ is_starred: !article.state.is_starred })}>
             <Bookmark aria-hidden="true" />{article.state.is_starred ? "取消收藏" : "收藏"}
           </Button>
-          <BasketAction id={article.id} title={heading} />
+          <BasketAction id={article.id} title={heading} inlineFeedback />
           {link && <a className="reader-external" href={link} target="_blank" rel="noopener noreferrer">打开原网页 <ExternalLink aria-hidden="true" /></a>}
         </div>
       </header>
@@ -124,6 +167,8 @@ export function ReaderArticleDetail({
         </div>}
         <FormError message={tagError} />
       </section>
+
+      <RelatedCoverage user={user} id={article.id} onFollow={onRelated} />
 
       <section className="reader-content" aria-label="文章正文">
         <div className="reader-content-tools">

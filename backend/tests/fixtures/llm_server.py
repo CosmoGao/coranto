@@ -29,7 +29,33 @@ class MockLLM:
         self.models = Counter()
         self.formats = Counter()
         self.authorized = 0
+        self.embedding_requests = []
         self.app.post("/v1/chat/completions")(self.chat)
+        self.app.post("/v1/embeddings")(self.embed)
+
+    async def embed(self, request: Request):
+        body = await request.json()
+        self.embedding_requests.append(body)
+        model = body["model"]
+        if model == "embedding-fallback" and "dimensions" in body:
+            return JSONResponse(
+                {"error": {"param": "dimensions", "message": "unknown parameter"}},
+                status_code=400,
+            )
+        rejection = {
+            "embedding-404": 404,
+            "embedding-405": 405,
+            "embedding-429": 429,
+            "embedding-501": 501,
+        }.get(model)
+        if rejection:
+            return JSONResponse({"error": {"message": "fixture rejection"}}, status_code=rejection)
+        # 第二共享源略有差异，便于验证私有报道不影响另一用户的质心。
+        vector = [3, int("共用比对" in body["input"])] + [0] * 1534
+        return {
+            "data": [{"embedding": vector if model != "embedding-short" else vector[:2]}],
+            "usage": {"prompt_tokens": 11, "total_tokens": 11},
+        }
 
     async def chat(self, request: Request):
         body = await request.json()

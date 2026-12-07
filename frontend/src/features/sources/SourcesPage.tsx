@@ -123,6 +123,10 @@ export function SourcesPage({ user }: { user: User }) {
     setRemoving(true);
     try {
       await api("/subscriptions/" + overlay.source.subscription.id, { method: "DELETE" });
+      cache.removeQueries({ queryKey: ["clusters", user.id] });
+      cache.removeQueries({ queryKey: ["reader", user.id] });
+      cache.removeQueries({ queryKey: ["wall", user.id] });
+      void cache.invalidateQueries({ queryKey: ["basket", user.id] });
       opener.current = null;
       close();
       notify("已取消订阅");
