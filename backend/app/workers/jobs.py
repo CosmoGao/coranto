@@ -13,6 +13,7 @@ from app.core.ssrf import SafeHttpClient
 from app.models.sources import Article, JobRun, Source
 from app.schemas.sources import SearchSourceConfig
 from app.services.ai.queue import AIQueueItem, enqueue_ai
+from app.services.drift_service import observe_capture
 from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
 from app.services.scraper_studio_service import (
@@ -24,7 +25,6 @@ from app.services.search_provider_service import adapter_for, enabled_provider
 from app.services.source_service import (
     FETCH_JOB_TYPES,
     SOURCE_TYPES,
-    health_for_failures,
     live_subscription,
     recent_runs,
     source_credentials,
@@ -211,6 +211,7 @@ async def _finish(
         if source is not None:
             # 采集期间修改了配置，使用最新配置重新投递。
             source.next_fetch_at = min(source.next_fetch_at or now, now)
+        run.error_code = "SOURCE_CHANGED" if source is not None else "SOURCE_INACTIVE"
         run.status = "skipped"
         await db.commit()
         return None, []
@@ -219,28 +220,35 @@ async def _finish(
     pending = []
     verify_paused = source.health_status == "paused"
     interval = timedelta(minutes=source.fetch_interval_minutes)
+    run.items_fetched = captured.items_fetched
+    run.items_matched = captured.items_matched
+    run.items_parsed = captured.items_parsed
+    if captured.items_matched:
+        run.parse_rate = captured.items_parsed / captured.items_matched
+    elif error is None and not captured.not_modified:
+        run.parse_rate = 0.0
     if error is not None:
         run.status = "failed"
         run.error_code, run.error_summary = error.code, error.message
         source.last_error_summary = error.message
-        source.consecutive_failures += 1
-        source.health_status = health_for_failures(source.consecutive_failures)
+    elif captured.not_modified:
+        run.status = "skipped"
+        source.last_success_at = now
+    else:
+        run.status = "succeeded"
+        run.items_new, pending = await save_articles(db, source, captured)
+        source.last_success_at = now
+        source.last_error_summary = None
+        source.etag, source.last_modified = captured.etag, captured.last_modified
+
+    await observe_capture(db, source, run)
+    if error is not None:
         if source.consecutive_failures >= 3:
             interval = min(
                 timedelta(hours=6), interval * 2 ** min(source.consecutive_failures - 3, 6)
             )
         if not verify_paused and run.attempt <= len(RETRY_DELAYS):
             retry = RETRY_DELAYS[run.attempt - 1]
-    else:
-        run.status = "skipped" if captured.not_modified else "succeeded"
-        run.items_fetched = captured.items_fetched
-        run.items_new, pending = await save_articles(db, source, captured)
-        source.last_success_at = now
-        source.last_error_summary = None
-        source.consecutive_failures = 0
-        source.health_status = "healthy"
-        if not captured.not_modified:
-            source.etag, source.last_modified = captured.etag, captured.last_modified
     source.next_fetch_at = now + (
         interval if retry is None else timedelta(seconds=retry) + RECOVERY_LEASE
     )
@@ -269,6 +277,8 @@ async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
         try:
             async with asyncio.timeout(FETCH_TIMEOUT - 8):
                 captured = await _capture(ctx, source)
+                if captured.error is not None:
+                    raise captured.error
         except TimeoutError:
             error = AppError(502, "FETCH_TIMEOUT", "采集超时，请稍后重试。")
         except AppError as failure:

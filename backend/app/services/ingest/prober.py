@@ -22,6 +22,7 @@ from app.services.ingest.urls import (
     credential_values,
     normalized_url,
     origin,
+    public_target,
     sensitive_params,
 )
 
@@ -188,7 +189,14 @@ async def _discover(
     return Discovery(candidates=candidates, hidden_candidates=hidden)
 
 
-async def probe_page(url: str, credentials: dict, client: SafeHttpClient) -> Probe:
+async def probe_page(
+    url: str,
+    credentials: dict,
+    client: SafeHttpClient,
+    *,
+    same_entry_origin: bool = False,
+    shared: bool = False,
+) -> Probe:
     url = content_url(url)
     secrets = set(sensitive_params(url))
     start_origin = origin(url)
@@ -196,7 +204,9 @@ async def probe_page(url: str, credentials: dict, client: SafeHttpClient) -> Pro
 
     def allow(target: httpx.URL) -> bool:
         secrets.update(sensitive_params(target))
-        return not (credentials or signed_input) or origin(target) == start_origin
+        return (not shared or public_target(target)) and (
+            not (credentials or signed_input or same_entry_origin) or origin(target) == start_origin
+        )
 
     try:
         async with asyncio.timeout(client.total_timeout):

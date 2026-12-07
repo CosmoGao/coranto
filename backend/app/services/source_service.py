@@ -14,14 +14,22 @@ from app.core.errors import AppError
 from app.core.security import Identity
 from app.models.accounts import User
 from app.models.sources import (
+    ACTIVE_DRIFT_STATUSES,
     Article,
     JobRun,
     Source,
+    SourceDriftAlert,
     Subscription,
     SubscriptionGroup,
     UserArticleState,
 )
-from app.schemas.sources import SourceCreate, SourcePatch, SourceView, SubscriptionView
+from app.schemas.sources import (
+    DriftAlertSummary,
+    SourceCreate,
+    SourcePatch,
+    SourceView,
+    SubscriptionView,
+)
 from app.services.ingest.urls import (
     SecretRedactor,
     content_url,
@@ -228,7 +236,12 @@ async def article_counts(
     return {source_id: (total, unread) for source_id, total, unread in rows}
 
 
-def source_view(source: Source, subscription: Subscription, counts=(0, 0)) -> SourceView:
+def source_view(
+    source: Source,
+    subscription: Subscription,
+    counts=(0, 0),
+    alert: DriftAlertSummary | None = None,
+) -> SourceView:
     return SourceView(
         id=source.id,
         source_type=source.source_type,
@@ -240,6 +253,10 @@ def source_view(source: Source, subscription: Subscription, counts=(0, 0)) -> So
         fetch_interval_minutes=source.fetch_interval_minutes,
         health_status=source.health_status,
         consecutive_failures=source.consecutive_failures,
+        consecutive_empty_runs=source.consecutive_empty_runs,
+        drift_state=source.drift_state,
+        last_parse_rate=source.last_parse_rate,
+        active_alert=alert,
         last_error_summary=source.last_error_summary,
         last_fetched_at=source.last_fetched_at,
         last_success_at=source.last_success_at,
@@ -250,6 +267,26 @@ def source_view(source: Source, subscription: Subscription, counts=(0, 0)) -> So
         article_count=counts[0],
         unread_count=counts[1],
     )
+
+
+async def active_drift_summaries(
+    db: AsyncSession, source_ids: list[UUID]
+) -> dict[UUID, DriftAlertSummary]:
+    if not source_ids:
+        return {}
+    rows = await db.execute(
+        select(
+            SourceDriftAlert.source_id,
+            SourceDriftAlert.id,
+            SourceDriftAlert.signal_type,
+            SourceDriftAlert.severity,
+            SourceDriftAlert.status,
+        ).where(
+            SourceDriftAlert.source_id.in_(source_ids),
+            SourceDriftAlert.status.in_(ACTIVE_DRIFT_STATUSES),
+        )
+    )
+    return {row.source_id: DriftAlertSummary.model_validate(row) for row in rows}
 
 
 async def recent_runs(db: AsyncSession, source_id: UUID, limit: int = 10) -> list[JobRun]:

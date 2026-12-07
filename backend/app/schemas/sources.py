@@ -11,6 +11,10 @@ from app.core.ssrf import HOSTNAME, TRANSPORT_HEADERS
 SourceType = Literal["rss", "search", "ai_declarative"]
 Visibility = Literal["shared", "private"]
 Health = Literal["healthy", "degraded", "failing", "paused"]
+DriftState = Literal["none", "alerting", "repair_proposed"]
+DriftSignal = Literal["consecutive_failures", "parse_rate_drop", "consecutive_empty"]
+DriftStatus = Literal["open", "proposal_ready", "resolved", "dismissed"]
+DriftSeverity = Literal["warning", "critical"]
 ProviderType = Literal["searxng", "tavily", "brave"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
@@ -165,11 +169,21 @@ class JobRunView(View):
     attempt: int
     items_fetched: int
     items_new: int
+    items_matched: int
+    items_parsed: int
+    parse_rate: float | None
     duration_ms: int | None
     error_code: str | None
     error_summary: str | None
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class DriftAlertSummary(View):
+    id: UUID
+    signal_type: DriftSignal
+    severity: DriftSeverity
+    status: DriftStatus
 
 
 class SourceView(View):
@@ -183,6 +197,10 @@ class SourceView(View):
     fetch_interval_minutes: int
     health_status: Health
     consecutive_failures: int
+    consecutive_empty_runs: int
+    drift_state: DriftState
+    last_parse_rate: float | None
+    active_alert: DriftAlertSummary | None = None
     last_error_summary: str | None
     last_fetched_at: datetime | None
     last_success_at: datetime | None

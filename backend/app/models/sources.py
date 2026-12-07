@@ -1,12 +1,14 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CHAR, Computed, DateTime, ForeignKey, String, Text, func, text
+from sqlalchemy import CHAR, REAL, Computed, DateTime, ForeignKey, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
 
 from app.core.db import Base
+
+ACTIVE_DRIFT_STATUSES = ("open", "proposal_ready")
 
 
 class Source(Base):
@@ -34,6 +36,10 @@ class Source(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_fetch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     consecutive_failures: Mapped[int] = mapped_column(server_default=text("0"))
+    consecutive_empty_runs: Mapped[int] = mapped_column(server_default=text("0"))
+    baseline_parse_rate: Mapped[float | None] = mapped_column(REAL)
+    last_parse_rate: Mapped[float | None] = mapped_column(REAL)
+    drift_state: Mapped[str] = mapped_column(String(24), server_default="none")
     health_status: Mapped[str] = mapped_column(String(16), server_default="healthy")
     last_error_summary: Mapped[str | None] = mapped_column(String(512))
     is_pinned_by_admin: Mapped[bool] = mapped_column(server_default=text("false"))
@@ -62,6 +68,39 @@ class ExtractorSpec(Base):
     change_summary: Mapped[str | None] = mapped_column(String(512))
     sample_preview_json: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'"))
     diagnostics_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+
+
+class SourceDriftAlert(Base):
+    __tablename__ = "source_drift_alerts"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    source_id: Mapped[UUID] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(24), server_default="open")
+    signal_type: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))
+    metrics_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    diagnosis_summary: Mapped[str | None] = mapped_column(Text)
+    change_summary: Mapped[str | None] = mapped_column(String(512))
+    warnings_json: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'"))
+    studio_url: Mapped[str | None] = mapped_column(String(2048))
+    proposed_spec_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    spec_diff_json: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    preview_samples_json: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    proposed_from_version: Mapped[int | None]
+    applied_spec_version: Mapped[int | None]
+    triggered_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    resolved_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    diagnosed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ScraperStudioSession(Base):
@@ -180,6 +219,9 @@ class JobRun(Base):
     attempt: Mapped[int] = mapped_column(server_default=text("1"))
     items_fetched: Mapped[int] = mapped_column(server_default=text("0"))
     items_new: Mapped[int] = mapped_column(server_default=text("0"))
+    items_matched: Mapped[int] = mapped_column(server_default=text("0"))
+    items_parsed: Mapped[int] = mapped_column(server_default=text("0"))
+    parse_rate: Mapped[float | None] = mapped_column(REAL)
     duration_ms: Mapped[int | None]
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_summary: Mapped[str | None] = mapped_column(String(512))

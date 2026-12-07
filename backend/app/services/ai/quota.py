@@ -148,7 +148,10 @@ class Quota:
         while True:
             async with self.sessions() as db:
                 await self._lock(db, charge)
-                strict = charge.report_id is not None or charge.task_type in STUDIO_TASKS
+                strict = charge.report_id is not None or charge.task_type in (
+                    *STUDIO_TASKS,
+                    "scraper_repair",
+                )
                 limit, used = await self._check(db, charge, estimate if strict else 0)
                 if limit is None:
                     return None

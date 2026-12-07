@@ -42,10 +42,13 @@ PARALLEL_ARTICLES = 6
 @dataclass
 class Capture:
     items_fetched: int = 0
+    items_matched: int = 0
+    items_parsed: int = 0
     articles: list[dict] = field(default_factory=list)
     etag: str | None = None
     last_modified: str | None = None
     not_modified: bool = False
+    error: AppError | None = None
 
 
 def _validator(response: httpx.Response, name: str, redact: SecretRedactor) -> str | None:
@@ -166,10 +169,14 @@ async def capture_source(
         if spec is None:
             raise invalid_spec()
         batch = await extract(spec, client, credentials, shared=shared, existing_urls=existing_urls)
-        if not batch.items_parsed:
-            raise AppError(502, "EXTRACTION_EMPTY", "页面未返回符合抓取规范的条目或正文。")
         return Capture(
             items_fetched=batch.items_matched,
+            items_matched=batch.items_matched,
+            items_parsed=batch.items_parsed,
+            not_modified=batch.not_modified,
+            error=AppError(502, "EXTRACTION_EMPTY", "页面未返回符合抓取规范的条目或正文。")
+            if batch.items_matched and not batch.items_parsed
+            else None,
             articles=[
                 {
                     "original_url": link,
@@ -209,6 +216,7 @@ async def capture_source(
         captured.last_modified = _validator(response, "last-modified", redact)
         parsed = await asyncio.to_thread(parse_feed, response)
         feed_format(parsed)
+        captured.items_matched = len(parsed.entries)
         entries = read_entries(parsed, effective)
         limit = RSS_BATCH_SIZE
     else:
@@ -218,11 +226,14 @@ async def capture_source(
         limit = config.max_results_per_run
         if provider_key:
             secrets.append(provider_key)
-        entries = [FeedEntry(item.url, item.title) for item in await adapter.search(config)]
+        results = await adapter.search_batch(config)
+        captured.items_matched = results.items_matched
+        entries = [FeedEntry(item.url, item.title) for item in results.results]
 
     captured.items_fetched = len(entries)
     seen = set(existing_urls)
     candidates = []
+    valid_fields = []
     remaining = False
     for entry in entries:
         try:
@@ -230,13 +241,22 @@ async def capture_source(
         except AppError:
             continue
         canonical = normalized_url(original, omit_sensitive=True)
+        if len(canonical) > 2048:
+            continue
         key = digest(canonical)
+        target = httpx.URL(original)
+        if (
+            entry.title.strip()
+            and host_matches(target, sites)
+            and (not shared or public_target(target))
+        ):
+            valid_fields.append(key)
         if key not in seen:
             if len(candidates) == limit:
                 remaining = True
-                break
-            seen.add(key)
-            candidates.append((entry, original))
+            else:
+                seen.add(key)
+                candidates.append((entry, original))
 
     issues = []
     # 每批保留来源顺序，URL 与正文重复时稳定选择首条。
@@ -264,10 +284,14 @@ async def capture_source(
                 raise result
             elif result:
                 captured.articles.append(result)
+    valid_urls = existing_urls.union(item["canonical_url_hash"] for item in captured.articles)
+    captured.items_parsed = sum(key in valid_urls for key in valid_fields)
     if candidates and not captured.articles:
-        if issues:
-            raise issues[0]
-        raise AppError(502, "ARTICLE_UNAVAILABLE", "上游未返回可提取的正文。")
+        captured.error = (
+            issues[0]
+            if issues
+            else AppError(502, "ARTICLE_UNAVAILABLE", "上游未返回可提取的正文。")
+        )
     if source.source_type == "rss" and (issues or remaining):
         # 下一轮重新检查尚未入库的条目，不因部分失败或批次上限提前发送条件请求。
         captured.etag = captured.last_modified = None

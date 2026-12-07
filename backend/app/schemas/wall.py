@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.schemas.reader import ArticleCard
-from app.schemas.sources import Health
+from app.schemas.sources import DriftAlertSummary, DriftState, Health, SourceType
 
 GroupBy = Literal["tag", "source"]
 TrendWindow = Literal["24h", "7d"]
@@ -78,8 +78,12 @@ class WallTrends(BaseModel):
 
 class SourceHealth(BaseModel):
     source_id: UUID
+    source_type: SourceType
     title: str
     health_status: Health
     last_success_at: datetime | None
     consecutive_failures: int
     last_error_summary: str | None
+    drift_state: DriftState
+    last_parse_rate: float | None
+    active_alert: DriftAlertSummary | None

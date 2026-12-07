@@ -8,6 +8,7 @@ TABLES = {
     "llm_providers",
     "search_providers",
     "sources",
+    "source_drift_alerts",
     "extractor_specs",
     "scraper_studio_sessions",
     "subscription_groups",

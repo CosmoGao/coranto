@@ -310,6 +310,7 @@ class LLMClient:
         *,
         max_tokens: int,
         validate: Callable[[T], T] | None = None,
+        retry_unavailable: bool = False,
     ) -> T:
         contract = schema.model_json_schema()
         response_format = {
@@ -351,7 +352,10 @@ class LLMClient:
                     raise unavailable("模型接口拒绝了结构化请求，请检查模型兼容性。")
                 return output
             except AppError as error:
-                if error.code != "INVALID_MODEL_OUTPUT" or repair:
+                retryable = error.code == "INVALID_MODEL_OUTPUT" or (
+                    retry_unavailable and error.code == "PROVIDER_UNAVAILABLE"
+                )
+                if not retryable or repair:
                     raise
         raise _format_error()
 

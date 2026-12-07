@@ -39,6 +39,7 @@ from app.services.ingest import rss
 from app.services.ingest.search import ADAPTERS
 from app.services.ingest.urls import SecretRedactor, credential_values
 from app.services.source_service import (
+    active_drift_summaries,
     article_counts,
     article_scope,
     commit_conflict,
@@ -96,6 +97,7 @@ async def list_sources(
     source_type: SourceType | None = None,
     health_status: Health | None = None,
     group_id: UUID | None = None,
+    drift_only: bool = False,
     sort: Literal["name_asc", "name_desc", "created_desc"] = "created_desc",
 ) -> Page[SourceView]:
     _page_size(page_size)
@@ -118,6 +120,8 @@ async def list_sources(
         query = query.where(Source.health_status == health_status)
     if group_id is not None:
         query = query.where(Subscription.group_id == group_id)
+    if drift_only:
+        query = query.where(Source.drift_state != "none")
     name = func.lower(func.coalesce(Subscription.custom_title, Source.title))
     order = {
         "name_asc": name.asc(),
@@ -132,9 +136,14 @@ async def list_sources(
             .limit(page_size)
         )
     ).all()
-    counts = await article_counts(db, user_id, [source.id for source, _ in rows])
+    ids = [source.id for source, _ in rows]
+    counts = await article_counts(db, user_id, ids)
+    alerts = await active_drift_summaries(db, ids)
     return Page(
-        items=[source_view(source, sub, counts.get(source.id, (0, 0))) for source, sub in rows],
+        items=[
+            source_view(source, sub, counts.get(source.id, (0, 0)), alerts.get(source.id))
+            for source, sub in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -151,7 +160,8 @@ async def create_source(
     await commit_conflict(db, "信息源或订阅分组已变更，请重试。")
     await enqueue_due(request.app.state.redis, [source])
     counts = await article_counts(db, user_id, [source.id])
-    return source_view(source, sub, counts.get(source.id, (0, 0)))
+    alerts = await active_drift_summaries(db, [source.id])
+    return source_view(source, sub, counts.get(source.id, (0, 0)), alerts.get(source.id))
 
 
 @router.post("/sources/opml/import")
@@ -242,8 +252,11 @@ async def get_source(source_id: UUID, identity: SignedIn, db: DB) -> SourceDetai
     user_id = identity.user.id
     source, subscription = await require_source(db, user_id, source_id)
     counts = await article_counts(db, user_id, [source_id])
+    alerts = await active_drift_summaries(db, [source_id])
     return SourceDetail(
-        **source_view(source, subscription, counts.get(source_id, (0, 0))).model_dump(),
+        **source_view(
+            source, subscription, counts.get(source_id, (0, 0)), alerts.get(source_id)
+        ).model_dump(),
         job_runs=[JobRunView.model_validate(run) for run in await recent_runs(db, source_id)],
     )
 
@@ -266,7 +279,8 @@ async def update_source(
     await commit_conflict(db, "已有相同信息源，请修改地址或搜索配置。")
     await enqueue_due(request.app.state.redis, [source])
     counts = await article_counts(db, identity.user.id, [source.id])
-    return source_view(source, subscription, counts.get(source.id, (0, 0)))
+    alerts = await active_drift_summaries(db, [source.id])
+    return source_view(source, subscription, counts.get(source.id, (0, 0)), alerts.get(source.id))
 
 
 @router.post("/sources/{source_id}/fetch", status_code=202)

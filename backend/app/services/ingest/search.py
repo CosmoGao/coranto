@@ -22,8 +22,15 @@ class SearchResult:
     title: str
 
 
+@dataclass(frozen=True)
+class SearchBatch:
+    items_matched: int
+    results: list[SearchResult]
+
+
 class SearchProviderAdapter(Protocol):
     async def search(self, query: SearchSourceConfig) -> list[SearchResult]: ...
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch: ...
 
 
 def provider_unavailable(message: str = "搜索服务暂不可用。") -> AppError:
@@ -69,7 +76,13 @@ class HttpSearchAdapter:
             else url.copy_with(path=url.path.rstrip("/") + suffix)
         )
 
-    def results(self, payload: object, query: SearchSourceConfig) -> list[SearchResult]:
+    async def search(self, query: SearchSourceConfig) -> list[SearchResult]:
+        return (await self.search_batch(query)).results
+
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch:
+        raise NotImplementedError
+
+    def results(self, payload: object, query: SearchSourceConfig) -> SearchBatch:
         if not isinstance(payload, list):
             raise provider_unavailable("搜索服务返回了无效的结果列表。")
         redact = SecretRedactor([self.api_key] if self.api_key else [])
@@ -83,8 +96,8 @@ class HttpSearchAdapter:
             except (httpx.InvalidURL, ValueError):
                 continue
             title = item.get("title")
-            found.append(SearchResult(url, redact(title) if isinstance(title, str) else "无标题"))
-        return found
+            found.append(SearchResult(url, redact(title) if isinstance(title, str) else ""))
+        return SearchBatch(len(payload), found)
 
     def bearer_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
@@ -94,7 +107,7 @@ class HttpSearchAdapter:
 
 
 class SearXNGAdapter(HttpSearchAdapter):
-    async def search(self, query: SearchSourceConfig) -> list[SearchResult]:
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch:
         params: dict[str, str | int] = {"q": _search_query(query), "format": "json"}
         if self.options.language:
             params["language"] = self.options.language
@@ -108,7 +121,7 @@ class SearXNGAdapter(HttpSearchAdapter):
 
 
 class TavilyAdapter(HttpSearchAdapter):
-    async def search(self, query: SearchSourceConfig) -> list[SearchResult]:
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch:
         if not self.api_key:
             raise provider_unavailable("请先配置 Tavily API Key。")
         payload = {"query": query.keywords, "max_results": query.max_results_per_run}
@@ -125,7 +138,7 @@ class TavilyAdapter(HttpSearchAdapter):
 
 
 class BraveSearchAdapter(HttpSearchAdapter):
-    async def search(self, query: SearchSourceConfig) -> list[SearchResult]:
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch:
         if not self.api_key:
             raise provider_unavailable("请先配置 Brave API Key。")
         term = _search_query(query)
@@ -143,7 +156,7 @@ class BraveSearchAdapter(HttpSearchAdapter):
         data = _result_items(response)
         web = data.get("web")
         if web is None and isinstance(data.get("query"), dict):
-            return []
+            return SearchBatch(0, [])
         return self.results(web.get("results") if isinstance(web, dict) else None, query)
 
 
@@ -153,6 +166,9 @@ class MockSearchAdapter:
 
     async def search(self, query: SearchSourceConfig) -> list[SearchResult]:
         return list(self.results)
+
+    async def search_batch(self, query: SearchSourceConfig) -> SearchBatch:
+        return SearchBatch(len(self.results), await self.search(query))
 
 
 ADAPTERS = {"searxng": SearXNGAdapter, "tavily": TavilyAdapter, "brave": BraveSearchAdapter}
