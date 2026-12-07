@@ -1,8 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { User } from "./accounts";
 import { api } from "./client";
+import type { DriftAlertSummary, DriftState } from "./drift";
 import type { Article } from "./reader";
-import type { Health } from "./sources";
+import type { Health, SourceType } from "./sources";
 
 type TimeWindow = { start: string; end: string };
 export type MetricKey = "ingested_24h" | "high_importance_24h" | "unread_total" | "unhealthy_sources_count";
@@ -34,11 +35,15 @@ export type WallTrends = {
 };
 export type SourceHealth = {
   source_id: string;
+  source_type: SourceType;
   title: string;
   health_status: Health;
   last_success_at: string | null;
   consecutive_failures: number;
   last_error_summary: string | null;
+  drift_state: DriftState;
+  last_parse_rate: number | null;
+  active_alert: DriftAlertSummary | null;
 };
 
 const wallKey = (user: User) => ["wall", user.id, user.preferred_lang] as const;

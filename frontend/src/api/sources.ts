@@ -1,4 +1,5 @@
 import { api, ApiError } from "./client";
+import type { DriftAlertSummary, DriftState } from "./drift";
 
 export type SourceType = "rss" | "search" | "ai_declarative";
 export type Health = "healthy" | "degraded" | "failing" | "paused";
@@ -33,6 +34,10 @@ export type Source = CredentialsStatus & {
   config_json: Partial<SearchConfig>;
   fetch_interval_minutes: number;
   health_status: Health;
+  consecutive_empty_runs: number;
+  drift_state: DriftState;
+  last_parse_rate: number | null;
+  active_alert: DriftAlertSummary | null;
   last_error_summary: string | null;
   last_fetched_at: string | null;
   last_success_at: string | null;
@@ -46,6 +51,10 @@ export type JobRun = {
   attempt: number;
   items_fetched: number;
   items_new: number;
+  items_matched: number;
+  items_parsed: number;
+  parse_rate: number | null;
+  error_code: string | null;
   error_summary: string | null;
   started_at: string | null;
 };

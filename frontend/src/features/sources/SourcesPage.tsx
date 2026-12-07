@@ -4,7 +4,7 @@ import {
   Download, FolderOpen, Plus, Radio, Sparkles, Upload,
 } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import {
@@ -12,15 +12,16 @@ import {
 } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
-import { Input, Select } from "../../components/ui/Fields";
+import { Checkbox, Input, Select } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
 import { Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
 import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
+import { DriftRepairDrawer } from "./DriftRepairDrawer";
 import { ArticleDrawer, GroupDialog, OpmlDialog, SubscriptionDialog } from "./SourceDialogs";
-import { SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
+import { DriftAlertBadge, hasDriftDetails, SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
 
-const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all" };
+const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all", driftOnly: false };
 const SIZES = [20, 50, 100].map((size) => ({ value: String(size), label: size + " 条" }));
 type Sort = "created_desc" | "name_asc" | "name_desc";
 type Overlay = { mode: "import" | "export" | "groups" } | { mode: "preview" | "subscribe" | "leave" | "versions"; source: Source };
@@ -33,6 +34,8 @@ export function SourcesPage({ user }: { user: User }) {
   const cache = useQueryClient();
   const notify = useToast();
   const groups = useQuery(groupQuery(user.id));
+  const [searchParams, setSearchParams] = useSearchParams();
+  const driftId = searchParams.get("drift");
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [sort, setSort] = useState<Sort>("created_desc");
@@ -56,6 +59,7 @@ export function SourcesPage({ user }: { user: User }) {
       if (filters.group !== "all") params.set("group_id", filters.group);
       if (filters.kind !== "all") params.set("source_type", filters.kind);
       if (filters.health !== "all") params.set("health_status", filters.health);
+      if (filters.driftOnly) params.set("drift_only", "true");
       return api<Page<Source>>("/sources?" + params, { signal });
     },
     refetchInterval: 5000,
@@ -79,6 +83,12 @@ export function SourcesPage({ user }: { user: User }) {
     setRemoveError("");
   }
   function close() { setOverlay(undefined); }
+  function showDrift(sourceId: string | null) {
+    const params = new URLSearchParams(searchParams);
+    if (sourceId) params.set("drift", sourceId);
+    else params.delete("drift");
+    setSearchParams(params, { replace: true });
+  }
   function focusOnClose() { return opener.current?.isConnected ? opener.current : newAction.current; }
   function refresh() { void cache.invalidateQueries({ queryKey: key }); }
 
@@ -127,6 +137,11 @@ export function SourcesPage({ user }: { user: User }) {
           <Button variant="ghost" size="compact" disabled={source.health_status === "paused"}
             loading={active.has(source.id)} loadingLabel="正在提交…"
             aria-label={"立即抓取 " + name} onClick={() => void fetchNow(source)}>立即抓取</Button>
+          {hasDriftDetails(source.health_status, source.active_alert) && <Button variant="ghost" size="compact"
+            aria-label={"诊断与修复 " + name} onClick={(event) => {
+              opener.current = event.currentTarget;
+              showDrift(source.id);
+            }}>诊断与修复</Button>}
           {(source.visibility === "private" || user.role === "admin") && (
             <Link to={"/sources/" + source.id + "/edit"} className="button" data-size="compact"
               data-variant="ghost" aria-label={"编辑 " + name}>编辑</Link>
@@ -191,6 +206,8 @@ export function SourcesPage({ user }: { user: User }) {
           <Select aria-label="按健康状态筛选" value={draft.health}
             options={[{ value: "all", label: "全部健康状态" }, ...Object.entries(SOURCE_HEALTH).map(([value, { label }]) => ({ value, label }))]}
             onValueChange={(health) => setDraft({ ...draft, health })} />
+          <Checkbox className="source-drift-filter" label="仅看漂移告警" checked={draft.driftOnly}
+            onCheckedChange={(value) => setDraft({ ...draft, driftOnly: value === true })} />
           <div className="source-actions">
             <Button variant="secondary" type="submit">应用</Button>
             <Button variant="ghost" onClick={reset}>重置</Button>
@@ -226,9 +243,19 @@ export function SourcesPage({ user }: { user: User }) {
               </tr></thead>
               <tbody>{displayed.map((source) => (
                 <tr key={source.id}>
-                  <td><strong>{sourceLabel(source)}</strong><p className="muted">{sourceNames[source.source_type]} · {source.visibility === "private" ? "私有" : "公开"}</p></td>
+                  <td><strong>{sourceLabel(source)}</strong>
+                    <p className="muted">{sourceNames[source.source_type]} · <span className="source-visibility">
+                      {source.visibility === "private" ? "私有" : "公开"}
+                    </span></p>
+                  </td>
                   <td>{groupName(source)}</td>
-                  <td><SourceHealthBadge status={source.health_status} />{source.last_error_summary && <p className="source-error">{source.last_error_summary}</p>}</td>
+                  <td>
+                    <div className="source-health-labels">
+                      <SourceHealthBadge status={source.health_status} />
+                      {source.active_alert && <DriftAlertBadge alert={source.active_alert} />}
+                    </div>
+                    {source.last_error_summary && <p className="source-error">{source.last_error_summary}</p>}
+                  </td>
                   <td>{source.last_fetched_at ? formatTime(source.last_fetched_at) : "待首次采集"}</td>
                   <td className="number source-count">{source.article_count} / {source.unread_count}</td>
                   <td>{actions(source)}</td>
@@ -241,6 +268,7 @@ export function SourcesPage({ user }: { user: User }) {
               <div className="source-card-heading">
                 <h2>{sourceLabel(source)}</h2><SourceHealthBadge status={source.health_status} />
               </div>
+              {source.active_alert && <DriftAlertBadge alert={source.active_alert} />}
               <p className="muted">{sourceNames[source.source_type]} · {source.visibility === "private" ? "私有" : "公开"} · {groupName(source)}</p>
               <dl className="source-card-data">
                 <div><dt>最近采集</dt><dd>{source.last_fetched_at ? formatTime(source.last_fetched_at) : "待首次采集"}</dd></div>
@@ -274,7 +302,10 @@ export function SourcesPage({ user }: { user: User }) {
         close={close} focusOnClose={focusOnClose} imported={() => { setPage(1); refresh(); }} />}
       {overlay?.mode === "groups" && <GroupDialog userId={user.id} close={close} focusOnClose={focusOnClose} />}
       {overlay?.mode === "preview" && <ArticleDrawer source={overlay.source} userId={user.id} close={close} focusOnClose={focusOnClose} />}
-      {overlay?.mode === "versions" && <SpecVersionsDrawer source={overlay.source} userId={user.id}
+      {driftId && <DriftRepairDrawer key={driftId} sourceId={driftId} userId={user.id}
+        close={() => showDrift(null)} focusOnClose={focusOnClose} />}
+      {overlay?.mode === "versions" && <SpecVersionsDrawer sourceId={overlay.source.id} name={sourceLabel(overlay.source)}
+        userId={user.id} healthStatus={overlay.source.health_status}
         canRollback={overlay.source.visibility === "private" || user.role === "admin"} close={close} focusOnClose={focusOnClose} />}
       {overlay?.mode === "subscribe" && <SubscriptionDialog source={overlay.source} groups={groups.data ?? []}
         close={close} focusOnClose={focusOnClose} saved={() => { close(); refresh(); notify("订阅设置已保存"); }} />}

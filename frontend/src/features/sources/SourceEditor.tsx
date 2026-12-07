@@ -303,7 +303,8 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
           <Button variant="danger" onClick={() => protect.proceed?.()}>放弃更改</Button>
         </div>
       </Dialog>
-      {source && showVersions && <SpecVersionsDrawer source={source} userId={user.id}
+      {source && showVersions && <SpecVersionsDrawer sourceId={source.id} userId={user.id}
+        name={source.subscription.custom_title || source.title} healthStatus={source.health_status}
         canRollback close={() => setShowVersions(false)} focusOnClose={() => versionsAction.current} />}
     </form>
   );

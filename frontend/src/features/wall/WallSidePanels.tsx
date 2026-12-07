@@ -3,13 +3,14 @@ import { Activity, ArrowRight, BarChart3, List, Radio, RefreshCw } from "lucide-
 import { useId, useState } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
+import { driftLink, formatParseRate } from "../../api/drift";
 import { formatTime } from "../../api/sources";
 import {
   STREAM_REFRESH_SECONDS, streamQuery, wallQuery, type SourceHealth, type TrendWindow, type WallTrends,
 } from "../../api/wall";
 import { Button } from "../../components/ui/Button";
 import { Card, Table } from "../../components/ui/Surfaces";
-import { SourceHealthBadge } from "../sources/SourceHealthBadge";
+import { DriftAlertBadge, hasDriftDetails, SourceHealthBadge } from "../sources/SourceHealthBadge";
 import { WallArticle, type OpenArticle } from "./WallArticle";
 import { WallQueryContent } from "./WallQueryContent";
 
@@ -127,7 +128,14 @@ export function WallHealthPanel({ user }: { user: User }) {
             <p className="wall-caption">
               最近成功 {source.last_success_at ? <time dateTime={source.last_success_at}>{formatTime(source.last_success_at)}</time> : "—"}
               {" · 连续失败 "}{source.consecutive_failures} 次
+              {source.last_parse_rate != null && <>{" · 解析率 "}<span className="number">{formatParseRate(source.last_parse_rate)}</span></>}
             </p>
+            {hasDriftDetails(source.health_status, source.active_alert) && <div className="wall-drift">
+              {source.active_alert && <DriftAlertBadge alert={source.active_alert} />}
+              <Link to={driftLink(source.source_id)} className="wall-link" aria-label={"诊断与修复 " + source.title}>
+                诊断与修复<ArrowRight aria-hidden="true" />
+              </Link>
+            </div>}
             {source.last_error_summary && <p className="wall-source-error">{source.last_error_summary}</p>}
           </li>)}
         </ul>

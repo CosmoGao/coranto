@@ -14,7 +14,7 @@ export type LLMProvider = {
   credential_updated_at: string | null;
 };
 export type UsageTask = "enrich" | "translate_full" | "report_direct" | "report_map" | "report_reduce"
-  | "health_check" | "scraper_generate" | "scraper_refine";
+  | "health_check" | "scraper_generate" | "scraper_refine" | "scraper_repair";
 export type UsageTier = "light" | "reasoning";
 export type UsageScope = "user" | "system_shared";
 type UsageBucket = {
