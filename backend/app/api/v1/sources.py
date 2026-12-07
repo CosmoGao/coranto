@@ -15,6 +15,7 @@ from app.core.security import SignedIn
 from app.core.ssrf import SafeHttpClient
 from app.models.providers import SearchProvider
 from app.models.sources import Article, Source, Subscription, SubscriptionGroup
+from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import (
     ArticlePreview,
     DiscoverRequest,
@@ -120,7 +121,7 @@ async def list_sources(
                     term, autoescape=True
                 ),
                 Source.feed_url.icontains(term, autoescape=True),
-                (Source.source_type == "ai_declarative")
+                (Source.source_type.in_(SCRAPER_TIERS))
                 & Source.site_url.icontains(term, autoescape=True),
             )
         )

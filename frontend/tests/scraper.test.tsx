@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { PreviewSamples, SpecPreviewPanel } from "../src/features/scraper/SpecPreviewPanel";
 import { parseSourceCredentials } from "../src/api/sources";
@@ -35,4 +36,21 @@ describe("声明式抓取试跑", () => {
       .toEqual({ headers: { "X-Fixture": "value" } });
     expect(() => parseSourceCredentials({ headers: "", cookies: '{"local":2}' })).toThrow("请检查凭据格式。");
   });
+});
+
+it("展示沙箱动作、捕获方式及试跑禁用状态", async () => {
+  const user = userEvent.setup();
+  render(<SpecPreviewPanel spec={{
+    schema_version: 1, entry_url: "https://fixture.test", mode: "playwright_xhr_json",
+    render: {
+      wait_until: "networkidle", wait_for_selector: "article", extra_wait_ms: 800,
+      timeout_ms: 15000, detail_render: true, xhr_url_pattern: "/items$",
+      actions: [{ type: "scroll", times: 2, delay_ms: 100 }, { type: "wait_ms", ms: 200 }],
+    },
+  }} preview={null} retry={() => undefined} retryDisabled />);
+  await user.click(screen.getByText("查看 2 项渲染动作"));
+  expect(screen.getByText(/捕获 JSON 请求.*网络空闲.*15 秒.*渲染详情页/)).toBeVisible();
+  expect(screen.getByText("向下滚动 2 次，每次间隔 100 毫秒")).toBeVisible();
+  expect(screen.getByText("最后等待 800 毫秒")).toBeVisible();
+  expect(screen.getByRole("button", { name: "重新试跑" })).toBeDisabled();
 });

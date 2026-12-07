@@ -12,6 +12,9 @@ x-app: &app
     CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA: ${CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA:-200000}
     CORANTO_PROVIDER_HOST_ALLOWLIST: ${CORANTO_PROVIDER_HOST_ALLOWLIST:-}
     CORANTO_BRIDGE_HOST_ALLOWLIST: ${CORANTO_BRIDGE_HOST_ALLOWLIST:-}
+    CORANTO_SANDBOX_URL: "${CORANTO_SANDBOX_URL-http://sandbox:8090}"
+    CORANTO_SANDBOX_TOKEN: "${CORANTO_SANDBOX_TOKEN:-}"
+    CORANTO_SANDBOX_TIMEOUT_SECONDS: "${CORANTO_SANDBOX_TIMEOUT_SECONDS:-30}"
     CORANTO_WORKER_MAX_JOBS: ${CORANTO_WORKER_MAX_JOBS:-16}
     CORANTO_BASKET_LIMIT: ${CORANTO_BASKET_LIMIT:-200}
     TZ: ${TZ:-Asia/Shanghai}
@@ -19,6 +22,7 @@ x-app: &app
 
 services:
   postgres:
+    networks: [internal]
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
@@ -34,6 +38,7 @@ services:
       retries: 20
 
   redis:
+    networks: [internal]
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
@@ -47,6 +52,7 @@ services:
 
   backend:
     <<: *app
+    networks: [internal, sandbox_net]
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +66,7 @@ services:
 
   worker:
     <<: *app
+    networks: [internal, sandbox_net]
     command: ["arq", "app.workers.main.WorkerSettings"]
     depends_on:
       backend:
@@ -71,6 +78,7 @@ services:
       retries: 6
 
   web:
+    networks: [internal]
     image: ghcr.io/cosmogao/coranto-web:${CORANTO_VERSION:-latest}
     restart: unless-stopped
     ports:
@@ -83,6 +91,35 @@ services:
       interval: 5s
       timeout: 4s
       retries: 12
+
+  sandbox:
+    image: ghcr.io/cosmogao/coranto-sandbox:${CORANTO_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      - /dev/shm:rw,nosuid,nodev,size=256m
+    cpus: 1.0
+    mem_limit: 1024m
+    pids_limit: 256
+    networks: [sandbox_net]
+    environment:
+      CORANTO_SANDBOX_TOKEN: "${CORANTO_SANDBOX_TOKEN:-}"
+      CORANTO_SANDBOX_MAX_CONCURRENCY: "${CORANTO_SANDBOX_MAX_CONCURRENCY:-2}"
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/healthz', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  internal: {}
+  sandbox_net: {}
 
 volumes:
   postgres:

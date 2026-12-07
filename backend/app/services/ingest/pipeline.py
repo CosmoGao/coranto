@@ -7,12 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
 
+from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.accounts import User
 from app.models.reader import ArticleEnrichment
 from app.models.sources import Article, Source, Subscription
-from app.schemas.scraper import ExtractorSpec
+from app.schemas.scraper import SCRAPER_TIERS, SandboxExtractorSpec, ScraperSpec
 from app.schemas.sources import SearchSourceConfig
 from app.services.ai.language import DEFAULT_LANG, locale_key
 from app.services.ai.queue import AIQueueItem
@@ -24,6 +25,8 @@ from app.services.ingest.extractor import (
     plain_markdown,
 )
 from app.services.ingest.rss import FeedEntry, feed_format, feed_headers, parse_feed, read_entries
+from app.services.ingest.sandbox_client import SandboxClient
+from app.services.ingest.sandbox_extractor import extract_sandbox
 from app.services.ingest.search import SearchProviderAdapter, host_matches
 from app.services.ingest.urls import (
     SecretRedactor,
@@ -171,7 +174,8 @@ async def capture_source(
     adapter: SearchProviderAdapter | None,
     provider_key: str | None,
     *,
-    spec: ExtractorSpec | None = None,
+    spec: ScraperSpec | None = None,
+    settings: Settings | None = None,
     bridge: ManagedFeed | None = None,
 ) -> Capture:
     feed_url = None
@@ -181,10 +185,26 @@ async def capture_source(
     captured = Capture()
     wechat = source.source_type == WECHAT_BRIDGE
     is_feed = source.source_type == "rss" or wechat
-    if source.source_type == "ai_declarative":
+    if source.source_type in SCRAPER_TIERS:
         if spec is None:
             raise invalid_spec()
-        batch = await extract(spec, client, credentials, shared=shared, existing_urls=existing_urls)
+        if isinstance(spec, SandboxExtractorSpec):
+            if settings is None or source.source_type != "ai_sandbox":
+                raise invalid_spec()
+            batch = await extract_sandbox(
+                spec,
+                SandboxClient(settings),
+                client,
+                credentials,
+                shared=shared,
+                existing_urls=existing_urls,
+            )
+        else:
+            if source.source_type != "ai_declarative":
+                raise invalid_spec()
+            batch = await extract(
+                spec, client, credentials, shared=shared, existing_urls=existing_urls
+            )
         return Capture(
             items_fetched=batch.items_matched,
             items_matched=batch.items_matched,

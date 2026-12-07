@@ -3,7 +3,7 @@ import { chromium, expect, test, type BrowserContext, type Locator, type Page, t
 import { mkdir, writeFile } from "node:fs/promises";
 import type { Role } from "../src/api/accounts";
 import type { DriftAlert } from "../src/api/drift";
-import type { SpecVersion } from "../src/api/scraper";
+import type { ExtractorSpec, SpecVersion } from "../src/api/scraper";
 import {
   ALERT_ID, FIXTURE_HEALTH, FIXTURE_SOURCE, FIXTURE_USER, NEW_SELECTOR, OPEN_ALERT, ORIGINAL_VERSION,
   PROPOSAL, SITE_URL, SOURCE_ID, TIME, TITLE,
@@ -16,9 +16,19 @@ const dialog = (page: Page) => page.getByRole("dialog", { name: "诊断与修复
 const wallHealth = (page: Page) => page.getByRole("region", { name: "信息源健康" });
 const name = "诊断与修复 " + TITLE;
 
-async function installFixtures(router: Pick<BrowserContext, "route">, role: Role = "admin", ready = false) {
-  let alert: DriftAlert | null = ready ? PROPOSAL : OPEN_ALERT;
-  let versions = [ORIGINAL_VERSION];
+function sandboxSpec(spec: ExtractorSpec): ExtractorSpec {
+  return { ...spec, mode: "playwright_html", render: {
+    wait_until: "domcontentloaded", wait_for_selector: "main article", extra_wait_ms: 0,
+    timeout_ms: 15000, actions: [{ type: "scroll", times: 1, delay_ms: 250 }],
+    xhr_url_pattern: null, detail_render: false,
+  } };
+}
+
+async function installFixtures(router: Pick<BrowserContext, "route">, role: Role = "admin", ready = false, tier2 = false) {
+  const original = tier2 ? { ...ORIGINAL_VERSION, spec_json: sandboxSpec(ORIGINAL_VERSION.spec_json) } : ORIGINAL_VERSION;
+  const proposal = tier2 ? { ...PROPOSAL, proposed_spec: sandboxSpec(PROPOSAL.proposed_spec!) } : PROPOSAL;
+  let alert: DriftAlert | null = ready ? proposal : OPEN_ALERT;
+  let versions = [original];
   const controls = {
     applyConflict: false, healthError: false, rss: false,
     resetAlert: () => { alert = OPEN_ALERT; },
@@ -39,7 +49,7 @@ async function installFixtures(router: Pick<BrowserContext, "route">, role: Role
     const path = url.pathname.slice("/api/v1".length);
     const json = (data: unknown, status = 200) => route.fulfill({ json: data, status });
     const drift_state = !alert ? "none" : alert.status === "proposal_ready" ? "repair_proposed" : "alerting";
-    const source_type = controls.rss ? "rss" : "ai_declarative";
+    const source_type = controls.rss ? "rss" : tier2 ? "ai_sandbox" : "ai_declarative";
     const state = {
       source_type, drift_state, last_parse_rate: FIXTURE_HEALTH.last_parse_rate,
       health_status: alert ? "degraded" : "healthy", active_alert: alert,
@@ -66,19 +76,19 @@ async function installFixtures(router: Pick<BrowserContext, "route">, role: Role
       await controls.waitDiagnosis;
       alert = controls.rss ? {
         ...OPEN_ALERT, diagnosis_summary: "Feed 已下线，请在工作室检查站点页面。", studio_url: SITE_URL,
-      } : { ...PROPOSAL, proposed_from_version: versions[0].version };
+      } : { ...proposal, proposed_from_version: versions[0].version };
       return json(alert);
     }
     if (path === SOURCE + "/drift/apply") {
       controls.apply = req.postDataJSON();
       if (controls.applyConflict) {
         controls.applyConflict = false;
-        addVersion("rollback", ORIGINAL_VERSION, ORIGINAL_VERSION.spec_json);
+        addVersion("rollback", original, original.spec_json);
         return json({ error: { code: "CONFLICT", message: "告警或生效规范已变更，请刷新后重新诊断。" } }, 409);
       }
-      const next = addVersion("ai_repaired", versions[0], PROPOSAL.proposed_spec!);
+      const next = addVersion("ai_repaired", versions[0], proposal.proposed_spec!);
       alert = null;
-      return json({ ...PROPOSAL, status: "resolved", applied_spec_version: next.version });
+      return json({ ...proposal, status: "resolved", applied_spec_version: next.version });
     }
     if (path === SOURCE + "/drift/dismiss") {
       alert = null;
@@ -86,7 +96,7 @@ async function installFixtures(router: Pick<BrowserContext, "route">, role: Role
     }
     if (path === SOURCE + "/extractor-specs") return json(versions);
     if (path === SOURCE + "/extractor-specs/1/rollback") {
-      return json(addVersion("rollback", ORIGINAL_VERSION, ORIGINAL_VERSION.spec_json));
+      return json(addVersion("rollback", original, original.spec_json));
     }
     if (path === "/wall/source-health") return json([{
       ...state, source_id: SOURCE_ID, title: TITLE, last_success_at: TIME, consecutive_failures: 0,
@@ -237,8 +247,8 @@ test("RSS 诊断建议预填工作室地址，告警忽略后筛选可重置", a
   await expect(page.getByRole("region", { name: "信息源列表" }).getByText(TITLE, { exact: true })).toBeVisible();
 });
 
-test("浅深同数据五档视口、局部横滚、键盘与 axe", async ({ page }, info) => {
-  const controls = await installFixtures(page);
+test("Tier 2 漂移抽屉浅深同数据五档视口、局部横滚、键盘与 axe", async ({ page }, info) => {
+  const controls = await installFixtures(page, "admin", false, true);
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     for (const [width, height] of VIEWS) {
@@ -258,6 +268,7 @@ test("浅深同数据五档视口、局部横滚、键盘与 axe", async ({ page
       await page.keyboard.press("Enter");
       await dialog(page).getByRole("button", { name: "发起 AI 诊断" }).click();
       await expect(dialog(page).getByRole("heading", { name: "沙箱试跑样本" })).toBeVisible();
+      await expect(dialog(page).getByText("查看 1 项渲染动作")).toBeVisible();
       await layout(page);
       const comparison = dialog(page).getByRole("region", { name: "抓取规范差异" });
       if (width <= 390) {
@@ -305,7 +316,7 @@ test("原生浏览器缩放 200% 和 400% 时诊断仍可达", async ({ baseURL 
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--window-size=1280,960"],
   });
   try {
-    await installFixtures(context, "admin", true);
+    await installFixtures(context, "admin", true, true);
     const page = context.pages()[0];
     await page.goto(baseURL + "/sources");
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");

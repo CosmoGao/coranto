@@ -2,7 +2,7 @@ import { api, ApiError } from "./client";
 import type { DriftAlertSummary, DriftState } from "./drift";
 import type { WechatSourceFields } from "./wechat";
 
-export type SourceType = "rss" | "search" | "ai_declarative" | "wechat_bridge";
+export type SourceType = "rss" | "search" | "ai_declarative" | "ai_sandbox" | "wechat_bridge";
 export type Health = "healthy" | "degraded" | "failing" | "paused";
 export type ProviderType = "searxng" | "tavily" | "brave";
 
@@ -79,8 +79,11 @@ export const providerNames: Record<ProviderType, string> = {
   searxng: "SearXNG", tavily: "Tavily", brave: "Brave",
 };
 export const sourceNames: Record<SourceType, string> = {
-  rss: "RSS / Atom", search: "网页搜索", ai_declarative: "AI 声明式抓取器", wechat_bridge: "微信公众号",
+  rss: "RSS / Atom", search: "网页搜索", ai_declarative: "AI 声明式抓取器",
+  ai_sandbox: "AI 沙箱抓取器", wechat_bridge: "微信公众号",
 };
+
+export const isScraperSource = (type: SourceType) => type === "ai_declarative" || type === "ai_sandbox";
 
 export function parseSourceCredentials(values: { headers: string; cookies: string }) {
   const credentials: Record<string, Record<string, string>> = {};

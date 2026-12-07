@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -23,16 +24,20 @@ from cssselect.parser import (
     parse_series,
 )
 from lxml import etree, html
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.schemas.scraper import (
-    ExtractorSpec,
+    Click,
     FieldRule,
     PreviewDiagnostics,
     PreviewResult,
     PreviewSample,
+    SandboxExtractorSpec,
+    ScraperSpec,
+    ScraperTier,
+    WaitSelector,
 )
 from app.services.ingest.extractor import (
     DISCARD,
@@ -90,8 +95,8 @@ def invalid_spec() -> AppError:
 
 
 def check_spec_proposal(
-    spec: ExtractorSpec, entry: str, credentials: dict, redact: SecretRedactor
-) -> ExtractorSpec:
+    spec: ScraperSpec, entry: str, credentials: dict, redact: SecretRedactor
+) -> ScraperSpec:
     target = content_url(spec.entry_url)
     # 模型只接收脱敏定位符，签名地址仍绑定原有的加密配置。
     if (
@@ -312,10 +317,27 @@ class Rules:
             raise invalid_spec() from None
 
 
-def validate_spec_safety(spec: ExtractorSpec) -> Rules:
+def require_spec_tier(spec: ScraperSpec, tier: ScraperTier) -> None:
+    if isinstance(spec, SandboxExtractorSpec) != (tier == "sandbox_t2"):
+        raise invalid_spec()
+
+
+def validate_spec_safety(spec: ScraperSpec) -> Rules:
     content_url(spec.entry_url)
     try:
-        html_mode = spec.mode == "html_list"
+        if isinstance(spec, SandboxExtractorSpec):
+            selectors = [spec.render.wait_for_selector]
+            selectors.extend(
+                action.selector
+                for action in spec.render.actions
+                if isinstance(action, (WaitSelector, Click))
+            )
+            for selector in filter(None, selectors):
+                if ">>" in selector:
+                    raise invalid_spec()
+                _css_steps(selector)
+            _url_regex(spec.render.xhr_url_pattern)
+        html_mode = spec.is_html
         fields = {}
         for name, rule in spec.fields:
             if rule is None:
@@ -342,9 +364,14 @@ def validate_spec_safety(spec: ExtractorSpec) -> Rules:
         raise invalid_spec() from None
 
 
-def stored_spec(data: dict) -> ExtractorSpec:
+SPEC_ADAPTER = TypeAdapter(ScraperSpec)
+
+
+def stored_spec(data: dict, tier: ScraperTier = "declarative_t1") -> ScraperSpec:
     try:
-        return ExtractorSpec.model_validate(data)
+        spec = SPEC_ADAPTER.validate_python(data)
+        require_spec_tier(spec, tier)
+        return spec
     except ValidationError:
         raise invalid_spec() from None
 
@@ -439,7 +466,7 @@ class Extraction:
 
 def _list_rows(
     response: httpx.Response,
-    spec: ExtractorSpec,
+    spec: ScraperSpec,
     rules: Rules,
     limit: int,
     stored: set[str],
@@ -448,7 +475,7 @@ def _list_rows(
     shared: bool,
     redact: SecretRedactor,
 ) -> tuple[int, list[Entry], int]:
-    if spec.mode == "html_list":
+    if spec.is_html:
         document = _html_document(response_markup(response))
         if document is None:
             return 0, [], 0
@@ -469,7 +496,7 @@ def _list_rows(
         for name, (rule, location) in rules.fields.items():
             raw = (
                 _element_field(item, location, rule.attr)
-                if spec.mode == "html_list"
+                if spec.is_html
                 else _value(item, location)
             )
             value = str(raw).replace("\0", "").strip() if type(raw) in {str, int, float} else ""
@@ -515,7 +542,7 @@ def _list_rows(
     return len(items), rows, cached
 
 
-def _detail_body(response: httpx.Response, rules: Rules, spec: ExtractorSpec) -> Body:
+def _detail_body(response: httpx.Response, rules: Rules, spec: ScraperSpec) -> Body:
     markup = response_markup(response)
     base = str(response.request.url)
     if rules.body:
@@ -528,8 +555,11 @@ def _detail_body(response: httpx.Response, rules: Rules, spec: ExtractorSpec) ->
     return article_body(markup, base) if spec.detail_fetch.fallback_trafilatura else EMPTY_BODY
 
 
+PageLoader = Callable[[str], Awaitable[httpx.Response]]
+
+
 async def extract(
-    spec: ExtractorSpec,
+    spec: ScraperSpec,
     client: SafeHttpClient,
     credentials: dict,
     *,
@@ -537,6 +567,8 @@ async def extract(
     preview: bool = False,
     existing_urls: set[str] | None = None,
     same_entry_origin: bool = False,
+    load_list: PageLoader | None = None,
+    load_detail: PageLoader | None = None,
 ) -> Extraction:
     rules = validate_spec_safety(spec)
     if shared and credentials:
@@ -558,7 +590,15 @@ async def extract(
             not (credentials or same_entry_origin) or origin(target) == access_origin
         )
 
-    response = await client.get(entry_url, headers=headers, target_allowed=entry_allowed)
+    if not entry_allowed(client.validate_url(entry_url)):
+        raise AppError(400, "SSRF_BLOCKED", "列表地址超出允许访问的范围。")
+    response = (
+        await load_list(entry_url)
+        if load_list
+        else await client.get(entry_url, headers=headers, target_allowed=entry_allowed)
+    )
+    if not entry_allowed(response.request.url):
+        raise AppError(400, "SSRF_BLOCKED", "列表地址超出允许访问的范围。")
     if response.status_code == 304 and not preview:
         return Extraction(0, 0, [], not_modified=True)
     if response.status_code != 200:
@@ -582,7 +622,9 @@ async def extract(
         redact=SecretRedactor(secrets),
     )
     seen = set()
-    details_left = PREVIEW_DETAILS if preview else limit
+    details_left = (
+        (2 if preview else 10) if load_detail else (PREVIEW_DETAILS if preview else limit)
+    )
 
     async def check_entry(entry: Entry, detail: bool) -> tuple[Entry, bool]:
         target = client.validate_url(entry.url)
@@ -592,11 +634,17 @@ async def extract(
         if not detail:
             return entry, False
         try:
-            page = await client.get(
-                entry.url,
-                headers=headers if origin(target) == access_origin else None,
-                target_allowed=article_allowed,
+            page = (
+                await load_detail(entry.url)
+                if load_detail
+                else await client.get(
+                    entry.url,
+                    headers=headers if origin(target) == access_origin else None,
+                    target_allowed=article_allowed,
+                )
             )
+            if not article_allowed(page.request.url):
+                raise AppError(400, "SSRF_BLOCKED", "正文链接超出允许访问的范围。")
             if page.status_code != 200:
                 return entry, True
             body = await asyncio.to_thread(_detail_body, page, rules, spec)
@@ -610,10 +658,12 @@ async def extract(
         return entry, True
 
     results: list[tuple[Entry, bool, bool, str]] = []
-    for offset in range(0, len(rows), PARALLEL_DETAILS):
+    # 单个采集任务逐篇渲染详情，避免占满沙箱并发名额。
+    parallel = 1 if load_detail else PARALLEL_DETAILS
+    for offset in range(0, len(rows), parallel):
         pending = []
         duplicates = []
-        for row in rows[offset : offset + PARALLEL_DETAILS]:
+        for row in rows[offset : offset + parallel]:
             key = digest(normalized_url(row.url, omit_sensitive=True))
             duplicate = key in seen
             seen.add(key)
@@ -670,7 +720,7 @@ async def extract(
 
 
 async def run_preview(
-    spec: ExtractorSpec,
+    spec: ScraperSpec,
     client: SafeHttpClient,
     credentials: dict,
     *,

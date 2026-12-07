@@ -19,17 +19,17 @@ from app.models.sources import (
     SourceDriftAlert,
 )
 from app.schemas.drift import ApplyRepair, DriftAlertView, SourceHealthDetail
+from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import DriftSeverity, DriftSignal, JobRunView, SearchSourceConfig
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
-from app.services.ai.scraper_repair import Diagnosis, diagnose_declarative, validate_repair
+from app.services.ai.scraper_repair import Diagnosis, diagnose_scraper, validate_repair
 from app.services.ingest import rss
 from app.services.ingest.declarative import invalid_spec, stored_spec
+from app.services.ingest.sandbox_client import SandboxClient
 from app.services.ingest.urls import SecretRedactor, credential_values, origin, public_target
 from app.services.ingest.wechat import WECHAT_BRIDGE, bridge_signatures, read_bridge_feed
 from app.services.scraper_studio_service import (
-    DECLARATIVE_TIER,
-    DECLARATIVE_TYPE,
     active_spec_query,
     append_spec_version,
 )
@@ -76,7 +76,7 @@ def _signal(source: Source, failures: int, empty: int, runs: list[JobRun]) -> Si
     if failures >= 3:
         return Signal("consecutive_failures", "critical")
     baseline = source.baseline_parse_rate
-    if empty >= 3 and (baseline is not None or source.source_type == DECLARATIVE_TYPE):
+    if empty >= 3 and (baseline is not None or source.source_type in SCRAPER_TIERS):
         return Signal("consecutive_empty", "critical" if empty >= 5 else "warning")
     if (
         baseline is not None
@@ -276,9 +276,9 @@ async def health_detail(db: AsyncSession, source_id: UUID, user: User) -> Source
     alert = await active_alert(db, source_id)
     runs = await recent_runs(db, source_id, limit=15)
     version = None
-    if source.source_type == DECLARATIVE_TYPE:
+    if tier := SCRAPER_TIERS.get(source.source_type):
         version = await db.scalar(
-            active_spec_query(source_id).with_only_columns(ExtractorSpec.version)
+            active_spec_query(source_id, tier).with_only_columns(ExtractorSpec.version)
         )
     return SourceHealthDetail(
         source_id=source_id,
@@ -405,30 +405,28 @@ async def diagnose(
         ) or Signal("consecutive_failures", "warning")
         alert = _open_alert(db, source, signal, runs[0] if runs else None)
     config = _capture_config(source)
-    version = (
-        await db.scalar(active_spec_query(source_id))
-        if source.source_type == DECLARATIVE_TYPE
-        else None
-    )
+    tier = SCRAPER_TIERS.get(source.source_type)
+    version = await db.scalar(active_spec_query(source_id, tier)) if tier else None
     # 现场探测、模型计费与试跑期间释放源行锁，让采集和版本操作继续执行。
     await db.commit()
     alert_id, diagnosed_at = alert.id, alert.diagnosed_at
     credentials = source_credentials(source, settings)
-    if source.source_type == DECLARATIVE_TYPE:
+    if tier:
         if version is None:
             raise invalid_spec()
         client = LLMClient(await default_provider(db), settings, Quota(sessions, settings))
         await db.commit()
-        diagnosis = await diagnose_declarative(
+        diagnosis = await diagnose_scraper(
             client,
             user.id,
             source_id,
-            stored_spec(version.spec_json),
+            stored_spec(version.spec_json, tier),
             credentials,
             [
                 {"status": run.status, "error_code": run.error_code, "parse_rate": _rate(run)}
                 for run in runs
             ],
+            sandbox=SandboxClient(settings),
             shared=source.visibility == "shared",
         )
     elif source.source_type == WECHAT_BRIDGE and source.config_json.get("mode") == "provider":
@@ -449,7 +447,7 @@ async def diagnose(
         raise _changed()
     if version is not None:
         current_version = await db.scalar(
-            active_spec_query(source_id).with_only_columns(ExtractorSpec.version)
+            active_spec_query(source_id, tier).with_only_columns(ExtractorSpec.version)
         )
         if current_version != version.version:
             raise _changed()
@@ -478,8 +476,9 @@ async def apply_repair(
 ) -> tuple[Source, SourceDriftAlert]:
     source = await _managed_source(db, source_id, user)
     alert = await active_alert(db, source_id)
+    tier = SCRAPER_TIERS.get(source.source_type)
     if (
-        source.source_type != DECLARATIVE_TYPE
+        tier is None
         or alert is None
         or alert.id != data.alert_id
         or alert.status != "proposal_ready"
@@ -495,7 +494,7 @@ async def apply_repair(
         )
     ):
         raise _changed()
-    current = await db.scalar(active_spec_query(source_id))
+    current = await db.scalar(active_spec_query(source_id, tier))
     expected = data.expected_from_version or alert.proposed_from_version
     if (
         current is None
@@ -505,14 +504,14 @@ async def apply_repair(
         raise _changed()
     credentials = source_credentials(source, settings)
     spec = validate_repair(
-        stored_spec(current.spec_json),
-        stored_spec(alert.proposed_spec_json),
+        stored_spec(current.spec_json, tier),
+        stored_spec(alert.proposed_spec_json, tier),
         credentials,
         SecretRedactor(credential_values(credentials)),
     )
     row = ExtractorSpec(
         source_id=source.id,
-        tier=DECLARATIVE_TIER,
+        tier=tier,
         spec_json=spec.model_dump(mode="json"),
         origin="ai_repaired",
         parent_version=current.version,

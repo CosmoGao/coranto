@@ -14,3 +14,7 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
+  sandbox:
+    image: ${COMPOSE_PROJECT_NAME:-coranto}-sandbox:local
+    build:
+      context: ./sandbox

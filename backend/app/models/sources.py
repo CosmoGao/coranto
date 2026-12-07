@@ -111,6 +111,7 @@ class ScraperStudioSession(Base):
     target_url: Mapped[str | None] = mapped_column(String(2048))
     requirement: Mapped[str] = mapped_column(Text, server_default="")
     visibility: Mapped[str] = mapped_column(String(16), server_default="shared")
+    scraper_tier: Mapped[str] = mapped_column(String(24), server_default="declarative_t1")
     forced_private: Mapped[bool] = mapped_column(server_default=text("false"))
     encrypted_credentials: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), server_default="draft")

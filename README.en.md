@@ -35,7 +35,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-In production, pin `CORANTO_VERSION` to a published and verified release tag. Build from source to try Phase 2 features and check GitHub Releases for published images. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`, and `web` uses `ghcr.io/cosmogao/coranto-web`. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
+In production, pin `CORANTO_VERSION` to a published and verified release tag. Build from source to try unreleased features. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`. The Web and Tier 2 services use `ghcr.io/cosmogao/coranto-web` and `ghcr.io/cosmogao/coranto-sandbox` respectively. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
 
 ```bash
 docker compose up -d --wait
@@ -56,7 +56,7 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 
 | Variable | Requirements and defaults |
 | --- | --- |
-| `CORANTO_VERSION` | Shared tag for both Coranto images. Defaults to `latest`. Use a verified release tag in production. For digest pins, set the corresponding full `image` references in Compose for `backend`, `worker`, and `web`. |
+| `CORANTO_VERSION` | Shared tag for all three Coranto images. Defaults to `latest`. Use a verified release tag in production. For digest pins, set the corresponding full `image` references in Compose for `backend`, `worker`, `web`, and `sandbox`. |
 | `CORANTO_BIND_ADDR`, `CORANTO_PORT` | Host bind address and port for Web, defaulting to `127.0.0.1` and `8080`. Update the entry point and allowed origins when changing either value. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Initial role, password, and database for the bundled PostgreSQL. The password is required. The role and database both default to `coranto`. |
 | `DATABASE_URL` | Required. Use `postgresql+asyncpg://` with the role, password, database name, and bundled address `postgres:5432` as shown in [`.env.example`](./.env.example). |
@@ -66,6 +66,10 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 | `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
 | `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for administrator-managed WeChat bridges, for example `wewe-rss,rsshub`. Matching hosts may use private addresses and custom ports. |
+| `CORANTO_SANDBOX_URL` | Defaults to `http://sandbox:8090` in Compose. Set an empty value to disable Tier 2 calls. |
+| `CORANTO_SANDBOX_TOKEN` | Optional internal token. Backend, Worker, and sandbox use the same value. |
+| `CORANTO_SANDBOX_MAX_CONCURRENCY` | Concurrent render slots, default `2`. |
+| `CORANTO_SANDBOX_TIMEOUT_SECONDS` | Backend-to-sandbox call timeout, default `30` seconds. |
 | `CORANTO_ENV`, `TZ` | Default to `production` and `Asia/Shanghai`. Daily token quotas still use UTC days. |
 
 ## HTTPS Reverse Proxy with Zoraxy or Nginx
@@ -83,6 +87,12 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 
 Managed feed requests and redirects stay on the configured origin. Direct feeds, article fetches, and single-article imports use the public-network policy. Both policies block link-local and cloud metadata addresses. LLM and search services use their own `CORANTO_PROVIDER_HOST_ALLOWLIST`.
 
+## Render Dynamic Sites in Scraper Studio
+
+Open Sources → AI Scraper Studio. Choose Tier 2 or switch to it after Tier 1 detects a page that may need JavaScript. Generate and preview a spec, refine it as needed, then save the source for scheduled collection. Sources offers version history, rollback, and drift diagnosis.
+
+Chromium runs in an isolated, read-only container as UID/GID `10001`. Its loopback proxy only connects to validated public addresses on ports `80` and `443`. Rendering uses bounded declarative actions, with source credentials sent only to the exact origin that owns them. Check `docker compose ps sandbox` if Tier 2 is unavailable. The core stack can start independently, for example with `docker compose up -d --wait web worker`.
+
 ## Generate a Report
 
 1. Add a source or import an article. After ingestion, press `B` with an open article in the desktop Reader or use the basket action on the article or the Intelligence Wall.
@@ -94,7 +104,7 @@ Managed feed requests and redirects stay on the configured origin. Direct feeds,
 
 Prepare a local `.env` as described in Quick Start, then choose a startup mode.
 
-- Build the production stack (FastAPI, Worker, Nginx Web) from source with `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`.
+- Build the production stack (FastAPI, Worker, Nginx Web, and the Tier 2 sandbox) from source with `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build --wait`.
 - Start development with Vite hot reload using `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`.
 
 Run browser acceptance tests against a separate, empty production stack built from source. Use a dedicated test password and key. Choose an unused Compose project name and port, such as `coranto-browser` and `18081` below, and keep the allowed origin, published port, and test URL in sync.
@@ -155,7 +165,7 @@ Store the logical backup and both volume archives in encrypted storage and keep 
    ```
 
    As an alternative to restoring the PostgreSQL volume, use `pg_restore` to load `postgres.dump` into a newly initialized empty PostgreSQL database. Restore the Redis volume from the same maintenance window either way.
-3. Confirm the restored project uses the previous pinned Backend/Worker and Web images, then run `docker compose -p coranto-rollback up -d --wait`. Verify health, readiness, version, sign-in, and existing data before restoring proxy traffic. If the proxy connects directly to a Docker network, point it at the restored Web service first.
+3. Confirm the restored project uses the pinned images from the previous stack, then run `docker compose -p coranto-rollback up -d --wait`. Verify health, readiness, version, sign-in, and existing data before restoring proxy traffic. If the proxy connects directly to a Docker network, point it at the restored Web service first.
 
 ## Changelog and Releases
 

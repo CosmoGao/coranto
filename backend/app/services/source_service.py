@@ -25,6 +25,7 @@ from app.models.sources import (
     SubscriptionGroup,
     UserArticleState,
 )
+from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import (
     DriftAlertSummary,
     SourceCreate,
@@ -49,7 +50,7 @@ from app.services.wechat_bridge_service import BRIDGE_LOCK, enabled_bridge
 SHARED_INDEX = text("visibility = 'shared' AND deleted_at IS NULL")
 PRIVATE_INDEX = text("visibility = 'private' AND deleted_at IS NULL")
 LIVE_SUB = Subscription.deleted_at.is_(None)
-SOURCE_TYPES = ("rss", "search", "ai_declarative", WECHAT_BRIDGE)
+SOURCE_TYPES = ("rss", "search", *SCRAPER_TIERS, WECHAT_BRIDGE)
 FETCH_JOB_TYPES = tuple(f"fetch_{kind}" for kind in SOURCE_TYPES)
 
 
@@ -481,8 +482,8 @@ async def patch_source(
         raise AppError(409, "CONFLICT", "单篇导入源可在订阅设置中管理分组和全文翻译。")
     if wechat and source.visibility == "shared" and user.role != "admin":
         raise AppError(403, "FORBIDDEN", "公共信息源的采集设置由管理员维护。")
-    if source.source_type == "ai_declarative":
-        _patch_declarative(source, subscription, user, settings, data)
+    if source.source_type in SCRAPER_TIERS:
+        _patch_scraper(source, subscription, user, settings, data)
         return source, subscription
     if data.config_json is not None and source.source_type != "search":
         raise AppError(422, "VALIDATION_ERROR", "搜索配置仅用于网页搜索源。")
@@ -582,7 +583,7 @@ def _update_schedule(
     source.fetch_interval_minutes = interval
 
 
-def _patch_declarative(
+def _patch_scraper(
     source: Source, subscription: Subscription, user: User, settings: Settings, data: SourcePatch
 ) -> None:
     if source.visibility == "shared" and user.role != "admin":
