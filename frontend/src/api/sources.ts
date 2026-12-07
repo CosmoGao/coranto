@@ -1,7 +1,8 @@
 import { api, ApiError } from "./client";
 import type { DriftAlertSummary, DriftState } from "./drift";
+import type { WechatSourceFields } from "./wechat";
 
-export type SourceType = "rss" | "search" | "ai_declarative";
+export type SourceType = "rss" | "search" | "ai_declarative" | "wechat_bridge";
 export type Health = "healthy" | "degraded" | "failing" | "paused";
 export type ProviderType = "searxng" | "tavily" | "brave";
 
@@ -31,7 +32,7 @@ export type Source = CredentialsStatus & {
   title: string;
   site_url: string | null;
   feed_url: string | null;
-  config_json: Partial<SearchConfig>;
+  config_json: Partial<SearchConfig & WechatSourceFields>;
   fetch_interval_minutes: number;
   health_status: Health;
   consecutive_empty_runs: number;
@@ -78,7 +79,7 @@ export const providerNames: Record<ProviderType, string> = {
   searxng: "SearXNG", tavily: "Tavily", brave: "Brave",
 };
 export const sourceNames: Record<SourceType, string> = {
-  rss: "RSS / Atom", search: "网页搜索", ai_declarative: "AI 声明式抓取器",
+  rss: "RSS / Atom", search: "网页搜索", ai_declarative: "AI 声明式抓取器", wechat_bridge: "微信公众号",
 };
 
 export function parseSourceCredentials(values: { headers: string; cookies: string }) {

@@ -7,6 +7,7 @@ TABLES = {
     "user_sessions",
     "llm_providers",
     "search_providers",
+    "wechat_bridge_providers",
     "sources",
     "source_drift_alerts",
     "extractor_specs",

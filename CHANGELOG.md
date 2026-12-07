@@ -4,9 +4,30 @@
 
 ## 未发布
 
+### 新增
+
+- AI 声明式抓取器工作室支持探测 RSS / Atom、JSON API 与静态 HTML，根据自然语言需求生成规则，试跑预览后可多轮微调并保存为定时采集源。规则版本可追溯与回滚。 [PR #13](https://github.com/CosmoGao/coranto/pull/13)
+- 采集健康监控记录匹配条数、有效解析条数和解析率，在信息源和情报大屏展示连续失败、连续空结果和解析率下降告警。声明式源可一键生成 AI 修复提议，查看新旧规则差异和试跑样本后确认应用。 [PR #14](https://github.com/CosmoGao/coranto/pull/14)
+- 管理员可托管和测试 WeWe-RSS、RSSHub 桥接服务。成员可选用托管服务，或填写公网 HTTPS 桥接 Feed 地址订阅公众号。支持 RSS、Atom 及 WeWe-RSS 的 JSON Feed。
+- 「信息源」与「阅读器」支持异步导入单篇微信分享链接，按规范化 URL 与正文双重去重。文章保存在本人私有订阅中，入库后按个人配额执行 AI 加工。
+
 ### 变更
 
-- 新密码的最短长度由 12 个字符调整为 10 个，适用于创建账号、修改密码和重置密码。
+- 定时采集纳入声明式源和公众号桥接源。HTTP 304 不计为空结果，旧文去重后仍计为有效解析，以减少漂移误报。Token 审计支持抓取器生成、微调和漂移修复。
+- Alembic 从 `0003_reports` 顺序升级至 `0006_phase2_wechat_adapter`，覆盖抓取器版本和工作室会话、漂移遥测和告警、公众号桥接服务及采集任务类型。
+
+### 安全
+
+- 声明式规则由受限解释器执行。工作室会话和私有信息源按用户隔离，私有凭据使用 AES-256-GCM 加密存储。
+- 公众号桥接凭据只写入，读取接口仅返回配置状态。独立的 `CORANTO_BRIDGE_HOST_ALLOWLIST` 仅用于管理员托管的同源桥接请求。直填 Feed、正文回抓和单篇导入使用公网访问策略，重定向逐跳校验。
+
+## [v0.1.1](https://github.com/CosmoGao/coranto/releases/tag/v0.1.1) - 2026-12-06
+
+Git tag `v0.1.1` 指向提交 `207df7d347b3cdf3d25f58cb8c87e69ef26f2a9e`。
+
+### 变更
+
+- 新密码的最短长度由 12 个字符调整为 10 个，适用于创建账号、修改密码和重置密码。 [PR #11](https://github.com/CosmoGao/coranto/pull/11)
 
 ## [v0.1.0](https://github.com/CosmoGao/coranto/releases/tag/v0.1.0) - 2026-12-05
 

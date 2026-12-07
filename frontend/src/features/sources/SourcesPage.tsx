@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight,
-  Download, FolderOpen, Plus, Radio, Sparkles, Upload,
+  Download, FolderOpen, Link2, Plus, Radio, Sparkles, Upload,
 } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -20,6 +20,7 @@ import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 import { DriftRepairDrawer } from "./DriftRepairDrawer";
 import { ArticleDrawer, GroupDialog, OpmlDialog, SubscriptionDialog } from "./SourceDialogs";
 import { DriftAlertBadge, hasDriftDetails, SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
+import { WechatImportDialog } from "./WechatImportDialog";
 
 const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all", driftOnly: false };
 const SIZES = [20, 50, 100].map((size) => ({ value: String(size), label: size + " 条" }));
@@ -129,20 +130,21 @@ export function SourcesPage({ user }: { user: User }) {
 
   function actions(source: Source) {
     const name = sourceLabel(source);
+    const singleImport = source.config_json.mode === "single_import";
     return (
       <div className="source-row-actions">
         <div className="source-actions">
           <Button variant="ghost" size="compact" onClick={(event) => open(event, { mode: "preview", source })}
             aria-label={"查看原文 " + name}>查看原文</Button>
-          <Button variant="ghost" size="compact" disabled={source.health_status === "paused"}
+          {!singleImport && <Button variant="ghost" size="compact" disabled={source.health_status === "paused"}
             loading={active.has(source.id)} loadingLabel="正在提交…"
-            aria-label={"立即抓取 " + name} onClick={() => void fetchNow(source)}>立即抓取</Button>
+            aria-label={"立即抓取 " + name} onClick={() => void fetchNow(source)}>立即抓取</Button>}
           {hasDriftDetails(source.health_status, source.active_alert) && <Button variant="ghost" size="compact"
             aria-label={"诊断与修复 " + name} onClick={(event) => {
               opener.current = event.currentTarget;
               showDrift(source.id);
             }}>诊断与修复</Button>}
-          {(source.visibility === "private" || user.role === "admin") && (
+          {!singleImport && (source.visibility === "private" || user.role === "admin") && (
             <Link to={"/sources/" + source.id + "/edit"} className="button" data-size="compact"
               data-variant="ghost" aria-label={"编辑 " + name}>编辑</Link>
           )}
@@ -191,6 +193,9 @@ export function SourcesPage({ user }: { user: User }) {
             <Download aria-hidden="true" />OPML 导出
           </Button>
           <Link to="/sources/studio" className="button" data-variant="secondary"><Sparkles aria-hidden="true" />AI 抓取器工作室</Link>
+          <WechatImportDialog userId={user.id} trigger={<Button variant="secondary">
+            <Link2 aria-hidden="true" />导入公众号文章
+          </Button>} />
           <Link to="/sources/new" ref={newAction} className="button" data-variant="primary"><Plus aria-hidden="true" />新增信息源</Link>
         </div>
       </header>

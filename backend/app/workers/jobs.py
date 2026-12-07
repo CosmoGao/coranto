@@ -11,11 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.sources import Article, JobRun, Source
-from app.schemas.sources import SearchSourceConfig
+from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
 from app.services.ai.queue import AIQueueItem, enqueue_ai
 from app.services.drift_service import observe_capture
 from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
+from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
 from app.services.scraper_studio_service import (
     DECLARATIVE_TYPE,
     active_spec_query,
@@ -29,11 +30,19 @@ from app.services.source_service import (
     recent_runs,
     source_credentials,
 )
+from app.services.wechat_bridge_service import bridge_feed, enabled_bridge
+from app.services.wechat_import_service import (
+    fail_import,
+    fetch_import,
+    finish_import,
+    start_import,
+)
 from app.workers.ai_jobs import enrich_article_job as enrich_article_job
 from app.workers.ai_jobs import translate_article_job as translate_article_job
 
 RETRY_DELAYS = (30, 120, 300)
 FETCH_TIMEOUT = 90
+WECHAT_IMPORT_TIMEOUT = 60
 RECOVERY_LEASE = timedelta(seconds=FETCH_TIMEOUT + 15)
 FETCH_ERRORS = {
     "SSRF_BLOCKED",
@@ -47,6 +56,7 @@ FETCH_ERRORS = {
     "RESPONSE_TOO_LARGE",
     "SPEC_INVALID",
     "EXTRACTION_EMPTY",
+    "BRIDGE_UNAVAILABLE",
 }
 
 
@@ -54,6 +64,7 @@ def _active_sources():
     return (
         Source.source_type.in_(SOURCE_TYPES),
         Source.deleted_at.is_(None),
+        Source.config_json["mode"].astext.is_distinct_from(SINGLE_IMPORT),
         or_(
             Source.health_status != "paused",
             # 暂停源只有显式回滚才会写入一次验证的调度时间。
@@ -176,6 +187,7 @@ async def _capture(ctx, source: Source) -> Capture:
     credentials = source_credentials(source, settings)
     adapter = key = None
     spec = None
+    bridge = None
     async with ctx["sessions"]() as db:
         existing_urls = set(
             await db.scalars(
@@ -192,8 +204,12 @@ async def _capture(ctx, source: Source) -> Capture:
             if version is None:
                 raise invalid_spec()
             spec = stored_spec(version.spec_json)
+        if source.source_type == WECHAT_BRIDGE and source.config_json.get("mode") == "provider":
+            config = WechatProviderConfig.model_validate(source.config_json)
+            provider = await enabled_bridge(db, config.bridge_provider_id)
+            bridge = bridge_feed(provider, settings, config)
     return await capture_source(
-        source, credentials, existing_urls, SafeHttpClient(), adapter, key, spec=spec
+        source, credentials, existing_urls, SafeHttpClient(), adapter, key, spec=spec, bridge=bridge
     )
 
 
@@ -300,3 +316,31 @@ async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
             await lock.release()
         except LockNotOwnedError:
             pass
+
+
+async def import_wechat_article_job(ctx, job_run_id: str, user_id: str, url: str) -> None:
+    async with ctx["sessions"]() as db:
+        run = await start_import(db, UUID(job_run_id), UUID(user_id), url, ctx["job_try"])
+    if run is None:
+        return
+    error = None
+    try:
+        async with asyncio.timeout(WECHAT_IMPORT_TIMEOUT - 5):
+            article = await fetch_import(url)
+    except TimeoutError:
+        error = AppError(502, "FETCH_TIMEOUT", "公众号文章导入超时，可重新提交链接。")
+    except AppError as failure:
+        error = failure
+    except Exception:
+        error = AppError(502, "FETCH_FAILED", "处理公众号文章时发生错误，可重新提交链接。")
+    async with ctx["sessions"]() as db:
+        if error is not None:
+            retry = error.code in {"PROVIDER_UNAVAILABLE", "FETCH_TIMEOUT"} and run.attempt <= len(
+                RETRY_DELAYS
+            )
+            await fail_import(db, run, error, will_retry=retry)
+            if retry:
+                raise Retry(defer=RETRY_DELAYS[run.attempt - 1])
+            return
+        pending = await finish_import(db, run, article)
+    await enqueue_ai(ctx["redis"], "enrich", pending)

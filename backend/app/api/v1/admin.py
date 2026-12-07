@@ -21,6 +21,8 @@ from app.schemas.ai import (
     UsagePage,
 )
 from app.schemas.sources import ProviderCreate, ProviderPatch, ProviderTestResult, ProviderView
+from app.schemas.wechat import WechatBridgeCreate, WechatBridgePatch, WechatBridgeView
+from app.services import wechat_bridge_service as bridges
 from app.services.ai import provider as llm
 from app.services.ai.quota import Quota, usage_page
 from app.services.auth_service import (
@@ -211,6 +213,47 @@ async def probe_search_provider(
     db: DB,
 ) -> ProviderTestResult:
     return await test_provider(await get_provider(db, provider_id), request.app.state.settings)
+
+
+@router.get("/wechat-bridges")
+async def list_wechat_bridges(_identity: Admin, db: DB) -> list[WechatBridgeView]:
+    return [
+        bridges.bridge_view(provider) for provider in await db.scalars(bridges.bridge_providers())
+    ]
+
+
+@router.post("/wechat-bridges", status_code=201)
+async def create_wechat_bridge(
+    data: WechatBridgeCreate, request: Request, _identity: Admin, db: DB
+) -> WechatBridgeView:
+    return bridges.bridge_view(await bridges.save_bridge(db, request.app.state.settings, data))
+
+
+@router.get("/wechat-bridges/{provider_id}")
+async def read_wechat_bridge(provider_id: UUID, _identity: Admin, db: DB) -> WechatBridgeView:
+    return bridges.bridge_view(await bridges.get_bridge(db, provider_id))
+
+
+@router.patch("/wechat-bridges/{provider_id}")
+async def update_wechat_bridge(
+    provider_id: UUID, data: WechatBridgePatch, request: Request, _identity: Admin, db: DB
+) -> WechatBridgeView:
+    provider = await bridges.save_bridge(db, request.app.state.settings, data, provider_id)
+    return bridges.bridge_view(provider)
+
+
+@router.delete("/wechat-bridges/{provider_id}", status_code=204)
+async def remove_wechat_bridge(provider_id: UUID, _identity: Admin, db: DB) -> None:
+    await bridges.delete_bridge(db, provider_id)
+
+
+@router.post("/wechat-bridges/{provider_id}/test")
+async def probe_wechat_bridge(
+    provider_id: UUID, request: Request, _identity: Admin, db: DB
+) -> ProviderTestResult:
+    return await bridges.test_bridge(
+        await bridges.get_bridge(db, provider_id), request.app.state.settings
+    )
 
 
 @router.get("/llm-providers")

@@ -15,9 +15,11 @@ from app.workers.ai_jobs import recover_ai_queue_cron
 from app.workers.jobs import (
     FETCH_TIMEOUT,
     RETRY_DELAYS,
+    WECHAT_IMPORT_TIMEOUT,
     cleanup_expired_studio_sessions_cron,
     enrich_article_job,
     fetch_source_job,
+    import_wechat_article_job,
     poll_due_sources_cron,
     translate_article_job,
 )
@@ -42,6 +44,12 @@ class WorkerSettings:
     functions = [
         healthcheck_job,
         func(fetch_source_job, timeout=FETCH_TIMEOUT, max_tries=len(RETRY_DELAYS) + 1),
+        func(
+            import_wechat_article_job,
+            timeout=WECHAT_IMPORT_TIMEOUT,
+            max_tries=len(RETRY_DELAYS) + 1,
+            keep_result=0,
+        ),
         func(
             enrich_article_job,
             timeout=ENRICH_TIMEOUT,

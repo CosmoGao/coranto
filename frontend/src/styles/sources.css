@@ -29,6 +29,8 @@
 .source-visibility { white-space: nowrap; }
 .source-error { color: var(--color-danger-text); overflow-wrap: anywhere; }
 .source-success { color: var(--color-success-text); }
+.wechat-import-feedback { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
+.wechat-import-feedback > .button { justify-self: start; }
 .source-health-labels { display: grid; justify-items: start; gap: var(--space-1); }
 .mobile-source-list .badge { justify-self: start; }
 

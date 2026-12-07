@@ -34,6 +34,12 @@ from app.services.ingest.urls import (
     public_target,
     sensitive_params,
 )
+from app.services.ingest.wechat import (
+    WECHAT_BRIDGE,
+    ManagedFeed,
+    bridge_signatures,
+    read_bridge_feed,
+)
 
 RSS_BATCH_SIZE = 100
 PARALLEL_ARTICLES = 6
@@ -70,9 +76,13 @@ async def _article(
     secrets: list[str],
     domains: list[str],
     shared: bool,
+    wechat: bool,
 ) -> dict | None:
     def allowed(target: httpx.URL) -> bool:
-        return host_matches(target, domains) and (not shared or public_target(target))
+        return host_matches(target, domains) and (
+            not shared
+            or not (bridge_signatures(str(target)) if wechat else sensitive_params(target))
+        )
 
     # 同站的私有文章可复用 Feed 认证头。跨站链接及跳转不继承凭据。
     headers = None
@@ -99,7 +109,10 @@ async def _article(
             if response.status_code != 200:
                 raise AppError(502, "ARTICLE_UNAVAILABLE", "无法读取文章正文。")
             final_url = str(response.request.url)
-            secrets = [*secrets, *sensitive_params(final_url)]
+            secrets = [
+                *secrets,
+                *(bridge_signatures(final_url) if wechat else sensitive_params(final_url)),
+            ]
             html_content = response.text if response.charset_encoding else response.content
             body = await asyncio.to_thread(article_body, html_content, final_url)
         except AppError as error:
@@ -159,12 +172,15 @@ async def capture_source(
     provider_key: str | None,
     *,
     spec: ExtractorSpec | None = None,
+    bridge: ManagedFeed | None = None,
 ) -> Capture:
     feed_url = None
     sites = []
     shared = source.visibility == "shared"
     secrets = credential_values(credentials)
     captured = Capture()
+    wechat = source.source_type == WECHAT_BRIDGE
+    is_feed = source.source_type == "rss" or wechat
     if source.source_type == "ai_declarative":
         if spec is None:
             raise invalid_spec()
@@ -193,8 +209,8 @@ async def capture_source(
                 for entry, link in batch.entries
             ],
         )
-    if source.source_type == "rss":
-        feed_url = credentials.get("feed_url") or source.feed_url
+    if is_feed:
+        feed_url = str(bridge.url) if bridge else credentials.get("feed_url") or source.feed_url
         if not feed_url:
             raise AppError(422, "INVALID_FEED", "信息源缺少 Feed 地址。")
         headers = httpx.Headers(feed_headers(credentials))
@@ -202,22 +218,35 @@ async def capture_source(
             headers["If-None-Match"] = source.etag
         if source.last_modified:
             headers["If-Modified-Since"] = source.last_modified
-        response = await client.get(
-            feed_url, headers=headers, target_allowed=public_target if shared else None
-        )
+        if bridge:
+            secrets.extend(bridge.secrets)
+            response = await bridge.fetch(headers)
+        else:
+            policy = None
+            if shared:
+                policy = _public_bridge_target if wechat else public_target
+            response = await client.get(feed_url, headers=headers, target_allowed=policy)
         if response.status_code == 304:
             return Capture(not_modified=True)
         if response.status_code != 200:
             raise AppError(502, "FEED_UNAVAILABLE", "无法读取 Feed，请检查地址或凭据。")
         effective = str(response.request.url)
-        secrets.extend(sensitive_params(effective))
+        secrets.extend(bridge_signatures(effective) if wechat else sensitive_params(effective))
         redact = SecretRedactor(secrets)
         captured.etag = _validator(response, "etag", redact)
         captured.last_modified = _validator(response, "last-modified", redact)
-        parsed = await asyncio.to_thread(parse_feed, response)
-        feed_format(parsed)
-        captured.items_matched = len(parsed.entries)
-        entries = read_entries(parsed, effective)
+        if wechat:
+            captured.items_matched, entries = await asyncio.to_thread(
+                read_bridge_feed,
+                response,
+                effective,
+                allow_json=bridge is None or bridge.allow_json,
+            )
+        else:
+            parsed = await asyncio.to_thread(parse_feed, response)
+            feed_format(parsed)
+            captured.items_matched = len(parsed.entries)
+            entries = read_entries(parsed, effective)
         limit = RSS_BATCH_SIZE
     else:
         assert adapter is not None
@@ -235,10 +264,14 @@ async def capture_source(
     candidates = []
     valid_fields = []
     remaining = False
+    redact_url = SecretRedactor(secrets) if wechat else None
     for entry in entries:
         try:
             original = content_url(entry.url)
         except AppError:
+            continue
+        if redact_url is not None and redact_url(original) != original:
+            # 上游 Feed 可能把自己的签名或访问凭据包含在条目链接中。
             continue
         canonical = normalized_url(original, omit_sensitive=True)
         if len(canonical) > 2048:
@@ -248,7 +281,7 @@ async def capture_source(
         if (
             entry.title.strip()
             and host_matches(target, sites)
-            and (not shared or public_target(target))
+            and (not shared or (_public_bridge_target if wechat else public_target)(target))
         ):
             valid_fields.append(key)
         if key not in seen:
@@ -267,11 +300,12 @@ async def capture_source(
                     entry,
                     url,
                     client,
-                    credentials=credentials,
+                    credentials={} if wechat else credentials,
                     feed_url=feed_url,
                     secrets=secrets,
                     domains=sites,
                     shared=shared,
+                    wechat=wechat,
                 )
                 for entry, url in candidates[offset : offset + PARALLEL_ARTICLES]
             ),
@@ -292,10 +326,14 @@ async def capture_source(
             if issues
             else AppError(502, "ARTICLE_UNAVAILABLE", "上游未返回可提取的正文。")
         )
-    if source.source_type == "rss" and (issues or remaining):
+    if is_feed and (issues or remaining):
         # 下一轮重新检查尚未入库的条目，不因部分失败或批次上限提前发送条件请求。
         captured.etag = captured.last_modified = None
     return captured
+
+
+def _public_bridge_target(target: httpx.URL) -> bool:
+    return not bridge_signatures(str(target))
 
 
 async def save_articles(

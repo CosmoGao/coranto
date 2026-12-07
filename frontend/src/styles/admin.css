@@ -1,4 +1,5 @@
 .admin-page { display: grid; gap: var(--space-5); min-width: 0; }
+.bridge-host-policy { overflow-wrap: anywhere; }
 .account-list { min-width: 0; }
 .user-filters {
   display: grid;

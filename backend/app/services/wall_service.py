@@ -40,6 +40,7 @@ FETCH_MESSAGES = {
     "SSRF_BLOCKED": "采集地址超出允许访问的范围。",
     "INVALID_FEED": "无法解析 Feed，请检查格式。",
     "FEED_UNAVAILABLE": "无法读取 Feed，请检查地址或凭据。",
+    "BRIDGE_UNAVAILABLE": "公众号桥接服务暂不可用，请检查启用状态。",
     "CREDENTIAL_UNAVAILABLE": "无法读取凭据，请重新配置。",
     "PROVIDER_UNAVAILABLE": "搜索服务暂不可用，请检查配置。",
     "INVALID_SEARCH_QUERY": "无法执行搜索，请检查查询配置。",

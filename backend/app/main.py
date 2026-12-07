@@ -19,6 +19,7 @@ from app.api.v1 import (
     sources,
     tags,
     wall,
+    wechat,
 )
 from app.core.config import Settings, get_settings
 from app.core.db import make_engine
@@ -109,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         admin.router,
         scraper_studio.router,
         sources.router,
+        wechat.router,
         drift.router,
         articles.router,
         tags.router,

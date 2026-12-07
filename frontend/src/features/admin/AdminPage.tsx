@@ -16,6 +16,7 @@ import { LLMProviders } from "./LLMProviders";
 import { LLMUsage } from "./LLMUsage";
 import { SearchProviders } from "./SearchProviders";
 import { UserEditor } from "./UserEditor";
+import { WechatBridges } from "./WechatBridges";
 
 type Sort = "created_desc" | "name_asc" | "name_desc";
 const emptyFilters = { q: "", role: "all", status: "all" };
@@ -62,6 +63,7 @@ const TABS = [
   { value: "search-providers", label: "Search Provider 配置" },
   { value: "llm-providers", label: "LLM Provider 配置" },
   { value: "llm-usage", label: "Token 用量审计" },
+  { value: "wechat-bridges", label: "公众号桥接配置" },
 ] as const;
 
 export function AdminPage({ user }: { user: User }) {
@@ -100,6 +102,9 @@ export function AdminPage({ user }: { user: User }) {
       </div>
       <div role="tabpanel" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage" hidden={selected !== 3}>
         {selected === 3 && <LLMUsage userId={user.id} />}
+      </div>
+      <div role="tabpanel" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges" hidden={selected !== 4}>
+        {selected === 4 && <WechatBridges userId={user.id} />}
       </div>
     </div>
   );

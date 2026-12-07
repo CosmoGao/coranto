@@ -35,6 +35,8 @@ from app.schemas.sources import (
     SubscriptionPatch,
     SubscriptionView,
 )
+from app.schemas.wechat import WechatBridgeChoice
+from app.services import wechat_bridge_service as bridges
 from app.services.ingest import rss
 from app.services.ingest.search import ADAPTERS
 from app.services.ingest.urls import SecretRedactor, credential_values
@@ -84,6 +86,14 @@ async def source_providers(_identity: SignedIn, db: DB) -> list[ProviderChoice]:
             .where(SearchProvider.is_enabled.is_(True), SearchProvider.provider_type.in_(ADAPTERS))
             .order_by(SearchProvider.is_default.desc(), SearchProvider.name)
         )
+    ]
+
+
+@router.get("/sources/wechat-bridges")
+async def source_wechat_bridges(_identity: SignedIn, db: DB) -> list[WechatBridgeChoice]:
+    return [
+        WechatBridgeChoice.model_validate(provider)
+        for provider in await db.scalars(bridges.bridge_providers(enabled_only=True))
     ]
 
 
