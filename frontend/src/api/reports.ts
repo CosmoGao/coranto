@@ -15,7 +15,18 @@ export type TemplateFields = {
   default_language: string;
   model_tier: "reasoning" | "light";
 };
-export type Template = TemplateFields & { id: string; is_system: boolean; slug: string | null };
+export type TemplateVisibility = "system" | "shared" | "private";
+export type EditableTemplate = TemplateFields & { visibility: Exclude<TemplateVisibility, "system"> };
+export type Template = TemplateFields & {
+  id: string;
+  is_system: boolean;
+  slug: string | null;
+  visibility: TemplateVisibility;
+  owner_user_id: string | null;
+  owner_display_name: string | null;
+  can_edit: boolean;
+  forked_from_id: string | null;
+};
 export type ReportStatus = "pending" | "streaming" | "completed" | "failed" | "cancelled";
 export type Strategy = "direct" | "map_reduce";
 export type Citation = {
@@ -90,6 +101,7 @@ export const templateKey = (userId: string) => ["report-templates", userId] as c
 export const templateQuery = (userId: string) => ({
   queryKey: templateKey(userId),
   queryFn: ({ signal }: { signal: AbortSignal }) => api<Template[]>("/report-templates", { signal }),
+  networkMode: "always" as const,
   retry: false as const,
 });
 

@@ -470,6 +470,17 @@ async def test_tools_resources_and_private_isolation(app, new_client, model):
             client, b, "generate_report", article_ids=[article_id], template_id=template_id
         )
         assert denied["structuredContent"]["error"]["code"] == "NOT_FOUND"
+        shared = await admin.patch(f"{TEMPLATES}/{template_id}", json={"visibility": "shared"})
+        assert shared.status_code == 200
+        templates_for_member = (await result(client, b, "list_report_templates"))["items"]
+        shared_view = next(item for item in templates_for_member if item["id"] == template_id)
+        assert shared_view["visibility"] == "shared" and not shared_view["can_edit"]
+        member_report = await result(
+            client, b, "generate_report", article_ids=[article_id], template_id=template_id
+        )
+        assert (
+            member_report["status"] == "completed" and member_report["template_id"] == template_id
+        )
         for uri in ("coranto://articles/" + private_id, "coranto://reports/" + report_id):
             denied = (await rpc(client, b, resource(uri)))["error"]
             unknown = (await rpc(client, b, resource(f"coranto://missing/{uuid4()}")))["error"]

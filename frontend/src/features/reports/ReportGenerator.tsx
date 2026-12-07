@@ -97,7 +97,8 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
           disabled={busy || templates.isPending}
           options={[
             ...selectable.map((template) => ({
-              value: template.id, label: (template.is_system ? "系统 · " : "个人 · ") + template.name,
+              value: template.id,
+              label: (template.is_system ? "系统 · " : template.visibility === "shared" ? "团队 · " : "个人 · ") + template.name,
             })),
             { value: TEMPORARY, label: "仅使用临时要求" },
           ]} onValueChange={(value) => { setSelection(value); setExtraError(""); }} />}</Field>

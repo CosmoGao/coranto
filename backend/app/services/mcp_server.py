@@ -237,7 +237,7 @@ async def _report(ctx: CallContext, args: ReportArgs):
 
 
 async def _templates(ctx: CallContext, _: InputModel):
-    return await report_service.list_templates(ctx.db, ctx.user.id)
+    return await report_service.list_templates(ctx.db, ctx.user)
 
 
 async def _generate(ctx: CallContext, args: GenerateArgs):

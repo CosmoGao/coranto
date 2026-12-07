@@ -12,6 +12,8 @@ TABLES = {
     "search_providers",
     "wechat_bridge_providers",
     "sources",
+    "source_packs",
+    "source_pack_items",
     "source_drift_alerts",
     "extractor_specs",
     "scraper_studio_sessions",
@@ -50,7 +52,10 @@ async def test_clean_schema_seed_and_scope_constraints(app):
         extensions = await connection.scalars(text("SELECT extname FROM pg_extension"))
         assert {"vector", "pg_trgm"} <= set(extensions)
         templates = await connection.scalars(
-            text("SELECT slug FROM report_templates WHERE is_system AND user_id IS NULL")
+            text("""
+                SELECT slug FROM report_templates
+                WHERE is_system AND user_id IS NULL AND visibility = 'system'
+            """)
         )
         assert set(templates) == {
             "daily-brief",

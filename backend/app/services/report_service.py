@@ -7,8 +7,9 @@ from uuid import UUID
 
 from arq.connections import ArqRedis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -25,6 +26,7 @@ from app.schemas.reports import (
     ReportDetail,
     ReportListItem,
     ReportTrigger,
+    TemplateContent,
     TemplateCreate,
     TemplatePatch,
     TemplateView,
@@ -54,20 +56,76 @@ FINAL_STATES = {"completed", "failed", "cancelled"}
 WORKER_REPORT_TRIGGERS = ("api", "mcp")
 
 
+def _visible_template(template, user_id: UUID):
+    return or_(
+        template.visibility.in_(("system", "shared")),
+        and_(template.visibility == "private", template.user_id == user_id),
+    )
+
+
 def templates_query(user_id: UUID):
-    return select(ReportTemplate).where(
-        or_(
-            ReportTemplate.is_system & ReportTemplate.user_id.is_(None),
-            ~ReportTemplate.is_system & (ReportTemplate.user_id == user_id),
+    return select(ReportTemplate).where(_visible_template(ReportTemplate, user_id))
+
+
+def _can_edit_template(template: ReportTemplate, user: User) -> bool:
+    return not template.is_system and (
+        template.user_id == user.id or (template.visibility == "shared" and user.role == "admin")
+    )
+
+
+def _template_views_query(user_id: UUID):
+    origin = aliased(ReportTemplate)
+    return (
+        select(ReportTemplate, User.display_name, origin.id)
+        .outerjoin(User, User.id == ReportTemplate.user_id)
+        .outerjoin(
+            origin,
+            and_(
+                origin.id == ReportTemplate.forked_from_id,
+                _visible_template(origin, user_id),
+            ),
         )
     )
 
 
-async def list_templates(db: AsyncSession, user_id: UUID) -> list[TemplateView]:
-    query = templates_query(user_id).order_by(
-        ReportTemplate.is_system.desc(), ReportTemplate.created_at, ReportTemplate.id
+def _template_view(
+    user: User, template: ReportTemplate, owner_name: str | None, origin_id: UUID | None
+) -> TemplateView:
+    return TemplateView(
+        **_template_content(template),
+        id=template.id,
+        is_system=template.is_system,
+        visibility=template.visibility,
+        slug=template.slug,
+        owner_user_id=template.user_id,
+        owner_display_name=owner_name,
+        can_edit=_can_edit_template(template, user),
+        forked_from_id=origin_id,
+        created_at=template.created_at,
+        updated_at=template.updated_at,
     )
-    return [TemplateView.model_validate(template) for template in await db.scalars(query)]
+
+
+async def list_templates(db: AsyncSession, user: User) -> list[TemplateView]:
+    query = (
+        _template_views_query(user.id)
+        .where(_visible_template(ReportTemplate, user.id))
+        .order_by(ReportTemplate.is_system.desc(), ReportTemplate.created_at, ReportTemplate.id)
+    )
+    return [_template_view(user, *row) for row in await db.execute(query)]
+
+
+async def get_template_view(db: AsyncSession, user: User, template_id: UUID) -> TemplateView:
+    row = (
+        await db.execute(
+            _template_views_query(user.id).where(
+                ReportTemplate.id == template_id, _visible_template(ReportTemplate, user.id)
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise AppError(404, "NOT_FOUND", "找不到指定提示词模板。")
+    return _template_view(user, *row)
 
 
 async def get_template(
@@ -82,34 +140,80 @@ async def get_template(
     return template
 
 
-async def edit_template(
-    db: AsyncSession, user_id: UUID, template_id: UUID, data: TemplatePatch | None
-) -> ReportTemplate:
+async def _editable_template(db: AsyncSession, user: User, template_id: UUID) -> ReportTemplate:
     template = await db.scalar(
-        templates_query(user_id).where(ReportTemplate.id == template_id).with_for_update()
+        templates_query(user.id).where(ReportTemplate.id == template_id).with_for_update()
     )
     if template is None:
         raise AppError(404, "NOT_FOUND", "找不到指定提示词模板。")
     if template.is_system:
         raise AppError(403, "FORBIDDEN", "系统模板为只读，可复制为个人模板。")
-    if data is None:
-        await db.delete(template)
-    else:
-        for name, value in data.model_dump(exclude_unset=True).items():
-            setattr(template, name, value)
-    await db.commit()
+    if not _can_edit_template(template, user):
+        raise AppError(403, "FORBIDDEN", "仅作者或管理员可编辑共享模板，可复制为个人模板。")
     return template
+
+
+async def _save_template_view(
+    db: AsyncSession, user: User, template: ReportTemplate
+) -> TemplateView:
+    await db.flush()
+    row = (
+        await db.execute(_template_views_query(user.id).where(ReportTemplate.id == template.id))
+    ).one()
+    view = _template_view(user, *row)
+    await db.commit()
+    return view
+
+
+async def add_template(db: AsyncSession, user: User, data: TemplateCreate) -> TemplateView:
+    template = ReportTemplate(user_id=user.id, **data.model_dump())
+    db.add(template)
+    return await _save_template_view(db, user, template)
+
+
+async def edit_template(
+    db: AsyncSession, user: User, template_id: UUID, data: TemplatePatch
+) -> TemplateView:
+    template = await _editable_template(db, user, template_id)
+    for name, value in data.model_dump(exclude_unset=True).items():
+        setattr(template, name, value)
+    return await _save_template_view(db, user, template)
+
+
+async def delete_template(db: AsyncSession, user: User, template_id: UUID) -> None:
+    await db.delete(await _editable_template(db, user, template_id))
+    await db.commit()
+
+
+def _template_content(template: ReportTemplate) -> dict:
+    return {name: getattr(template, name) for name in TemplateContent.model_fields}
+
+
+async def fork_template(db: AsyncSession, user: User, template_id: UUID) -> TemplateView:
+    original = await get_template(db, user.id, template_id, lock=True)
+    if original.visibility == "private":
+        raise AppError(403, "FORBIDDEN", "仅系统模板与团队共享模板可复制派生。")
+    content = _template_content(original)
+    content["name"] = f"{original.name[:125]} 副本"
+    template = ReportTemplate(
+        **content,
+        user_id=user.id,
+        visibility="private",
+        forked_from_id=original.id,
+    )
+    db.add(template)
+    return await _save_template_view(db, user, template)
 
 
 def _template_snapshot(template: ReportTemplate | None, user: User) -> dict:
     if template is None:
-        return TemplateCreate(
+        return TemplateContent(
             name="临时报告",
             system_prompt="你是邸报编辑。围绕用户的关注点综合材料。",
             user_prompt_template="综合 {{article_count}} 篇材料。临时要求：{{extra_requirements}}",
             default_language=user.preferred_lang,
         ).model_dump()
-    return {name: getattr(template, name) for name in TemplateCreate.model_fields}
+    return _template_content(template)
 
 
 def _freeze_material(rows: Sequence) -> list[dict]:

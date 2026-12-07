@@ -56,6 +56,17 @@ SOURCE_TYPES = ("rss", "search", *SCRAPER_TIERS, WECHAT_BRIDGE)
 FETCH_JOB_TYPES = tuple(f"fetch_{kind}" for kind in SOURCE_TYPES)
 
 
+def public_pack_source():
+    return and_(
+        Source.visibility == "shared",
+        Source.owner_user_id.is_(None),
+        Source.encrypted_credentials.is_(None),
+        Source.deleted_at.is_(None),
+        Source.source_type.in_(SOURCE_TYPES),
+        Source.config_json["mode"].astext.is_distinct_from(SINGLE_IMPORT),
+    )
+
+
 def _aad(source_id: UUID) -> bytes:
     return credential_aad("sources", source_id, "encrypted_credentials")
 

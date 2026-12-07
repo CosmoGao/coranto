@@ -7,7 +7,6 @@ from fastapi.responses import StreamingResponse
 from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import ReadReports, WriteReports
-from app.models.reports import ReportTemplate
 from app.schemas.reports import (
     ReportCreate,
     ReportCreated,
@@ -20,15 +19,15 @@ from app.schemas.reports import (
 )
 from app.schemas.schedules import DeliverRequest, DeliveryView
 from app.schemas.sources import Page
+from app.services import report_service
 from app.services.ai.quota import Quota
 from app.services.report_service import (
     cancel_report,
     claim_report,
     create_report,
-    edit_template,
     enqueue_report_generation,
     get_report,
-    get_template,
+    get_template_view,
     list_reports,
     list_templates,
     markdown_export,
@@ -43,32 +42,34 @@ router = APIRouter(tags=["reports"])
 
 @router.get("/report-templates")
 async def templates(identity: ReadReports, db: DB) -> list[TemplateView]:
-    return await list_templates(db, identity.user.id)
+    return await list_templates(db, identity.user)
 
 
 @router.get("/report-templates/{template_id}")
 async def template_detail(template_id: UUID, identity: ReadReports, db: DB) -> TemplateView:
-    return TemplateView.model_validate(await get_template(db, identity.user.id, template_id))
+    return await get_template_view(db, identity.user, template_id)
 
 
 @router.post("/report-templates", status_code=201)
 async def add_template(data: TemplateCreate, identity: WriteReports, db: DB) -> TemplateView:
-    template = ReportTemplate(user_id=identity.user.id, **data.model_dump())
-    db.add(template)
-    await db.commit()
-    return TemplateView.model_validate(template)
+    return await report_service.add_template(db, identity.user, data)
 
 
 @router.patch("/report-templates/{template_id}")
 async def update_template(
     template_id: UUID, data: TemplatePatch, identity: WriteReports, db: DB
 ) -> TemplateView:
-    return TemplateView.model_validate(await edit_template(db, identity.user.id, template_id, data))
+    return await report_service.edit_template(db, identity.user, template_id, data)
 
 
 @router.delete("/report-templates/{template_id}", status_code=204)
 async def delete_template(template_id: UUID, identity: WriteReports, db: DB) -> None:
-    await edit_template(db, identity.user.id, template_id, None)
+    await report_service.delete_template(db, identity.user, template_id)
+
+
+@router.post("/report-templates/{template_id}/fork", status_code=201)
+async def fork_template(template_id: UUID, identity: WriteReports, db: DB) -> TemplateView:
+    return await report_service.fork_template(db, identity.user, template_id)
 
 
 @router.post("/reports", status_code=201)

@@ -175,8 +175,8 @@ test("个人设置键盘全流程、触控目标、浅深主题与浏览器缩�
 
   await page.goto("/reader");
   await expect(page.getByRole("navigation", { name: "主导航" }).getByRole("link")).toHaveCount(6);
-  await activate(page, page.getByRole("link", { name: /个人设置，设置验收/ }));
-  await expect(page.getByRole("link", { name: /个人设置，设置验收/ })).toHaveAttribute("aria-current", "page");
+  await activate(page, page.getByRole("link", { name: /设置验收.*个人设置/ }));
+  await expect(page.getByRole("link", { name: /设置验收.*个人设置/ })).toHaveAttribute("aria-current", "page");
   await typeAt(page, page.getByLabel("显示名称"), "等待保存的资料");
   await activate(page, page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "阅读器" }));
   await activate(page, page.getByRole("dialog", { name: "离开个人设置" }).getByRole("button", { name: "继续编辑" }));
@@ -184,7 +184,7 @@ test("个人设置键盘全流程、触控目标、浅深主题与浏览器缩�
 
   await page.setViewportSize({ width: 390, height: 844 });
   await activate(page, page.getByRole("button", { name: "打开导航" }));
-  const account = page.getByRole("dialog", { name: "主导航" }).getByRole("link", { name: /个人设置，设置验收/ });
+  const account = page.getByRole("dialog", { name: "主导航" }).getByRole("link", { name: /设置验收.*个人设置/ });
   expect((await account.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await activate(page, account);
   await expect(page.getByRole("main")).toBeFocused();

@@ -28,6 +28,8 @@ Language = Annotated[
 ReportStatus = Literal["pending", "streaming", "completed", "failed", "cancelled"]
 Strategy = Literal["direct", "map_reduce"]
 ReportTrigger = Literal["manual", "scheduled", "schedule_manual", "api", "mcp"]
+PersonalVisibility = Literal["private", "shared"]
+TemplateVisibility = Literal["system", "private", "shared"]
 
 
 class BasketAdd(InputModel):
@@ -49,7 +51,7 @@ class BasketView(BaseModel):
     limit: int
 
 
-class TemplateCreate(InputModel):
+class TemplateContent(InputModel):
     name: TemplateName
     description: Description = ""
     system_prompt: Prompt
@@ -57,6 +59,10 @@ class TemplateCreate(InputModel):
     output_structure_hint: Structure | None = None
     default_language: Language = "zh-CN"
     model_tier: ModelTier = "reasoning"
+
+
+class TemplateCreate(TemplateContent):
+    visibility: PersonalVisibility = "private"
 
 
 class TemplatePatch(InputModel):
@@ -67,6 +73,7 @@ class TemplatePatch(InputModel):
     output_structure_hint: Structure | None = None
     default_language: Language | None = None
     model_tier: ModelTier | None = None
+    visibility: PersonalVisibility | None = None
 
     @field_validator(
         "name",
@@ -75,6 +82,7 @@ class TemplatePatch(InputModel):
         "user_prompt_template",
         "default_language",
         "model_tier",
+        "visibility",
     )
     @classmethod
     def require_value(cls, value):
@@ -83,11 +91,16 @@ class TemplatePatch(InputModel):
         return value
 
 
-class TemplateView(TemplateCreate):
+class TemplateView(TemplateContent):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     is_system: bool
+    visibility: TemplateVisibility
+    owner_user_id: UUID | None
+    owner_display_name: str | None
+    can_edit: bool
+    forked_from_id: UUID | None
     slug: str | None
     created_at: datetime
     updated_at: datetime
@@ -151,7 +164,7 @@ class ReportListItem(BaseModel):
 
 class ReportDetail(ReportListItem):
     template_id: UUID | None
-    template_snapshot: TemplateCreate
+    template_snapshot: TemplateContent
     filter_snapshot: dict
     extra_instructions: str | None
     content_markdown: str

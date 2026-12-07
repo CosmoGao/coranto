@@ -56,6 +56,7 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      # 未配置 IdP 时默认关闭，仅 Backend 接收单点登录设置。
       CORANTO_PUBLIC_BASE_URL: ${CORANTO_PUBLIC_BASE_URL:-}
       CORANTO_OAUTH_HOST_ALLOWLIST: ${CORANTO_OAUTH_HOST_ALLOWLIST:-}
       CORANTO_FEISHU_CLIENT_ID: ${CORANTO_FEISHU_CLIENT_ID:-}

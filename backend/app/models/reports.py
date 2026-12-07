@@ -16,6 +16,10 @@ class ReportTemplate(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
     user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     is_system: Mapped[bool] = mapped_column(server_default=text("false"))
+    visibility: Mapped[str] = mapped_column(String(16), server_default="private")
+    forked_from_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("report_templates.id", ondelete="SET NULL")
+    )
     slug: Mapped[str | None] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(128))
     description: Mapped[str] = mapped_column(String(512), server_default="")

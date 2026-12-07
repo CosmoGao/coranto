@@ -156,6 +156,8 @@ test("管理页键盘切换、连通测试、只写凭据、保存和删除冲�
   await page.keyboard.press("Home");
   await expect(page.getByRole("tab", { name: "用户与日配额" })).toBeFocused();
   await page.keyboard.press("End");
+  await expect(page.getByRole("tab", { name: "单点登录配置" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
   await expect(tab).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("tab", { name: "Token 用量审计" })).toBeFocused();

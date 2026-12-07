@@ -247,6 +247,10 @@ test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用�
   await page.getByRole("link", { name: "选材与报告", exact: true }).click();
   await tab(page, "筛选与生成").focus();
   await page.keyboard.press("End");
+  await expect(tab(page, "推送通道")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(tab(page, "定时简报")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
   await expect(tab(page, "历史报告归档")).toBeFocused();
   await page.keyboard.press("Enter");
   const row = page.getByRole("row", { name: new RegExp(TITLE) }).first();
@@ -317,10 +321,11 @@ test("个人模板复制、编辑、删除，空态、加载和筛选失败重�
 
   let release!: () => void;
   const delay = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(/\/api\/v1\/articles\?/, async (route) => {
+  const unfiltered = (url: URL) => url.pathname === "/api/v1/articles" && !url.searchParams.has("q");
+  await page.route(unfiltered, async (route) => {
     await delay;
     await route.fulfill({ status: 503, json: { error: { code: "TEST", message: "模拟筛选服务暂不可用。" } } });
-  }, { times: 1 });
+  });
   await page.reload({ waitUntil: "domcontentloaded" });
   try {
     await expect(page.getByText("正在筛选文章…")).toBeVisible();
@@ -329,6 +334,7 @@ test("个人模板复制、编辑、删除，空态、加载和筛选失败重�
   }
   await expect(page.getByRole("heading", { name: "无法加载筛选结果" })).toBeVisible();
   await expect(page.getByRole("button", { name: "生成报告", exact: true })).toBeDisabled();
+  await page.unroute(unfiltered);
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(page.getByRole("heading", { name: "暂无文章" })).toBeVisible();
 

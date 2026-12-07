@@ -2,51 +2,59 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, FilePenLine, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { api, ApiError, errorMessage } from "../../api/client";
-import { templateKey, templateQuery, type Template, type TemplateFields } from "../../api/reports";
+import { templateKey, templateQuery, type EditableTemplate, type Template, type TemplateVisibility } from "../../api/reports";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
-import { Field, Input, Textarea } from "../../components/ui/Fields";
+import { Field, Input, Select, Textarea } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
 import { Card, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { DeleteConfirm, ReportReadError } from "./ReportControls";
 
-const NEW_TEMPLATE: TemplateFields = {
+const NEW_TEMPLATE: EditableTemplate = {
   name: "", description: "", system_prompt: "", user_prompt_template: "",
-  output_structure_hint: null, default_language: "zh-CN", model_tier: "reasoning",
+  output_structure_hint: null, default_language: "zh-CN", model_tier: "reasoning", visibility: "private",
 };
 
-function initialFields(template?: Template, copying?: boolean): TemplateFields {
+const GROUPS: { visibility: TemplateVisibility; title: string; empty: string }[] = [
+  { visibility: "system", title: "系统预置模板", empty: "暂无可用系统模板。" },
+  { visibility: "shared", title: "团队共享模板", empty: "暂无共享模板。新建或编辑模板时可选择共享给团队。" },
+  { visibility: "private", title: "个人模板", empty: "可新建模板，或从系统预置和团队共享模板复制。" },
+];
+
+function initialFields(template?: Template): EditableTemplate {
   if (!template) return NEW_TEMPLATE;
   return {
-    name: copying ? (template.name + " 副本").slice(0, 128) : template.name,
+    name: template.name,
     description: template.description,
     system_prompt: template.system_prompt,
     user_prompt_template: template.user_prompt_template,
     output_structure_hint: template.output_structure_hint,
     default_language: template.default_language,
     model_tier: template.model_tier,
+    visibility: template.visibility === "shared" ? "shared" : "private",
   };
 }
 
 function TemplateEditor({ template, copying, saved, close, focusOnClose }: {
-  template?: Template; copying?: boolean; saved: (created: boolean) => void; close: () => void;
+  template?: Template; copying?: boolean; saved: (template: Template) => void; close: () => void;
   focusOnClose: () => HTMLElement | null;
 }) {
-  const [initial] = useState(() => initialFields(template, copying));
+  const [initial] = useState(() => initialFields(template));
   const [fields, setFields] = useState(initial);
   const [discard, setDiscard] = useState(false);
   const confirmCancel = useRef<HTMLButtonElement>(null);
-  const original = template && !copying ? template.id : "";
+  const original = template?.id;
   const editor = useMutation({
-    mutationFn: (body: TemplateFields) => api<Template>(original ? "/report-templates/" + original : "/report-templates", {
+    networkMode: "always",
+    mutationFn: (body: EditableTemplate) => api<Template>(original ? "/report-templates/" + original : "/report-templates", {
       method: original ? "PATCH" : "POST", body,
     }),
-    onSuccess: () => saved(!original),
+    onSuccess: saved,
   });
   const errors = editor.error instanceof ApiError ? editor.error.fields : {};
   useEffect(() => { if (discard) confirmCancel.current?.focus(); }, [discard]);
 
-  function update<K extends keyof TemplateFields>(key: K, value: TemplateFields[K]) {
+  function update<K extends keyof EditableTemplate>(key: K, value: EditableTemplate[K]) {
     setFields((current) => ({ ...current, [key]: value }));
     if (editor.error) editor.reset();
   }
@@ -60,11 +68,11 @@ function TemplateEditor({ template, copying, saved, close, focusOnClose }: {
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    editor.mutate(fields);
+    if (!discard && !editor.isPending) editor.mutate(fields);
   }
 
-  return <Dialog open title={original ? "编辑提示词模板" : copying ? "复制为个人模板" : "新建提示词模板"}
-    description="个人模板仅在当前账号中可见。" focusOnClose={focusOnClose}
+  return <Dialog open title={copying ? "复制为个人模板" : original ? "编辑提示词模板" : "新建提示词模板"}
+    description={copying ? "副本已存入个人模板，可以继续修改。" : "选择哪些成员可以使用此模板。"} focusOnClose={focusOnClose}
     onOpenChange={(open) => {
       if (!open) {
         if (discard) setDiscard(false);
@@ -78,6 +86,14 @@ function TemplateEditor({ template, copying, saved, close, focusOnClose }: {
           value={fields.name} onChange={(event) => update("name", event.target.value)} />}</Field>
         <Field label="用途说明" error={errors.description}>{(field) => <Input {...field} maxLength={512}
           value={fields.description} onChange={(event) => update("description", event.target.value)} />}</Field>
+        <Field label="可见范围" error={errors.visibility}
+          help={initial.visibility === "shared" && fields.visibility === "private"
+            ? "撤回后，仅原作者可使用此模板。依赖它的其他成员的定时简报需改选模板。"
+            : "共享后，团队成员可查看提示词并用它生成报告。"}>
+          {(field) => <Select {...field} value={fields.visibility}
+            options={[{ value: "private", label: "个人私有" }, { value: "shared", label: "团队共享" }]}
+            onValueChange={(value) => update("visibility", value === "shared" ? "shared" : "private")} />}
+        </Field>
         <Field label="系统提示词" error={errors.system_prompt} required>{(field) => <Textarea {...field} required maxLength={8000}
           value={fields.system_prompt} onChange={(event) => update("system_prompt", event.target.value)} />}</Field>
         <Field label="用户提示词" error={errors.user_prompt_template} required
@@ -118,13 +134,24 @@ export function ReportTemplates({ userId }: { userId: string }) {
   const refresh = () => void client.invalidateQueries({ queryKey: templateKey(userId) });
 
   const remove = useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => api<void>("/report-templates/" + id, { method: "DELETE" }),
-    onSuccess: () => { setDeleting(null); refresh(); toast("已删除个人模板"); },
+    onSuccess: () => { setDeleting(null); refresh(); toast("已删除模板"); },
   });
 
-  function open(event: MouseEvent<HTMLButtonElement>, template?: Template, copying?: boolean) {
+  const fork = useMutation({
+    networkMode: "always",
+    mutationFn: (id: string) => api<Template>("/report-templates/" + id + "/fork", { method: "POST" }),
+    onSuccess: (template) => {
+      refresh();
+      setEditor({ template, copying: true });
+      toast("已复制为个人模板");
+    },
+  });
+
+  function open(event: MouseEvent<HTMLButtonElement>, template?: Template) {
     opener.current = event.currentTarget;
-    setEditor({ template, copying });
+    setEditor({ template });
   }
 
   return <section className="report-section" aria-label="提示词模板">
@@ -134,15 +161,17 @@ export function ReportTemplates({ userId }: { userId: string }) {
     </div>
     {templates.isPending && <Skeleton label="正在加载提示词模板…" />}
     {templates.isError && <ReportReadError title="无法加载提示词模板" error={templates.error} retry={() => void templates.refetch()} />}
-    {templates.data && [true, false].map((system) => {
-      const group = templates.data.filter((template) => template.is_system === system);
-      return <section key={String(system)} className="report-section">
-        <h3>{system ? "系统预置模板" : "个人模板"}</h3>
-        {!group.length && <p className="muted">{system ? "暂无可用系统模板。" : "可新建个人模板，或复制系统模板后修改。"}</p>}
+    <FormError message={fork.error ? errorMessage(fork.error) : undefined} />
+    {templates.data && GROUPS.map(({ visibility, title, empty }) => {
+      const group = templates.data.filter((template) => template.visibility === visibility);
+      return <section key={visibility} className="report-section" aria-label={title}>
+        <h3>{title}</h3>
+        {!group.length && <p className="muted">{empty}</p>}
         {group.length > 0 && <ul className="report-template-list">
           {group.map((template) => <li key={template.id}>
             <Card className="report-block">
               <h4>{template.name}</h4>
+              {visibility === "shared" && <p className="muted">作者 {template.owner_display_name || "—"}</p>}
               {template.description && <p className="muted">{template.description}</p>}
               <details className="template-description">
                 <summary>查看提示词</summary>
@@ -154,9 +183,12 @@ export function ReportTemplates({ userId }: { userId: string }) {
                 </dl>
               </details>
               <div className="report-actions">
-                {system ? <Button variant="secondary" onClick={(event) => open(event, template, true)}>
+                {visibility !== "private" && <Button variant="secondary"
+                  disabled={fork.isPending} loading={fork.isPending && fork.variables === template.id} loadingLabel="正在复制…"
+                  onClick={(event) => { opener.current = event.currentTarget; fork.mutate(template.id); }}>
                   <Copy aria-hidden="true" />复制为个人模板
-                </Button> : <>
+                </Button>}
+                {template.can_edit && <>
                   <Button variant="secondary" onClick={(event) => open(event, template)}><FilePenLine aria-hidden="true" />编辑模板</Button>
                   <Button variant="ghost" onClick={(event) => {
                     opener.current = event.currentTarget; remove.reset(); setDeleting(template);
@@ -169,7 +201,11 @@ export function ReportTemplates({ userId }: { userId: string }) {
       </section>;
     })}
     {editor && <TemplateEditor {...editor} close={() => setEditor(null)} focusOnClose={focusOnClose}
-      saved={(created) => { setEditor(null); refresh(); toast(created ? "个人模板已创建" : "个人模板已保存"); }} />}
+      saved={(saved) => {
+        setEditor(null);
+        refresh();
+        toast(saved.visibility === "shared" ? "已发布为团队共享模板" : "个人模板已保存");
+      }} />}
     {deleting && <DeleteConfirm kind="模板" name={deleting.name} busy={remove.isPending} error={remove.error}
       focusOnClose={focusOnClose} close={() => setDeleting(null)} remove={() => remove.mutate(deleting.id)} />}
   </section>;
