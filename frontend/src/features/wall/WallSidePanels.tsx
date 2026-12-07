@@ -6,35 +6,40 @@ import type { User } from "../../api/accounts";
 import { driftLink, formatParseRate } from "../../api/drift";
 import { formatTime } from "../../api/sources";
 import {
-  STREAM_REFRESH_SECONDS, streamQuery, wallQuery, type SourceHealth, type TrendWindow, type WallTrends,
+  STREAM_REFRESH_SECONDS, streamQuery, wallQuery, type SourceHealth, type WallTrends, type WallWidget,
 } from "../../api/wall";
 import { Button } from "../../components/ui/Button";
 import { Card, Table } from "../../components/ui/Surfaces";
 import { DriftAlertBadge, hasDriftDetails, SourceHealthBadge } from "../sources/SourceHealthBadge";
 import { WallArticle, type OpenArticle } from "./WallArticle";
 import { WallQueryContent } from "./WallQueryContent";
+import { wallWidgetTitle } from "./wallLayout";
 
 const STREAM_PREVIEW = 4;
 const HEALTH_PREVIEW = 4;
 
-export function WallStreamPanel({ user, open }: { user: User; open: OpenArticle }) {
-  const query = useQuery(streamQuery(user));
+export function WallStreamPanel({ user, widget, refreshSeconds, open }: {
+  user: User; widget: WallWidget<"stream">; refreshSeconds?: number; open: OpenArticle;
+}) {
+  const query = useQuery(streamQuery(user, widget.config.limit, refreshSeconds));
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
-  return <section aria-labelledby="wall-stream" className="wall-panel">
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
+  return <section aria-labelledby={heading} className="wall-panel">
     <Card className="wall-surface">
       <div className="wall-line">
-        <h2 id="wall-stream"><Radio aria-hidden="true" />实时新情报</h2>
+        <h2 id={heading}><Radio aria-hidden="true" />{label}</h2>
         <Button variant="secondary" size="compact" disabled={query.isFetching || query.fetchStatus === "paused"}
-          aria-label="刷新实时新情报" onClick={() => void query.refetch({ cancelRefetch: false })}>
+          aria-label={"刷新" + label} onClick={() => void query.refetch({ cancelRefetch: false })}>
           <RefreshCw aria-hidden="true" />刷新
         </Button>
       </div>
-      <p className="wall-caption">
+      {refreshSeconds === undefined && <p className="wall-caption">
         每 {STREAM_REFRESH_SECONDS} 秒刷新
         <span role="status">{query.isFetching && query.data ? " · 刷新中…" : ""}</span>
-      </p>
-      <WallQueryContent query={query} label="实时新情报">{({ items }) => items.length ? <>
+      </p>}
+      <WallQueryContent query={query} label={label}>{({ items }) => items.length ? <>
         <ol className="wall-entries" id={listId}>
           {items.slice(0, expanded ? undefined : STREAM_PREVIEW).map((article) =>
             <li key={article.id}><WallArticle article={article} open={open} compact /></li>)}
@@ -82,13 +87,17 @@ function TrendTable({ items }: Pick<WallTrends, "items">) {
   </Table>;
 }
 
-export function WallTrendsPanel({ user }: { user: User }) {
-  const [window, setWindow] = useState<TrendWindow>("24h");
-  const [table, setTable] = useState(false);
-  const query = useQuery(wallQuery<WallTrends>(user, "trending-tags?window=" + window));
-  return <section aria-labelledby="wall-trends" className="wall-panel">
+export function WallTrendsPanel({ user, widget, refreshSeconds }: {
+  user: User; widget: WallWidget<"trends">; refreshSeconds?: number;
+}) {
+  const [window, setWindow] = useState(widget.config.window);
+  const [table, setTable] = useState(widget.config.view === "table");
+  const query = useQuery(wallQuery<WallTrends>(user, "trending-tags?window=" + window, refreshSeconds));
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
+  return <section aria-labelledby={heading} className="wall-panel">
     <Card className="wall-surface">
-      <h2 id="wall-trends"><BarChart3 aria-hidden="true" />热门标签趋势</h2>
+      <h2 id={heading}><BarChart3 aria-hidden="true" />{label}</h2>
       <div className="wall-line">
         <div className="wall-options" role="group" aria-label="标签趋势时间窗口">
           <Button variant="secondary" size="compact" aria-pressed={window === "24h"} onClick={() => setWindow("24h")}>24 小时</Button>
@@ -100,7 +109,7 @@ export function WallTrendsPanel({ user }: { user: User }) {
         </Button>
       </div>
       <p className="wall-caption">按个人打标时间统计文章数，与紧邻的同长周期比较。</p>
-      <WallQueryContent query={query} label="热门标签趋势">{({ items }) => items.length
+      <WallQueryContent query={query} label={label}>{({ items }) => items.length
         ? table ? <TrendTable items={items} /> : <TrendChart items={items} />
         : <p className="wall-empty">这段时间暂无打标记录。可切换时间范围或在阅读器中添加标签。</p>
       }</WallQueryContent>
@@ -108,17 +117,22 @@ export function WallTrendsPanel({ user }: { user: User }) {
   </section>;
 }
 
-export function WallHealthPanel({ user }: { user: User }) {
-  const query = useQuery(wallQuery<SourceHealth[]>(user, "source-health"));
+export function WallHealthPanel({ user, widget, refreshSeconds }: {
+  user: User; widget: WallWidget<"source_health">; refreshSeconds?: number;
+}) {
+  const params = new URLSearchParams({ limit: String(widget.config.limit), unhealthy_only: String(widget.config.unhealthy_only) });
+  const query = useQuery(wallQuery<SourceHealth[]>(user, "source-health?" + params, refreshSeconds));
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
-  return <section aria-labelledby="wall-health" className="wall-panel">
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
+  return <section aria-labelledby={heading} className="wall-panel">
     <Card className="wall-surface">
       <div className="wall-line">
-        <h2 id="wall-health"><Activity aria-hidden="true" />信息源健康</h2>
+        <h2 id={heading}><Activity aria-hidden="true" />{label}</h2>
         <Link to="/sources" className="wall-link">管理信息源<ArrowRight aria-hidden="true" /></Link>
       </div>
-      <WallQueryContent query={query} label="信息源健康">{(sources) => sources.length ? <>
+      <WallQueryContent query={query} label={label}>{(sources) => sources.length ? <>
         <ul className="wall-entries wall-health-list" id={listId}>
           {sources.slice(0, expanded ? undefined : HEALTH_PREVIEW).map((source) => <li key={source.source_id}>
             <div className="wall-line">
@@ -143,7 +157,8 @@ export function WallHealthPanel({ user }: { user: User }) {
           aria-controls={listId} onClick={() => setExpanded(!expanded)}>
           {expanded ? "收起信息源" : `显示全部 ${sources.length} 个源`}
         </Button>}
-      </> : <p className="wall-empty">暂无订阅源。添加源后可查看采集状态。</p>}</WallQueryContent>
+      </> : <p className="wall-empty">{widget.config.unhealthy_only ? "暂无异常订阅源。"
+        : "暂无订阅源。添加源后可查看采集状态。"}</p>}</WallQueryContent>
     </Card>
   </section>;
 }

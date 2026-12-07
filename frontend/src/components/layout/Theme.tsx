@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Monitor, Moon, Sun } from "lucide-react";
+import { Monitor, Moon, Sun, SunMoon } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { sessionKey, type ThemePreference, type User } from "../../api/accounts";
 import { api, errorMessage } from "../../api/client";
+import { Button } from "../ui/Button";
 import { Select } from "../ui/Fields";
 
 const storageKey = "coranto-theme";
@@ -62,7 +63,7 @@ export function useUserTheme(user: User | null | undefined) {
   }, [userId, preference, setPreference]);
 }
 
-export function ThemeControl({ user }: { user?: User }) {
+export function ThemeControl({ user, quickSwitch = false }: { user?: User; quickSwitch?: boolean }) {
   const { preference, setPreference } = useContext(ThemeContext);
   const query = useQueryClient();
   const mutation = useMutation({
@@ -77,21 +78,25 @@ export function ThemeControl({ user }: { user?: User }) {
       void query.invalidateQueries({ queryKey: sessionKey });
     },
   });
+  function choose(next: ThemePreference) {
+    setPreference(next);
+    if (user) mutation.mutate(next);
+  }
   const Icon = themeIcons[preference];
   return (
     <div className="theme-control">
-      <Select
+      {quickSwitch ? <Button variant="secondary" disabled={mutation.isPending}
+        onClick={() => choose(document.documentElement.dataset.theme === "dark" ? "light" : "dark")}>
+        <SunMoon aria-hidden="true" />切换主题
+      </Button> : <Select
         value={preference}
         options={themeOptions}
         aria-label="界面主题"
         className="theme-select"
         leadingIcon={<Icon aria-hidden="true" />}
         disabled={mutation.isPending}
-        onValueChange={(value) => {
-          setPreference(value as ThemePreference);
-          if (user) mutation.mutate(value as ThemePreference);
-        }}
-      />
+        onValueChange={(value) => choose(value as ThemePreference)}
+      />}
       {mutation.error && <p className="field-error" role="alert">{errorMessage(mutation.error)}</p>}
     </div>
   );

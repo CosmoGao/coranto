@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { detailQuery } from "../../api/reader";
 import { formatTime } from "../../api/sources";
-import type { WallCard } from "../../api/wall";
+import { wallPolling, type WallCard } from "../../api/wall";
 import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge } from "../../components/ui/Surfaces";
@@ -45,8 +45,8 @@ export function WallArticle({ article, open, compact = false }: {
   </article>;
 }
 
-function ArticlePreview({ user, article }: { user: User; article: WallCard }) {
-  const detail = useQuery(detailQuery(user, article.id));
+function ArticlePreview({ user, article, refreshSeconds }: { user: User; article: WallCard; refreshSeconds?: number }) {
+  const detail = useQuery({ ...detailQuery(user, article.id), ...wallPolling(refreshSeconds ?? false) });
   return <WallQueryContent label="文章详情" query={detail}>{(data) => {
     const title = data.title_translated || data.title;
     const { content_markdown: manuscript, enrichment } = data;
@@ -77,17 +77,18 @@ function ArticlePreview({ user, article }: { user: User; article: WallCard }) {
   }}</WallQueryContent>;
 }
 
-export function WallArticleDrawer({ user, article, close, focusOnClose, actions }: {
+export function WallArticleDrawer({ user, article, close, focusOnClose, actions, refreshSeconds }: {
   user: User;
   article: WallCard | null;
   close: () => void;
   focusOnClose: () => HTMLElement | null;
   actions?: ReactNode;
+  refreshSeconds?: number;
 }) {
   return <Drawer className="wall-drawer" open={article !== null} onOpenChange={(open) => { if (!open) close(); }}
     title="文章详情" description="查看摘要要点和原文预览。" focusOnClose={focusOnClose}>
     {article && <div className="wall-drawer-layout">
-      <div className="overlay-body wall-preview"><ArticlePreview user={user} article={article} /></div>
+      <div className="overlay-body wall-preview"><ArticlePreview user={user} article={article} refreshSeconds={refreshSeconds} /></div>
       <div className="form-actions">
         {actions}
         <Link to={"/reader?article=" + article.id} className="button" data-variant="secondary">

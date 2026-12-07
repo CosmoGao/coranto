@@ -1,18 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import { LayoutGrid, Maximize, Minimize, Rss, Tag, TriangleAlert } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { LayoutGrid, Maximize, Rss, Settings2, Tag, TriangleAlert } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { formatTime } from "../../api/sources";
-import { wallQuery, type GroupBy, type MetricKey, type WallCard, type WallColumns, type WallOverview } from "../../api/wall";
+import {
+  wallLayoutQuery, wallQuery, type MetricKey, type WallCard, type WallColumns, type WallOverview, type WallWidget, type WallWidgetView,
+} from "../../api/wall";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Surfaces";
 import { BasketAction } from "../reports/Basket";
 import { WallArticle, WallArticleDrawer, type OpenArticle } from "./WallArticle";
-import { WallClusterPanel } from "./WallClusterPanel";
+import { WallClusterComparison, WallClusterPanel } from "./WallClusterPanel";
+import { WallCustomFeedPanel } from "./WallCustomFeedPanel";
+import { WallLayoutDrawer } from "./WallLayoutDrawer";
+import { WallPresentationBar } from "./WallPresentationBar";
 import { WallQueryContent } from "./WallQueryContent";
 import { WallHealthPanel, WallStreamPanel, WallTrendsPanel } from "./WallSidePanels";
 import { usePresentation } from "./usePresentation";
+import { wallWidgetTitle } from "./wallLayout";
 import "./wall.css";
 
 const METRICS = [
@@ -22,10 +28,15 @@ const METRICS = [
   { key: "unhealthy_sources_count", label: "异常信息源", recent: false },
 ] as const satisfies readonly { key: MetricKey; label: string; recent: boolean }[];
 
-function Overview({ user }: { user: User }) {
-  const query = useQuery(wallQuery<WallOverview>(user, "overview"));
-  return <section className="wall-panel" aria-label="情报概览">
-    <WallQueryContent label="情报概览" query={query}>{(metrics) => <dl className="wall-metrics">
+function Overview({ user, widget, refreshSeconds }: {
+  user: User; widget: WallWidget<"overview">; refreshSeconds?: number;
+}) {
+  const query = useQuery(wallQuery<WallOverview>(user, "overview", refreshSeconds));
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
+  return <section className="wall-panel" aria-labelledby={heading}>
+    <h2 id={heading}>{label}</h2>
+    <WallQueryContent label={label} query={query}>{(metrics) => <dl className="wall-metrics">
       {METRICS.map(({ key, label, recent }) => {
         const alert = key === "unhealthy_sources_count" && metrics[key] > 0;
         return <Card key={key} className="wall-metric">
@@ -69,12 +80,16 @@ function Column({ column, open }: { column: WallColumns["columns"][number]; open
   </Card>;
 }
 
-function Columns({ user, open }: { user: User; open: OpenArticle }) {
-  const [group, setGroup] = useState<GroupBy>("tag");
-  const query = useQuery(wallQuery<WallColumns>(user, "columns?group_by=" + group + "&limit_per_col=8"));
-  return <section className="wall-panel wall-board" aria-labelledby="wall-board">
+function Columns({ user, widget, refreshSeconds, open }: {
+  user: User; widget: WallWidget<"columns">; refreshSeconds?: number; open: OpenArticle;
+}) {
+  const [group, setGroup] = useState(widget.config.group_by);
+  const query = useQuery(wallQuery<WallColumns>(user, "columns?group_by=" + group + "&limit_per_col=" + widget.config.limit_per_col, refreshSeconds));
+  const heading = useId();
+  const label = wallWidgetTitle(widget);
+  return <section className="wall-panel wall-board" aria-labelledby={heading}>
     <div className="wall-line">
-      <h2 id="wall-board"><LayoutGrid aria-hidden="true" />卡片墙</h2>
+      <h2 id={heading}><LayoutGrid aria-hidden="true" />{label}</h2>
       <div className="wall-options" role="group" aria-label="卡片分栏方式">
         <Button variant="secondary" size="compact" aria-pressed={group === "tag"} onClick={() => setGroup("tag")}>
           <Tag aria-hidden="true" />主题标签
@@ -84,7 +99,7 @@ function Columns({ user, open }: { user: User; open: OpenArticle }) {
         </Button>
       </div>
     </div>
-    <WallQueryContent label="卡片墙" query={query}>{({ columns }) => columns.length
+    <WallQueryContent label={label} query={query}>{({ columns }) => columns.length
       ? <div className="wall-columns">
         {columns.map((column) => <Column key={group + column.id} column={column} open={open} />)}
       </div>
@@ -98,15 +113,49 @@ function Columns({ user, open }: { user: User; open: OpenArticle }) {
   </section>;
 }
 
+function Panel({ user, widget, refreshSeconds, open, openCluster }: {
+  user: User; widget: WallWidgetView; refreshSeconds?: number; open: OpenArticle;
+  openCluster: (id: string, trigger: HTMLButtonElement) => void;
+}) {
+  const options = { user, refreshSeconds };
+  switch (widget.type) {
+    case "overview": return <Overview {...options} widget={widget} />;
+    case "columns": return <Columns {...options} widget={widget} open={open} />;
+    case "clusters": return <WallClusterPanel {...options} widget={widget} open={openCluster} />;
+    case "stream": return <WallStreamPanel {...options} widget={widget} open={open} />;
+    case "trends": return <WallTrendsPanel {...options} widget={widget} />;
+    case "source_health": return <WallHealthPanel {...options} widget={widget} />;
+    case "tag_feed":
+    case "source_feed": return <WallCustomFeedPanel {...options} widget={widget} open={open} />;
+  }
+}
+
 export function WallPage({ user }: { user: User }) {
+  const layout = useQuery(wallLayoutQuery(user.id));
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [layoutChanges, setLayoutChanges] = useState(0);
   const [article, setArticle] = useState<WallCard | null>(null);
   const [params, setParams] = useSearchParams();
   const cluster = params.get("cluster") ?? "";
   const clusterId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(cluster) ? cluster : null;
   const opener = useRef<HTMLButtonElement>(null);
   const clusterOpener = useRef<HTMLButtonElement>(null);
+  const layoutButton = useRef<HTMLButtonElement>(null);
+  const enterButton = useRef<HTMLButtonElement>(null);
+  const exitButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { presenting, toggle } = usePresentation(article !== null || clusterId !== null);
+  const { presenting, enter, exit } = usePresentation(article !== null || clusterId !== null);
+  const wasPresenting = useRef(false);
+  const settings = layout.data?.presentation;
+  const refreshSeconds = presenting ? settings?.refresh_interval_seconds : undefined;
+
+  useLayoutEffect(() => {
+    if (wasPresenting.current !== presenting) {
+      wasPresenting.current = presenting;
+      (presenting ? exitButton : enterButton).current?.focus();
+    }
+  }, [presenting]);
+
   const open: OpenArticle = (selection, trigger) => {
     opener.current = trigger;
     setArticle(selection);
@@ -117,29 +166,36 @@ export function WallPage({ user }: { user: User }) {
     else next.delete("cluster");
     setParams(next, { replace: true });
   }
-  const FullscreenIcon = presenting ? Minimize : Maximize;
-  return <div className="wall-page" data-presenting={presenting || undefined}>
-    <header className="page-header wall-header">
+  return <div className="wall-page" data-presenting={presenting ? "true" : undefined}
+    data-density={presenting ? settings?.density : undefined}>
+    {presenting && settings ? <WallPresentationBar user={user} settings={settings} heading={heading}
+      exitButton={exitButton} exit={exit} /> : <header className="page-header wall-header">
       <h1 ref={heading} tabIndex={-1}>情报大屏</h1>
-      <Button variant="secondary" onClick={toggle}>
-        <FullscreenIcon aria-hidden="true" />{presenting ? "退出投屏" : "全屏投屏"}
-      </Button>
-    </header>
-    <Overview user={user} />
-    <div className="wall-dashboard">
-      <Columns user={user} open={open} />
-      <div className="wall-side">
-        <WallClusterPanel user={user} selected={clusterId} open={(id, trigger) => {
-          clusterOpener.current = trigger;
-          chooseCluster(id);
-        }} close={() => chooseCluster(null)}
-          focusOnClose={() => clusterOpener.current?.isConnected ? clusterOpener.current : heading.current} />
-        <WallStreamPanel user={user} open={open} />
-        <WallTrendsPanel user={user} />
-        <WallHealthPanel user={user} />
+      <div className="wall-options" role="group" aria-label="大屏操作">
+        <Button ref={layoutButton} variant="secondary" aria-haspopup="dialog" disabled={!settings}
+          onClick={() => setLayoutOpen(true)}><Settings2 aria-hidden="true" />自定义布局</Button>
+        <Button ref={enterButton} variant="secondary" disabled={!settings} onClick={enter}>
+          <Maximize aria-hidden="true" />全屏投屏
+        </Button>
       </div>
+    </header>}
+    <div className="wall-content">
+      <WallQueryContent label="大屏布局" query={layout}>{({ widgets }) => <div className="wall-grid">
+        {widgets.filter(({ visible }) => visible).map((widget) => <div key={widget.id} data-span={widget.span} className="wall-grid-item">
+          <Panel key={layoutChanges + ":" + JSON.stringify(widget.config)} user={user} widget={widget}
+            refreshSeconds={refreshSeconds} open={open} openCluster={(id, trigger) => {
+              clusterOpener.current = trigger;
+              chooseCluster(id);
+            }} />
+        </div>)}
+      </div>}</WallQueryContent>
     </div>
-    <WallArticleDrawer user={user} article={article} close={() => setArticle(null)}
+    {layoutOpen && layout.data && <WallLayoutDrawer user={user} layout={layout.data} close={() => setLayoutOpen(false)}
+      focusOnClose={() => layoutButton.current} onApplied={() => setLayoutChanges((changes) => changes + 1)} />}
+    {clusterId && <WallClusterComparison key={clusterId} user={user} id={clusterId} close={() => chooseCluster(null)}
+      refreshSeconds={refreshSeconds}
+      focusOnClose={() => clusterOpener.current?.isConnected ? clusterOpener.current : heading.current} />}
+    <WallArticleDrawer user={user} article={article} close={() => setArticle(null)} refreshSeconds={refreshSeconds}
       actions={article ? <BasketAction id={article.id} title={article.title_translated || article.title} /> : undefined}
       focusOnClose={() => opener.current?.isConnected ? opener.current : heading.current} />
   </div>;

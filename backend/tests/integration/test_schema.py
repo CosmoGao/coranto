@@ -22,6 +22,7 @@ TABLES = {
     "tags",
     "article_tags",
     "user_article_states",
+    "user_wall_layouts",
     "basket_items",
     "report_templates",
     "reports",
