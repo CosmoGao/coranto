@@ -193,6 +193,64 @@ data: {"report_id":"...","status":"completed","prompt_tokens":53,"completion_tok
 
 `meta` 提供选材和引用。分层成稿时用 `progress` 报告 `stage`（`map` 或 `reduce`）、`message` 和适用的批次计数。按顺序拼接 `delta.text`。`done` 表示报告已归档，`error` 携带 `code` 和 `message`。已完成报告重连时会重放全文。观察异步报告时可收到心跳和终态，生成由 Worker 完成。
 
-## MCP 客户端
+## 原生 MCP 接入
 
-支持原生 MCP 的部署使用 `https://coranto.example.com/api/v1/mcp`、Streamable HTTP 和同样的 Bearer 请求头。创建密钥时选择 `mcp` 以及客户端要调用的领域 Scope。MCP 客户端连接需部署原生 MCP 端点。协议与工具规划见 [Phase 4 技术架构](architecture-phase4.md)。
+在 MCP 客户端中选择 **Streamable HTTP**，将地址设为 `https://coranto.example.com/api/v1/mcp`。通过客户端的凭据存储为每次请求添加 `Authorization: Bearer <API Key>`。创建密钥时选择 `mcp` 和所需的领域 Scope。浏览器发来的 `Origin` 必须精确匹配 `CORANTO_ALLOWED_ORIGINS` 中的允许来源。鉴权仅使用 Bearer API Key，吊销密钥或停用所属用户后，下一次请求即返回 `401`。
+
+```sh
+curl --no-buffer --fail-with-body \
+  -H "Authorization: Bearer $CORANTO_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"coranto-example","version":"1"}}}' \
+  'https://coranto.example.com/api/v1/mcp'
+```
+
+`POST` 接受单条 JSON-RPC 2.0 消息，通过 `Accept` 协商 JSON 或 SSE。浏览器和脚本可同时声明两种类型，等权时优先 SSE。初始化响应中的 `protocolVersion` 应作为后续请求的 `MCP-Protocol-Version`。通知返回 `202`，带 `Accept: text/event-stream` 的 `GET` 可打开独立 SSE 连接，`DELETE` 返回 `204`。服务采用无状态传输，报告等调用结果沿原 POST 返回，无会话 ID 或事件续传游标。协议细节见 [MCP Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)。
+
+缺少 `mcp` 或领域 Scope 返回 HTTP `403 INSUFFICIENT_SCOPE`，非法来源返回 `403 ORIGIN_REJECTED`。工具调用的业务错误通过 `isError` 与 `structuredContent.error.code` 返回。不可见资源与不存在资源均为 `NOT_FOUND`，资源读取错误在 JSON-RPC 的 `error.data.code` 中返回。语义搜索与报告生成使用所属用户的日 Token 配额和现有检索、筛选与成稿逻辑。
+
+### Tools
+
+| Tool | 领域 Scope | 参数与返回 |
+| --- | --- | --- |
+| `search_articles` | `read:articles` | `q`、`mode`（默认 `hybrid`）、文章筛选、`limit`（1–30，默认 10），返回检索结果及降级原因 |
+| `list_articles` | `read:articles` | 文章筛选、`sort`、`page`、`page_size`，返回文章分页及聚类摘要 |
+| `get_article` | `read:articles` | `article_id`、`include_content`（默认开启）、`max_content_chars`（1000–64000，默认 16000）、`include_translation`（默认关闭），含摘要要点和截断标记 |
+| `list_sources` | `read:sources` | `q`、`source_type`、`health_status`、分页，返回本人订阅的名称、类型、状态和文章计数 |
+| `list_tags` | `read:articles` | 返回个人标签树与文章计数 |
+| `list_clusters` | `read:articles` | `window`（`24h`、`72h`、`7d`，默认 `72h`）、`multi_source_only`（默认开启）、分页 |
+| `get_cluster` | `read:articles` | `cluster_id`，返回事件簇及其可见成员 |
+| `list_reports` | `read:reports` | 返回本人报告归档分页 |
+| `get_report` | `read:reports` | `report_id`、`format`（默认 `structured`），也可用 `markdown` 导出已完成报告 |
+| `list_report_templates` | `read:reports` | 返回当前用户可使用的模板 |
+| `generate_report` | `write:reports` | 支持 `title`、`template_id`、`extra_instructions`、`article_ids` 或 `filters`、`max_articles`（默认 20）、`wait` |
+
+文章筛选的 `source_id` 支持单个 UUID 或 UUID 数组，`tag_ids` 使用数组。分页参数默认 `page=1`、`page_size=20`，MCP 支持每页 1–100 条。报告 `wait=true` 为默认值，返回完整正文和可核验的 `[n]` 引用。传 `wait=false` 将任务提交给 Worker，立即返回 `report_id` 与状态，可用 `get_report` 或 REST 查询后续状态。
+
+### Resources
+
+| URI 或模板 | 领域 Scope | 内容类型 |
+| --- | --- | --- |
+| `coranto://sources` | `read:sources` | 订阅信息源首页，`application/json` |
+| `coranto://tags` | `read:articles` | 个人标签树，`application/json` |
+| `coranto://clusters/recent` | `read:articles` | 近 72 小时多源事件簇，`application/json` |
+| `coranto://reports/recent` | `read:reports` | 最近 20 份报告摘要，`application/json` |
+| `coranto://articles/{article_id}` | `read:articles` | 可见文章的标题、来源、摘要与正文，`text/markdown` |
+| `coranto://reports/{report_id}` | `read:reports` | 已完成报告与参考文献，`text/markdown` |
+
+### Zoraxy 与 Nginx 流式反代
+
+内置 Nginx 已为 `/api/v1/mcp` 配置专用 HTTP/1.1 代理。若前方还有 Zoraxy 或 Nginx，请对 `/api/v1/mcp` 和 `/api/v1/reports/*/stream` 关闭响应缓冲、缓存和压缩，并将流式读写超时设为至少 600 秒。MCP 的请求缓冲也应关闭。保留请求的 `Host`、`X-Forwarded-*`、`Authorization`、`Origin`、`Mcp-Session-Id`、`MCP-Protocol-Version`、`Last-Event-ID`，响应侧透传 `X-Accel-Buffering`、`Mcp-Session-Id`、`MCP-Protocol-Version`。Nginx 的 MCP location 继承 server 级 `proxy_set_header`。如需在 location 中额外设置请求头，应同时声明原有的全部 server 级请求头。
+
+## CLI 速查
+
+在仓库根目录执行 `uv tool install ./cli`。交互配置用 `coranto config set --server https://coranto.example.com`，自动化可由密钥管理器注入 `CORANTO_SERVER` 与 `CORANTO_API_KEY`。
+
+```sh
+coranto whoami -o json
+coranto articles search "基础设施" --mode hybrid -o json
+coranto reports generate --q "基础设施" --extra "按原文引用整理" --export briefing.md
+```
+
+完整命令、权限、配置及退出码见 [中文 CLI 手册](../cli/README.md) 和 [英文 CLI 手册](../cli/README.en.md)。

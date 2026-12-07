@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from uuid6 import uuid7
 
@@ -15,7 +15,6 @@ from app.core.security import ReadSources, WriteSources
 from app.core.ssrf import SafeHttpClient
 from app.models.providers import SearchProvider
 from app.models.sources import Article, Source, Subscription, SubscriptionGroup
-from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import (
     ArticlePreview,
     DiscoverRequest,
@@ -46,6 +45,7 @@ from app.services.source_service import (
     article_counts,
     article_scope,
     commit_conflict,
+    filtered_source_rows,
     patch_source,
     recent_runs,
     require_group,
@@ -113,22 +113,7 @@ async def list_sources(
 ) -> Page[SourceView]:
     _page_size(page_size)
     user_id = identity.user.id
-    query = source_rows(user_id)
-    if term := q.strip():
-        query = query.where(
-            or_(
-                func.coalesce(Subscription.custom_title, Source.title).icontains(
-                    term, autoescape=True
-                ),
-                Source.feed_url.icontains(term, autoescape=True),
-                (Source.source_type.in_(SCRAPER_TIERS))
-                & Source.site_url.icontains(term, autoescape=True),
-            )
-        )
-    if source_type is not None:
-        query = query.where(Source.source_type == source_type)
-    if health_status is not None:
-        query = query.where(Source.health_status == health_status)
+    query = filtered_source_rows(user_id, q, source_type, health_status)
     if group_id is not None:
         query = query.where(Subscription.group_id == group_id)
     if drift_only:

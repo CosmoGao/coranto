@@ -27,6 +27,7 @@ from app.schemas.reports import (
     ReportTrigger,
     TemplateCreate,
     TemplatePatch,
+    TemplateView,
 )
 from app.schemas.sources import Page
 from app.services.ai.provider import LLMClient, default_provider
@@ -60,6 +61,13 @@ def templates_query(user_id: UUID):
             ~ReportTemplate.is_system & (ReportTemplate.user_id == user_id),
         )
     )
+
+
+async def list_templates(db: AsyncSession, user_id: UUID) -> list[TemplateView]:
+    query = templates_query(user_id).order_by(
+        ReportTemplate.is_system.desc(), ReportTemplate.created_at, ReportTemplate.id
+    )
+    return [TemplateView.model_validate(template) for template in await db.scalars(query)]
 
 
 async def get_template(
@@ -146,8 +154,15 @@ def materials_from(snapshots: Sequence[dict]) -> list[Material]:
 
 
 async def create_report(
-    db: AsyncSession, user: User, settings: Settings, quota: Quota, data: ReportCreate
+    db: AsyncSession,
+    user: User,
+    settings: Settings,
+    quota: Quota,
+    data: ReportCreate,
+    *,
+    trigger_mode: ReportTrigger | None = None,
 ) -> ReportCreated:
+    """冻结选材并创建报告，由调用方提交或认领。"""
     template = (
         await get_template(db, user.id, data.template_id, lock=True) if data.template_id else None
     )
@@ -181,7 +196,7 @@ async def create_report(
             422, "BASKET_LIMIT", f"每份报告最多使用 {settings.coranto_basket_limit} 篇文章。"
         )
 
-    result = await prepare_report(
+    return await prepare_report(
         db,
         user,
         settings,
@@ -189,10 +204,8 @@ async def create_report(
         data,
         rows,
         template,
-        trigger_mode="api" if data.execution_mode == "async" else "manual",
+        trigger_mode=trigger_mode or ("api" if data.execution_mode == "async" else "manual"),
     )
-    await db.commit()
-    return result
 
 
 async def filtered_material_rows(
@@ -474,12 +487,12 @@ async def claim_report(
     settings: Settings,
     quota: Quota,
     *,
-    worker: bool = False,
+    allow_automated: bool = False,
 ):
     report = await get_report(db, user.id, report_id, lock=True)
     citations, snapshots = await snapshots_for_report(db, report)
     generation = None
-    if report.status == "pending" and (worker or report.trigger_mode == "manual"):
+    if report.status == "pending" and (allow_automated or report.trigger_mode == "manual"):
         try:
             llm = LLMClient(await default_provider(db), settings, quota)
             materials = materials_from(snapshots)

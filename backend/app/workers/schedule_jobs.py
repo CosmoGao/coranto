@@ -266,7 +266,7 @@ async def run_scheduled_report_job(ctx, run_id: str) -> None:
     async with ctx["sessions"]() as db:
         try:
             report, _, generation = await claim_report(
-                db, user, report_id, ctx["settings"], quota, worker=True
+                db, user, report_id, ctx["settings"], quota, allow_automated=True
             )
         except AppError as error:
             if error.status != 404:

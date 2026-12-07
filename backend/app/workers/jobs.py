@@ -112,7 +112,7 @@ async def generate_report_job(ctx, report_id: str) -> None:
         generation = None
         if user.is_active:
             report, citations, generation = await claim_report(
-                db, user, report_uuid, settings, Quota(sessions, settings), worker=True
+                db, user, report_uuid, settings, Quota(sessions, settings), allow_automated=True
             )
         else:
             error_report(report, "USER_INACTIVE", "报告所属账号已停用。")

@@ -30,10 +30,10 @@ from app.services.report_service import (
     get_report,
     get_template,
     list_reports,
+    list_templates,
     markdown_export,
     remove_report,
     report_detail,
-    templates_query,
 )
 from app.services.report_stream import report_events, signal_cancel
 from app.services.schedule_service import deliver_manually, enqueue_delivery, list_deliveries
@@ -43,10 +43,7 @@ router = APIRouter(tags=["reports"])
 
 @router.get("/report-templates")
 async def templates(identity: ReadReports, db: DB) -> list[TemplateView]:
-    query = templates_query(identity.user.id).order_by(
-        ReportTemplate.is_system.desc(), ReportTemplate.created_at, ReportTemplate.id
-    )
-    return [TemplateView.model_validate(template) for template in await db.scalars(query)]
+    return await list_templates(db, identity.user.id)
 
 
 @router.get("/report-templates/{template_id}")
@@ -82,6 +79,7 @@ async def add_report(
     created = await create_report(
         db, identity.user, state.settings, Quota(state.sessions, state.settings), data
     )
+    await db.commit()
     if data.execution_mode == "async":
         await enqueue_report_generation(state.redis, created.id)
     return created

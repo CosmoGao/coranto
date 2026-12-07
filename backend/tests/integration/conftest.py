@@ -60,8 +60,24 @@ async def app():
         stdout, stderr = await process.communicate()
         assert process.returncode == 0, (stdout + stderr).decode(errors="replace")
         application = create_app(settings)
-        async with application.router.lifespan_context(application):
+        ready = asyncio.get_running_loop().create_future()
+        shutdown = asyncio.Event()
+
+        async def lifespan():
+            # MCP SDK 的 AnyIO 任务组需要在同一任务内进入和退出。
+            async with application.router.lifespan_context(application):
+                ready.set_result(None)
+                await shutdown.wait()
+
+        lifetime = asyncio.create_task(lifespan())
+        try:
+            await asyncio.wait((ready, lifetime), return_when=asyncio.FIRST_COMPLETED)
+            if lifetime.done():
+                await lifetime
             yield application
+        finally:
+            shutdown.set()
+            await lifetime
     finally:
         async with owner.connect() as connection:
             await connection.execute(text(f"DROP DATABASE {database}"))

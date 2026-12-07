@@ -28,8 +28,10 @@ from app.models.sources import (
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import (
     DriftAlertSummary,
+    Health,
     SourceCreate,
     SourcePatch,
+    SourceType,
     SourceView,
     SubscriptionView,
     WechatConfig,
@@ -201,6 +203,28 @@ def source_rows(user_id: UUID):
             source_scope(user_id),
         )
     )
+
+
+def filtered_source_rows(
+    user_id: UUID, q: str, source_type: SourceType | None, health_status: Health | None
+):
+    query = source_rows(user_id)
+    if term := q.strip():
+        query = query.where(
+            or_(
+                func.coalesce(Subscription.custom_title, Source.title).icontains(
+                    term, autoescape=True
+                ),
+                Source.feed_url.icontains(term, autoescape=True),
+                (Source.source_type.in_(SCRAPER_TIERS))
+                & Source.site_url.icontains(term, autoescape=True),
+            )
+        )
+    if source_type is not None:
+        query = query.where(Source.source_type == source_type)
+    if health_status is not None:
+        query = query.where(Source.health_status == health_status)
+    return query
 
 
 async def require_source(
