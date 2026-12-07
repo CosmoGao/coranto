@@ -299,7 +299,7 @@ test("从公开订阅发布源包、按分组订阅、共享模板和派生副�
       await activate(peer, dialog.getByRole("button", { name: "订阅 1 个源" }));
       await expect(dialog).toBeHidden();
       await expect(pack).toBeFocused();
-      await expect(peer.getByText("新增 1 个订阅")).toBeVisible();
+      await expect(peer.getByText("新增 1 个订阅", { exact: true })).toBeVisible();
       await activate(peer, pack);
       await expect(detail.getByText("你已订阅包内所有可用源。")).toBeVisible();
       await peer.keyboard.press("Escape");
