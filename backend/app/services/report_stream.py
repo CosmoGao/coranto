@@ -1,5 +1,4 @@
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from time import monotonic
@@ -13,22 +12,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.models.reports import Report
 from app.schemas.reports import CitationView
-from app.services.ai.provider import LLMClient, json_text
-from app.services.ai.reporter import Material, ReportPlan, synthesize
+from app.services.ai.provider import json_text
 from app.services.report_service import (
     FINAL_STATES,
     GENERATION_TIMEOUT,
-    TIMED_OUT,
+    Generation,
+    generate_report,
     get_report,
     report_query,
     settle_report,
 )
 
-logger = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 10
 POLL_SECONDS = 1
-
-Generation = tuple[LLMClient, ReportPlan, list[Material]]
 
 
 def cancel_key(report_id: UUID) -> str:
@@ -93,29 +89,10 @@ async def _observe(
 async def _generate(
     sessions: async_sessionmaker[AsyncSession], redis: Redis, report: Report, generation: Generation
 ) -> AsyncIterator[str]:
-    llm, plan, materials = generation
     queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=32)
 
     async def emit(event: str, payload: dict) -> None:
         await queue.put((event, payload))
-
-    async def run() -> Report | None:
-        error, result = None, None
-        try:
-            async with asyncio.timeout(GENERATION_TIMEOUT):
-                result = await synthesize(llm, report.id, report.user_id, plan, materials, emit)
-        except AppError as exc:
-            error = exc
-        except TimeoutError:
-            error = AppError(504, "REPORT_TIMEOUT", TIMED_OUT)
-        except Exception as exc:
-            logger.error(
-                "报告生成失败",
-                extra={"report_id": str(report.id), "exception_type": type(exc).__name__},
-            )
-            error = AppError(500, "REPORT_FAILED", "报告生成失败，请稍后重试。")
-        async with sessions() as db:
-            return await settle_report(db, report.user_id, report.id, result=result, error=error)
 
     async def cancelled() -> bool:
         with suppress(RedisError):
@@ -127,7 +104,7 @@ async def _generate(
             )
         return status == "cancelled" or status is None
 
-    producer = asyncio.create_task(run())
+    producer = asyncio.create_task(generate_report(sessions, report, generation, emit))
     next_poll = 0.0
     next_ping = monotonic() + HEARTBEAT_SECONDS
     settled = False

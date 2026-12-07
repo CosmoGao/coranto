@@ -18,6 +18,7 @@ from app.schemas.reports import (
     TemplatePatch,
     TemplateView,
 )
+from app.schemas.schedules import DeliverRequest, DeliveryView
 from app.schemas.sources import Page
 from app.services.ai.quota import Quota
 from app.services.report_service import (
@@ -25,6 +26,7 @@ from app.services.report_service import (
     claim_report,
     create_report,
     edit_template,
+    get_report,
     get_template,
     list_reports,
     markdown_export,
@@ -33,6 +35,7 @@ from app.services.report_service import (
     templates_query,
 )
 from app.services.report_stream import report_events, signal_cancel
+from app.services.schedule_service import deliver_manually, enqueue_delivery, list_deliveries
 
 router = APIRouter(tags=["reports"])
 
@@ -141,3 +144,25 @@ async def export(
 @router.delete("/reports/{report_id}", status_code=204)
 async def delete_report(report_id: UUID, identity: SignedIn, db: DB) -> None:
     await remove_report(db, identity.user.id, report_id)
+
+
+@router.get("/reports/{report_id}/deliveries")
+async def report_deliveries(
+    report_id: UUID,
+    identity: SignedIn,
+    db: DB,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> Page[DeliveryView]:
+    await get_report(db, identity.user.id, report_id)
+    return await list_deliveries(db, identity.user.id, page, page_size, report_id=report_id)
+
+
+@router.post("/reports/{report_id}/deliver", status_code=202)
+async def deliver_report(
+    report_id: UUID, data: DeliverRequest, identity: SignedIn, db: DB, request: Request
+) -> list[DeliveryView]:
+    rows = await deliver_manually(db, identity.user.id, report_id, data.channel_ids)
+    for row in rows:
+        await enqueue_delivery(request.app.state.redis, row.id, row.attempt, row.next_retry_at)
+    return [DeliveryView.model_validate(row) for row in rows]

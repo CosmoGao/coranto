@@ -6,7 +6,7 @@
 
 名字源于 17 世纪初欧洲最早的印刷新闻简报 *Coranto*（*currents of news*，现代 *Gazette* 的前身），中文取自中国历史上汇总多方讯息、供决策者阅览的「邸报」。
 
-> 主分支已实现 **Phase 2**。正式镜像版本见 [GitHub Releases](https://github.com/CosmoGao/coranto/releases)，完整规划见 [`docs/plan.md`](./docs/plan.md)。
+> 主分支已实现 **Phase 3**。正式镜像版本见 [GitHub Releases](https://github.com/CosmoGao/coranto/releases)，完整规划见 [`docs/plan.md`](./docs/plan.md)。
 
 ## 核心特性
 
@@ -18,6 +18,13 @@
 - 异步生成标题译文、摘要、要点、建议标签和重要度评分。全文双语精翻可按需触发，也可按订阅启用自动精翻。
 - 阅读器支持双语对照、快捷键和批量阅读状态管理。情报大屏提供分栏卡片墙、增量情报流、热门标签趋势和信息源健康状态。
 - 报告工作台支持组合筛选、持久化选材篮、四套系统模板与个人模板。报告正文通过 SSE 流式生成，支持行内引用核验、历史快照归档和 Markdown 导出。
+
+## Phase 3 能力
+
+- **Tier 2 沙箱抓取**：在抓取器工作室渲染动态 JS 页面，试跑 DOM 与 JSON 提取规则，再保存为可调度、可回滚的采集源。 [沙箱配置与边界](#在抓取器工作室渲染动态站点)
+- **跨源语义去重与事件聚类**：启用 1536 维向量模型后，阅读器可合并跨源近似重复并查看关联报道，大屏可按事件比较多源报道。事件簇和候选文章按当前用户的订阅隔离。缺少兼容向量模型时，采集与阅读仍可使用。
+- **自定义大屏与投屏**：在「情报大屏 → 自定义布局」增删、显隐和排序 8 类组件，设置宽度、标签或来源筛选。布局按用户保存。全屏投屏支持浅深主题切换、可选时钟、可配置刷新间隔与最近同步时间。
+- **定时简报与推送**：按日报、周报或 Cron 自动筛选、生成并归档带原文引用的简报。可绑定飞书机器人、SMTP 邮件或通用 Webhook，并查看每次推送的结果。 [定时简报配置](#配置定时简报和推送)
 
 ## 技术栈
 
@@ -68,6 +75,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
+| `CORANTO_SMTP_HOST_ALLOWLIST` | 默认留空，SMTP 仅可访问公网。需使用内网邮件中继时，由运维填写以逗号分隔的精确主机名。允许端口为 `25`、`465`、`587`、`2525`，云元数据和链路本地地址始终封禁。 |
 | `CORANTO_SANDBOX_URL` | Compose 默认使用 `http://sandbox:8090`。设为空值可关闭 Tier 2 调用。 |
 | `CORANTO_SANDBOX_TOKEN` | 可选内部令牌，由后端、Worker 和沙箱共用同一值。 |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | 同时渲染的请求数，默认 `2`。 |
@@ -102,6 +110,17 @@ Chromium 在独立的只读容器内以 UID/GID `10001` 运行。回环代理只
 3. 选择提示词模板并按需追加临时要求，或仅使用临时要求生成报告。文章超过 15 篇或超出素材预算时，系统自动分批提炼并综合全部批次。界面展示分批进度，也可取消生成。
 4. 点击正文中的 `[1]` 查看文章标题、来源和摘要，再跳转站内原文。「历史报告归档」保留当时使用的模板与文章快照，原文移除后仍可查看引用信息和导出 Markdown。
 
+## 配置定时简报和推送
+
+1. 可先在「选材与报告 → 推送通道」配置飞书、SMTP 或通用 Webhook，保存后点击「测试推送」。编辑时留空可保留旧凭据，勾选「清空凭据」并保存可移除。
+2. 在「定时简报」创建计划，选择日报、周报或五字段 Cron（如 `0 8 * * 1-5`，最小间隔 60 分钟），填写 IANA 时区（如 `Asia/Shanghai`）。配置回看窗口、筛选和模板，按需选取推送通道。也可以只生成站内归档。夏令时跳过不存在的本地时刻，时钟回拨时同一时刻运行一次。
+3. 用「立即试跑」核对选材和生成结果。计划按用户日配额计费，沿用报告的分层综合和原文引用验证。若开启空结果跳过，则不成稿、不推送。关闭时可归档并推送一份注明无结果的简报，无需调用模型。
+4. 「运行历史」和报告详情的「推送历史」展示各通道状态，可手动重试失败记录。网络错误、HTTP 429/5xx 和 SMTP 4xx 在首次尝试后按 30、120、300 秒最多重试三次。目标拦截和永久拒绝直接标记失败。报告完成后也可选择「推送此报告」。
+
+推送通道凭据使用绑定记录的 AES-256-GCM 加密，界面和 API 仅显示凭据状态与脱敏目标。飞书使用公网 HTTPS，支持飞书 v2 可选签名。通用 Webhook 支持公网 HTTP(S)，传输私有报告或自定义认证头时请使用 HTTPS。两种 Webhook 均校验 DNS 后的目标地址、钉扎 IP，并阻止重定向。通用 Webhook 的签名覆盖 `时间戳.原始请求体`，通过 `X-Coranto-Timestamp` 和 `X-Coranto-Signature` 传递。接收方可使用 `X-Coranto-Delivery-Id` 去重。连接中断后若无法确认对方是否收到，自动重试可能重复投递。
+
+SMTP 支持 STARTTLS、TLS 和无认证的明文中继。账密仅随加密连接发送。发送前校验 DNS 地址，通过钉扎 IP 直连，TLS 仍按配置主机名验证证书。邮件提供纯文本和安全转义的 HTML 正文。 [飞书机器人加签规范](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+
 ## 本地源码构建与热更新开发
 
 先按快速启动步骤准备本地 `.env`，再根据用途选择启动方式。
@@ -126,7 +145,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
 
 ### 备份与升级
 
-升级前先记录当前的固定 Coranto 镜像引用、PostgreSQL 和 Redis 镜像版本，以及 Compose 配置。加密归档原 `.env` 或 Portainer 变量，保留 `CORANTO_SECRET_KEY` 和仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS`。丢失对应密钥后，已加密的私有源和 Provider 凭据无法解密。轮换时将旧主密钥移至 `CORANTO_SECRET_KEY_PREVIOUS`，用新密钥重新录入旧凭据并验证可用后再移除旧密钥。
+升级前先记录当前的固定 Coranto 镜像引用、PostgreSQL 和 Redis 镜像版本，以及 Compose 配置。加密归档原 `.env` 或 Portainer 变量，保留 `CORANTO_SECRET_KEY` 和仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS`。丢失对应密钥后，已加密的私有源、Provider 和推送通道凭据无法解密。轮换时将旧主密钥移至 `CORANTO_SECRET_KEY_PREVIOUS`，用新密钥重新录入旧凭据并验证可用后再移除旧密钥。
 
 安排维护窗口，暂停入口流量并等待在途任务完成。以下命令面向默认的内置 PostgreSQL 和 Redis。Portainer 部署须在 Docker 节点上核对实际 Stack 的 Compose 项目名、环境变量和卷名后操作。若使用外置数据库或 Redis，按对应服务的流程在同一维护窗口完成一致性备份。
 
@@ -148,7 +167,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e
 )
 ```
 
-将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的固定版本镜像，执行 `docker compose up -d --wait`，再通过三个探针和应用登录验证升级结果。后端启动时自动执行 `alembic upgrade head`。 [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的固定版本镜像，执行 `docker compose up -d --wait`，再通过三个探针和应用登录验证升级结果。后端启动时自动执行 `alembic upgrade head`。 Phase 2 数据库沿 `0006 → 0007 → 0008 → 0009 → 0010` 线性迁移，保留既有报告。 [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### 回退
 

@@ -61,6 +61,9 @@ function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
     query.removeQueries({ queryKey: ["basket"] });
     query.removeQueries({ queryKey: ["reports"] });
     query.removeQueries({ queryKey: ["report-templates"] });
+    query.removeQueries({ queryKey: ["report-schedules"] });
+    query.removeQueries({ queryKey: ["notification-channels"] });
+    query.removeQueries({ queryKey: ["report-deliveries"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({

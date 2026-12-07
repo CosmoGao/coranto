@@ -38,6 +38,10 @@ class Report(Base):
     template_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("report_templates.id", ondelete="SET NULL")
     )
+    schedule_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("report_schedules.id", ondelete="SET NULL")
+    )
+    trigger_mode: Mapped[str] = mapped_column(String(16), server_default="manual")
     template_snapshot: Mapped[dict] = mapped_column(JSONB)
     title: Mapped[str] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(16))

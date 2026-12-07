@@ -56,7 +56,7 @@ export function ReportReadError({ title, error, retry, action }: {
 }
 
 export function DeleteConfirm({ kind, name, busy, error, focusOnClose, close, remove }: {
-  kind: "模板" | "报告"; name: string; busy: boolean; error: unknown;
+  kind: "模板" | "报告" | "简报计划" | "推送通道"; name: string; busy: boolean; error: unknown;
   focusOnClose: () => HTMLElement | null; close: () => void; remove: () => void;
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
@@ -67,6 +67,8 @@ export function DeleteConfirm({ kind, name, busy, error, focusOnClose, close, re
       <div className="overlay-body">
         {kind === "模板" && <p>历史报告会保留生成时保存的模板内容。</p>}
         {kind === "报告" && <p>报告正文和冻结的引用快照将一并删除。</p>}
+        {kind === "简报计划" && <p>计划与运行记录将删除，已归档的报告会保留。</p>}
+        {kind === "推送通道" && <p>已绑定的计划将移除此通道，历史推送记录会保留。</p>}
         <FormError message={error ? errorMessage(error) : undefined} />
       </div>
       <div className="form-actions">

@@ -1,11 +1,12 @@
 import asyncio
+import logging
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -20,17 +21,27 @@ from app.schemas.reports import (
     ReportCreated,
     ReportDetail,
     ReportListItem,
+    ReportTrigger,
     TemplateCreate,
     TemplatePatch,
 )
 from app.schemas.sources import Page
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
-from app.services.ai.reporter import Material, freeze_excerpts, plan_report
+from app.services.ai.reporter import (
+    Emit,
+    Material,
+    ReportPlan,
+    freeze_excerpts,
+    plan_report,
+    synthesize,
+)
 from app.services.article_service import article_rows, visible_articles
 from app.services.basket_service import basket_rows, lock_basket
 from app.services.ingest.urls import normalized_url, sensitive_params
 
+logger = logging.getLogger(__name__)
+Generation = tuple[LLMClient, ReportPlan, list[Material]]
 GENERATION_TIMEOUT = 360
 CANCELLED = "报告生成已取消。"
 INTERRUPTED = "报告生成已中断，请重新生成。"
@@ -159,20 +170,43 @@ async def create_report(
             422, "BASKET_LIMIT", f"每份报告最多使用 {settings.coranto_basket_limit} 篇文章。"
         )
 
-    llm = LLMClient(await default_provider(db), settings, quota)
+    result = await prepare_report(db, user, settings, quota, data, rows, template)
+    await db.commit()
+    return result
+
+
+async def prepare_report(
+    db: AsyncSession,
+    user: User,
+    settings: Settings,
+    quota: Quota,
+    data: ReportCreate,
+    rows: Sequence,
+    template: ReportTemplate | None,
+    *,
+    schedule_id: UUID | None = None,
+    trigger_mode: ReportTrigger = "manual",
+) -> ReportCreated:
     snapshot = _template_snapshot(template, user)
     snapshots = await asyncio.to_thread(_freeze_material, rows)
-    materials = materials_from(snapshots)
-    plan = await asyncio.to_thread(
-        plan_report, llm.provider.max_context_tokens, snapshot, data.extra_instructions, materials
-    )
-    is_direct = plan.strategy == "direct"
-    charge = llm.charge(
-        "report_direct" if is_direct else "report_map",
-        user.id,
-        tier="reasoning" if is_direct else "light",
-    )
-    await quota.check(charge, estimate=plan.initial_estimate)
+    strategy = "direct"
+    if rows:
+        llm = LLMClient(await default_provider(db), settings, quota)
+        plan = await asyncio.to_thread(
+            plan_report,
+            llm.provider.max_context_tokens,
+            snapshot,
+            data.extra_instructions,
+            materials_from(snapshots),
+        )
+        strategy = plan.strategy
+        is_direct = strategy == "direct"
+        charge = llm.charge(
+            "report_direct" if is_direct else "report_map",
+            user.id,
+            tier="reasoning" if is_direct else "light",
+        )
+        await quota.check(charge, estimate=plan.initial_estimate)
 
     articles = [row[0].id for row in rows]
     citations = {
@@ -191,14 +225,18 @@ async def create_report(
     report = Report(
         user_id=user.id,
         template_id=template.id if template else None,
+        schedule_id=schedule_id,
+        trigger_mode=trigger_mode,
         template_snapshot=snapshot,
         title=data.title or f"{snapshot['name']} · {datetime.now(UTC):%Y-%m-%d}",
-        status="pending",
+        status="pending" if rows else "completed",
+        content_markdown="" if rows else _empty_report_content(snapshot["default_language"]),
+        completed_at=None if rows else datetime.now(UTC),
         extra_instructions=data.extra_instructions,
         filter_snapshot=data.filter_snapshot.model_dump(mode="json", exclude_unset=True)
         if data.filter_snapshot
         else {},
-        synthesis_strategy=plan.strategy,
+        synthesis_strategy=strategy,
         citations_json={
             str(key): value.model_dump(mode="json") for key, value in citations.items()
         },
@@ -215,10 +253,15 @@ async def create_report(
         )
         for index, (article_id, frozen) in enumerate(zip(articles, snapshots, strict=True), start=1)
     )
-    await db.commit()
     return ReportCreated(
-        id=report.id, status="pending", synthesis_strategy=plan.strategy, citations=citations
+        id=report.id, status=report.status, synthesis_strategy=strategy, citations=citations
     )
+
+
+def _empty_report_content(language: str) -> str:
+    if language.lower().startswith("zh"):
+        return "本期回看窗口内没有符合筛选条件的文章。"
+    return "No articles matched the filters in this reporting window."
 
 
 def report_query(user_id: UUID, report_id: UUID):
@@ -291,6 +334,8 @@ def _summary(report: Report) -> ReportListItem:
         article_count=len(report.citations_json),
         created_at=report.created_at,
         completed_at=report.completed_at,
+        schedule_id=report.schedule_id,
+        trigger_mode=report.trigger_mode,
     )
 
 
@@ -373,11 +418,13 @@ async def claim_report(
     report_id: UUID,
     settings: Settings,
     quota: Quota,
+    *,
+    worker: bool = False,
 ):
     report = await get_report(db, user.id, report_id, lock=True)
     citations, snapshots = await snapshots_for_report(db, report)
     generation = None
-    if report.status == "pending":
+    if report.status == "pending" and (worker or report.trigger_mode == "manual"):
         try:
             llm = LLMClient(await default_provider(db), settings, quota)
             materials = materials_from(snapshots)
@@ -470,3 +517,25 @@ def markdown_export(report: ReportDetail) -> str:
         + "\n".join(references)
         + "\n"
     )
+
+
+async def generate_report(
+    sessions: async_sessionmaker[AsyncSession],
+    report: Report,
+    generation: Generation,
+    emit: Emit,
+) -> Report | None:
+    llm, plan, materials = generation
+    result, error = None, None
+    try:
+        async with asyncio.timeout(GENERATION_TIMEOUT):
+            result = await synthesize(llm, report.id, report.user_id, plan, materials, emit)
+    except AppError as exc:
+        error = exc
+    except TimeoutError:
+        error = AppError(504, "REPORT_TIMEOUT", TIMED_OUT)
+    except Exception as exc:
+        logger.error("报告生成失败", extra={"exception_type": type(exc).__name__})
+        error = AppError(500, "REPORT_FAILED", "报告生成失败，请稍后重试。")
+    async with sessions() as db:
+        return await settle_report(db, report.user_id, report.id, result=result, error=error)

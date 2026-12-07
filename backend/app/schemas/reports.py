@@ -20,6 +20,7 @@ Language = Annotated[
 ]
 ReportStatus = Literal["pending", "streaming", "completed", "failed", "cancelled"]
 Strategy = Literal["direct", "map_reduce"]
+ReportTrigger = Literal["manual", "scheduled", "schedule_manual"]
 
 
 class BasketAdd(InputModel):
@@ -128,6 +129,8 @@ class ReportListItem(BaseModel):
     article_count: int
     created_at: datetime
     completed_at: datetime | None
+    schedule_id: UUID | None = None
+    trigger_mode: ReportTrigger = "manual"
 
 
 class ReportDetail(ReportListItem):

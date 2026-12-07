@@ -138,6 +138,22 @@ def _allowed(address: Address, allow_local: bool) -> bool:
     return allow_local and any(address in net for net in LOCAL_PROVIDER_NETWORKS)
 
 
+def local_host_allowlist(value: str) -> frozenset[str]:
+    return frozenset(_host_key(host.strip()) for host in value.split(",") if host.strip())
+
+
+async def resolve_public_addresses(
+    host: str, port: int, *, local_hosts: frozenset[str] = frozenset()
+) -> tuple[Address, ...]:
+    key = _host_key(host)
+    if key in METADATA_HOSTS:
+        raise _blocked()
+    addresses = tuple(_normalized_address(ip) for ip in await _resolve(host, port))
+    if not addresses or any(not _allowed(address, key in local_hosts) for address in addresses):
+        raise _blocked()
+    return addresses
+
+
 class SafeHttpClient:
     """仅为已验证的 IP 建立连接，保留目标站的 Host 和 TLS 主机名。"""
 
@@ -146,7 +162,9 @@ class SafeHttpClient:
     total_timeout = 30
     timeout = httpx.Timeout(20, connect=10)
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_redirects: int | None = None) -> None:
+        if max_redirects is not None:
+            self.max_redirects = max_redirects
         self._local_hosts: frozenset[str] = frozenset()
 
     @classmethod
@@ -162,9 +180,7 @@ class SafeHttpClient:
     @classmethod
     def _with_local_hosts(cls, allowlist: str) -> "SafeHttpClient":
         client = cls()
-        client._local_hosts = frozenset(
-            _host_key(host.strip()) for host in allowlist.split(",") if host.strip()
-        )
+        client._local_hosts = local_host_allowlist(allowlist)
         return client
 
     def validate_url(self, url: str) -> httpx.URL:
@@ -172,12 +188,9 @@ class SafeHttpClient:
 
     async def validate_target(self, url: httpx.URL) -> tuple[Address, ...]:
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-        host = url.raw_host.decode()
-        addresses = tuple(_normalized_address(ip) for ip in await _resolve(host, port))
-        allow_local = _host_key(host) in self._local_hosts
-        if not addresses or any(not _allowed(address, allow_local) for address in addresses):
-            raise _blocked()
-        return addresses
+        return await resolve_public_addresses(
+            url.raw_host.decode(), port, local_hosts=self._local_hosts
+        )
 
     async def get(
         self,
