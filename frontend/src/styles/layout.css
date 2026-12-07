@@ -171,6 +171,19 @@
   overscroll-behavior: contain;
 }
 .auth-actions .button { width: 100%; }
+.auth-actions[data-external-login] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.auth-external {
+  display: grid;
+  gap: var(--space-2);
+  max-height: max(3.5rem, 26dvh);
+  overflow: auto;
+  padding: var(--space-2) var(--space-1) var(--space-1);
+  border-top: 1px solid var(--color-border);
+}
+.auth-external .button-content { min-width: 0; overflow-wrap: anywhere; }
 .public-state { width: min(100%, var(--dialog-max)); margin-block: auto; }
 
 @media (max-width: 1199px) {

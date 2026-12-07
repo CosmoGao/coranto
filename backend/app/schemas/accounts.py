@@ -78,6 +78,7 @@ class UserView(BaseModel):
     display_name: str
     role: Role
     is_active: bool
+    has_local_password: bool
     daily_token_quota: int
     used_today: int = 0
     preferred_lang: str

@@ -14,6 +14,7 @@ import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Su
 import { PermissionPage } from "../WorkspacePages";
 import { LLMProviders } from "./LLMProviders";
 import { LLMUsage } from "./LLMUsage";
+import { OAuthProviders } from "./OAuthProviders";
 import { SearchProviders } from "./SearchProviders";
 import { UserEditor } from "./UserEditor";
 import { WechatBridges } from "./WechatBridges";
@@ -64,6 +65,7 @@ const TABS = [
   { value: "llm-providers", label: "LLM Provider 配置" },
   { value: "llm-usage", label: "Token 用量审计" },
   { value: "wechat-bridges", label: "公众号桥接配置" },
+  { value: "oauth-providers", label: "单点登录配置" },
 ] as const;
 
 export function AdminPage({ user }: { user: User }) {
@@ -105,6 +107,9 @@ export function AdminPage({ user }: { user: User }) {
       </div>
       <div role="tabpanel" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges" hidden={selected !== 4}>
         {selected === 4 && <WechatBridges userId={user.id} />}
+      </div>
+      <div role="tabpanel" id="admin-panel-oauth-providers" aria-labelledby="admin-tab-oauth-providers" hidden={selected !== 5}>
+        {selected === 5 && <OAuthProviders userId={user.id} />}
       </div>
     </div>
   );

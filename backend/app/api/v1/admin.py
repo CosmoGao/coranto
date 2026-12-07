@@ -3,9 +3,10 @@ from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 
+from app.api.v1.oauth import reject_authorization
 from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import Admin, get_identity, hash_password, require_admin, revoke_sessions
@@ -22,8 +23,16 @@ from app.schemas.ai import (
     TaskType,
     UsagePage,
 )
+from app.schemas.oauth import (
+    OAuthProviderCreate,
+    OAuthProviderPatch,
+    OAuthProviderTestResult,
+    OAuthProviderView,
+)
 from app.schemas.sources import ProviderCreate, ProviderPatch, ProviderTestResult, ProviderView
 from app.schemas.wechat import WechatBridgeCreate, WechatBridgePatch, WechatBridgeView
+from app.services import oauth_provider_service as oauth_providers
+from app.services import oauth_service
 from app.services import wechat_bridge_service as bridges
 from app.services.ai import provider as llm
 from app.services.ai.quota import Quota, usage_page
@@ -45,6 +54,71 @@ from app.services.search_provider_service import (
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+oauth_router = APIRouter(prefix="/oauth-providers", dependencies=[Depends(reject_authorization)])
+
+
+def _oauth_view(request: Request, provider: oauth_providers.Provider) -> OAuthProviderView:
+    try:
+        origin = oauth_providers.request_origin(request)
+    except AppError:
+        origin = None
+    return provider.admin_view(origin)
+
+
+@oauth_router.get("")
+async def list_oauth_providers(
+    request: Request, _identity: Admin, db: DB
+) -> list[OAuthProviderView]:
+    providers = await oauth_providers.list_providers(db, request.app.state.settings)
+    return [_oauth_view(request, provider) for provider in providers]
+
+
+@oauth_router.post("", status_code=201)
+async def create_oauth_provider(
+    data: OAuthProviderCreate, request: Request, _identity: Admin, db: DB
+) -> OAuthProviderView:
+    provider = await oauth_providers.save_provider(db, request.app.state.settings, data)
+    return _oauth_view(request, provider)
+
+
+@oauth_router.get("/{provider_id}")
+async def get_oauth_provider(
+    provider_id: str, request: Request, _identity: Admin, db: DB
+) -> OAuthProviderView:
+    provider = await oauth_providers.admin_provider(db, request.app.state.settings, provider_id)
+    return _oauth_view(request, provider)
+
+
+@oauth_router.patch("/{provider_id}")
+async def update_oauth_provider(
+    provider_id: str, data: OAuthProviderPatch, request: Request, _identity: Admin, db: DB
+) -> OAuthProviderView:
+    provider = await oauth_providers.save_provider(
+        db, request.app.state.settings, data, provider_id
+    )
+    return _oauth_view(request, provider)
+
+
+@oauth_router.delete("/{provider_id}", status_code=204)
+async def remove_oauth_provider(
+    provider_id: str, request: Request, _identity: Admin, db: DB
+) -> None:
+    await oauth_providers.delete_provider(db, request.app.state.settings, provider_id)
+
+
+@oauth_router.post("/{provider_id}/test")
+async def test_oauth_provider(
+    provider_id: str, request: Request, _identity: Admin, db: DB
+) -> OAuthProviderTestResult:
+    settings = request.app.state.settings
+    provider = await oauth_providers.admin_provider(db, settings, provider_id)
+    await db.rollback()
+    return OAuthProviderTestResult(
+        ok=True, message=await oauth_service.test_connection(settings, provider)
+    )
+
+
+router.include_router(oauth_router)
 
 
 def _not_found() -> AppError:
@@ -122,7 +196,15 @@ async def create_user(data: UserCreate, request: Request, _identity: Admin, db: 
         quota = request.app.state.settings.coranto_default_user_daily_token_quota
     await lock_account_writes(db)
     await require_admin(await get_identity(request, db))
-    user = add_account(db, data, password_hash, data.role, quota)
+    user = add_account(
+        db,
+        email=data.email,
+        username=data.username,
+        display_name=data.display_name,
+        password_hash=password_hash,
+        role=data.role,
+        quota=quota,
+    )
     await flush_account(db)
     await db.commit()
     return UserView.model_validate(user)

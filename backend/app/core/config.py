@@ -36,6 +36,25 @@ class Settings(BaseSettings):
     coranto_secret_key: SecretStr
     coranto_secret_key_previous: SecretStr | None = None
     coranto_cookie_secure: bool = False
+    coranto_public_base_url: str = ""
+    coranto_oauth_host_allowlist: str = ""
+    coranto_feishu_client_id: str = ""
+    coranto_feishu_client_secret: SecretStr = SecretStr("")
+    coranto_feishu_display_name: str = ""
+    coranto_feishu_auto_register: bool = False
+    coranto_feishu_default_role: Literal["admin", "member"] = "member"
+    coranto_feishu_allowed_domains: str = ""
+    coranto_feishu_authorize_url: str = ""
+    coranto_feishu_token_url: str = ""
+    coranto_feishu_userinfo_url: str = ""
+    coranto_oidc_client_id: str = ""
+    coranto_oidc_client_secret: SecretStr = SecretStr("")
+    coranto_oidc_issuer_url: str = ""
+    coranto_oidc_display_name: str = ""
+    coranto_oidc_scopes: str = ""
+    coranto_oidc_auto_register: bool = False
+    coranto_oidc_default_role: Literal["admin", "member"] = "member"
+    coranto_oidc_allowed_domains: str = ""
     coranto_api_key_rate_limit_per_minute: int = Field(120, ge=0)
     coranto_shared_daily_token_quota: int = Field(2_000_000, ge=0)
     coranto_default_user_daily_token_quota: int = Field(200_000, ge=0, le=2**53 - 1)
@@ -78,6 +97,26 @@ class Settings(BaseSettings):
         return ",".join(
             dict.fromkeys(http_origin(v.strip(), origin_only=True) for v in value.split(","))
         )
+
+    @field_validator("coranto_public_base_url")
+    @classmethod
+    def normalize_public_base_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        if any(char.isspace() or char in "\\#?" for char in value):
+            raise ValueError("需要有效的 OAuth 回调来源")
+        return http_origin(value, origin_only=True)
+
+    @field_validator("coranto_feishu_auto_register", "coranto_oidc_auto_register", mode="before")
+    @classmethod
+    def empty_auto_register(cls, value):
+        return False if value == "" else value
+
+    @field_validator("coranto_feishu_default_role", "coranto_oidc_default_role", mode="before")
+    @classmethod
+    def empty_oauth_role(cls, value):
+        return "member" if value == "" else value
 
     @property
     def allowed_origins(self) -> list[str]:

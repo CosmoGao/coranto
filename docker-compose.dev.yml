@@ -16,6 +16,7 @@ services:
     ports: ["127.0.0.1:${CORANTO_DEV_REDIS_PORT:-6379}:6379"]
   backend:
     <<: *local-backend
+    # Compose 合并基础配置中仅为 backend 设置的单点登录环境变量。
     command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --reload --no-access-log"]
   worker:
     <<: *local-backend

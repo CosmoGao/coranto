@@ -89,7 +89,7 @@ export function ProfileSettings({ user }: { user: User }) {
           </form>
         </Card>
       </section>
-      <PasswordSettings onDirtyChange={setPasswordDirty} />
+      <PasswordSettings hasPassword={user.has_local_password !== false} onDirtyChange={setPasswordDirty} />
       <Dialog open={navigation.state === "blocked"} onOpenChange={(open) => { if (!open) navigation.reset?.(); }}
         title="离开个人设置" description="资料或密码仍有未保存的修改。"
         focusOnOpen={() => editing.current} focusOnClose={() => nameInput.current}>
@@ -102,10 +102,13 @@ export function ProfileSettings({ user }: { user: User }) {
   );
 }
 
-function PasswordSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
+function PasswordSettings({ hasPassword, onDirtyChange }: {
+  hasPassword: boolean; onDirtyChange: (dirty: boolean) => void;
+}) {
   const { pending, error, fields, save } = usePreferenceSave();
   const [mismatch, setMismatch] = useState(false);
   const confirm = "两次输入的新密码须一致。";
+  const action = hasPassword ? "修改密码" : "设置本地密码";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -119,8 +122,8 @@ function PasswordSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) =
     }
     setMismatch(false);
     const updated = await save(
-      { current_password: data.get("current_password"), new_password: next },
-      "密码已修改",
+      hasPassword ? { current_password: data.get("current_password"), new_password: next } : { new_password: next },
+      hasPassword ? "密码已修改" : "本地密码已设置",
     );
     if (updated) {
       form.reset();
@@ -131,14 +134,15 @@ function PasswordSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) =
   return (
     <section aria-labelledby="password-heading">
       <Card className="settings-card">
-        <h2 id="password-heading">修改密码</h2>
+        <h2 id="password-heading">{action}</h2>
+        {!hasPassword && <p className="muted">设置后可用邸报用户名和密码登录。</p>}
         <form className="form-fields" onSubmit={(event) => void submit(event)}
           onChange={(event) => onDirtyChange([...new FormData(event.currentTarget).values()].some(Boolean))}>
           <FormError message={mismatch ? confirm : error ? errorMessage(error) : undefined} />
-          <Field label="当前密码" error={fields.current_password} required>
+          {hasPassword && <Field label="当前密码" error={fields.current_password} required>
             {(props) => <Input {...props} name="current_password" type="password"
               autoComplete="current-password" required maxLength={256} disabled={pending} />}
-          </Field>
+          </Field>}
           <Field label="新密码" help="至少 10 个字符。修改后其他浏览器需重新登录。" error={fields.new_password} required>
             {(props) => <Input {...props} name="new_password" type="password" autoComplete="new-password"
               required minLength={10} maxLength={256} disabled={pending} onChange={() => setMismatch(false)} />}
@@ -148,7 +152,8 @@ function PasswordSettings({ onDirtyChange }: { onDirtyChange: (dirty: boolean) =
               required minLength={10} maxLength={256} disabled={pending} onChange={() => setMismatch(false)} />}
           </Field>
           <div className="settings-actions">
-            <Button type="submit" variant="secondary" loading={pending} loadingLabel="正在修改密码…">修改密码</Button>
+            <Button type="submit" variant="secondary" loading={pending}
+              loadingLabel={hasPassword ? "正在修改密码…" : "正在设置密码…"}>{action}</Button>
           </div>
         </form>
       </Card>

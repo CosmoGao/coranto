@@ -162,10 +162,11 @@ class SafeHttpClient:
     total_timeout = 30
     timeout = httpx.Timeout(20, connect=10)
 
-    def __init__(self, *, max_redirects: int | None = None) -> None:
+    def __init__(self, *, max_redirects: int | None = None, require_tls: bool = False) -> None:
         if max_redirects is not None:
             self.max_redirects = max_redirects
         self._local_hosts: frozenset[str] = frozenset()
+        self._require_tls = require_tls
 
     @classmethod
     def for_provider(cls, settings: Settings) -> "SafeHttpClient":
@@ -178,19 +179,35 @@ class SafeHttpClient:
         return cls._with_local_hosts(settings.coranto_bridge_host_allowlist)
 
     @classmethod
+    def for_oauth(cls, settings: Settings) -> "SafeHttpClient":
+        client = cls(max_redirects=0, require_tls=True)
+        client._local_hosts = local_host_allowlist(settings.coranto_oauth_host_allowlist)
+        return client
+
+    @classmethod
     def _with_local_hosts(cls, allowlist: str) -> "SafeHttpClient":
         client = cls()
         client._local_hosts = local_host_allowlist(allowlist)
         return client
 
     def validate_url(self, url: str) -> httpx.URL:
-        return validate_http_url(url, self._local_hosts)
+        target = validate_http_url(url, self._local_hosts)
+        if self._require_tls and target.scheme == "http":
+            if _host_key(target.raw_host.decode()) not in self._local_hosts:
+                raise _blocked()
+        return target
 
     async def validate_target(self, url: httpx.URL) -> tuple[Address, ...]:
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-        return await resolve_public_addresses(
+        addresses = await resolve_public_addresses(
             url.raw_host.decode(), port, local_hosts=self._local_hosts
         )
+        if self._require_tls and url.scheme == "http":
+            if any(
+                not any(ip in network for network in LOCAL_PROVIDER_NETWORKS) for ip in addresses
+            ):
+                raise _blocked()
+        return addresses
 
     async def get(
         self,

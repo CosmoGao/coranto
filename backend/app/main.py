@@ -16,6 +16,7 @@ from app.api.v1 import (
     clusters,
     drift,
     health,
+    oauth,
     reports,
     schedules,
     scraper_studio,
@@ -135,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router in (
         health.router,
         auth.router,
+        oauth.router,
         api_keys.router,
         admin.router,
         scraper_studio.router,
