@@ -31,6 +31,7 @@ from app.core.logging import configure_logging
 from app.core.redis import make_redis
 from app.core.security import bearer_value, check_origin, hash_password
 from app.services.ingest.sandbox_client import SandboxClient
+from app.services.mcp_server import MCP_PATH, VERSION_HEADER, MCPServer
 
 logger = logging.getLogger(__name__)
 WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -38,6 +39,7 @@ WRITES = {"POST", "PUT", "PATCH", "DELETE"}
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    mcp = MCPServer()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -45,7 +47,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessions = async_sessionmaker(app.state.engine, expire_on_commit=False)
         app.state.dummy_password_hash = await hash_password(secrets.token_urlsafe(32))
         try:
-            yield
+            async with mcp.lifespan():
+                yield
         finally:
             await app.state.redis.aclose()
             await app.state.engine.dispose()
@@ -68,7 +71,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = request.url.path
         request.state.request_id = f"req_{uuid7().hex}"
         try:
-            if request.method in WRITES and path.startswith("/api/") and not bearer_value(request):
+            if (
+                path != MCP_PATH
+                and request.method in WRITES
+                and path.startswith("/api/")
+                and not bearer_value(request)
+            ):
                 check_origin(request, settings)
             response = await call_next(request)
         except AppError as error:
@@ -85,7 +93,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 request, AppError(500, "INTERNAL_ERROR", "请求未能完成，请稍后重试。")
             )
         response.headers["X-Request-ID"] = request.state.request_id
-        if path == "/api/v1/version" or path.startswith(
+        if path == MCP_PATH:
+            response.headers["Cache-Control"] = "no-store"
+        elif path == "/api/v1/version" or path.startswith(
             (
                 "/api/v1/auth/",
                 "/api/v1/admin/",
@@ -115,11 +125,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Content-Type",
             "Authorization",
             "Mcp-Session-Id",
-            "MCP-Protocol-Version",
+            VERSION_HEADER,
+            "Last-Event-ID",
             "Accept",
         ],
-        expose_headers=["Retry-After", "X-Request-ID"],
+        expose_headers=["Retry-After", "X-Request-ID", VERSION_HEADER, "X-Accel-Buffering"],
     )
+    app.add_route(MCP_PATH, mcp, methods=["POST", "GET", "DELETE"])
     for router in (
         health.router,
         auth.router,
