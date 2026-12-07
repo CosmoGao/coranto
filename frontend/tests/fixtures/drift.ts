@@ -12,7 +12,7 @@ export const OLD_SELECTOR = "main > article.observation";
 export const NEW_SELECTOR = "main > section[data-layout=observation] article";
 export const FIXTURE_USER: User = {
   id: "019abc03-2222-7123-a123-444455556666", username: "fixture-editor",
-  email: "editor@example.test", display_name: "值班编辑", role: "admin", is_active: true,
+  email: "editor@example.test", display_name: "值班编辑", role: "admin", is_active: true, has_local_password: true,
   daily_token_quota: 200_000, used_today: 0, theme_preference: "system", preferred_lang: "zh-CN",
   tag_auto_create_mode: "match_only", created_at: TIME, updated_at: TIME, last_login_at: null,
 };

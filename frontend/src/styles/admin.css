@@ -1,5 +1,7 @@
 .admin-page { display: grid; gap: var(--space-5); min-width: 0; }
 .bridge-host-policy { overflow-wrap: anywhere; }
+.oauth-endpoints { padding-block-start: var(--space-3); }
+.oauth-warning { color: var(--color-warning-text); }
 .account-list { min-width: 0; }
 .user-filters {
   display: grid;

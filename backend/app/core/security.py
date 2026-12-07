@@ -72,9 +72,9 @@ def check_origin(request: Request, settings: Settings) -> None:
     request.state.origin = origin
 
 
-async def limit_login(request: Request) -> None:
+async def limit_login(request: Request, *, bucket: str = "login") -> None:
     ip = request.client.host if request.client else ""
-    key = "coranto:login:" + sha256(ip.encode()).hexdigest()
+    key = f"coranto:{bucket}:" + sha256(ip.encode()).hexdigest()
     try:
         count = await request.app.state.redis.eval(RATE_LIMIT_SCRIPT, 1, key, LOGIN_WINDOW_SECONDS)
     except RedisError:
@@ -93,6 +93,8 @@ async def hash_password(password: str) -> str:
 
 
 async def verify_password(password_hash: str, password: str) -> bool:
+    if password_hash.startswith("!"):
+        return False
     try:
         return await to_thread.run_sync(
             PASSWORD_HASHER.verify, password_hash, password, limiter=HASH_LIMITER

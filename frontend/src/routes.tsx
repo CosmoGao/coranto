@@ -91,7 +91,7 @@ export function AppRoutes() {
     return location.pathname === "/setup" ? <AuthPage key="setup" setup /> : <Navigate to="/setup" replace />;
   }
   if (location.pathname === "/login") {
-    return <AuthPage key="login" setup={false} />;
+    return <AuthPage key="login" setup={false} next={next} />;
   }
   return <Navigate to="/login" replace state={{
     from: location.pathname === "/setup" ? undefined : location.pathname + location.search + location.hash,

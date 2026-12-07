@@ -65,6 +65,8 @@ function AccountActions({ user, basket, close }: { user: User; basket?: ReactNod
     query.removeQueries({ queryKey: ["notification-channels"] });
     query.removeQueries({ queryKey: ["report-deliveries"] });
     query.removeQueries({ queryKey: ["api-keys"] });
+    query.removeQueries({ queryKey: ["oauth-identities"] });
+    query.removeQueries({ queryKey: ["oauth-providers"] });
     query.setQueryData(sessionKey, null);
   };
   const logout = useMutation({

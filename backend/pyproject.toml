@@ -15,6 +15,7 @@ dependencies = [
     "httpcore==1.0.9",
     "pydantic[email]>=2.11,<3",
     "pydantic-settings>=2.8,<3",
+    "PyJWT[crypto]>=2.10,<3",
     "redis>=5,<6",
     "sqlalchemy[asyncio]>=2.0,<2.1",
     "uuid6>=2024.7.10",

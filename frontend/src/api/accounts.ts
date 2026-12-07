@@ -11,6 +11,7 @@ export type User = {
   display_name: string;
   role: Role;
   is_active: boolean;
+  has_local_password: boolean;
   daily_token_quota: number;
   used_today: number;
   preferred_lang: string;

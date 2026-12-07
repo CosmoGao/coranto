@@ -1,8 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { sessionKey, setupKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
+import { oauthErrorMessage, oauthProvidersQuery, oauthStartUrl } from "../../api/oauth";
 import { PublicShell } from "../../components/layout/AppShell";
 import { Button } from "../../components/ui/Button";
 import { Field, Input } from "../../components/ui/Fields";
@@ -18,8 +20,12 @@ const fieldDefinitions = {
 type FieldName = keyof typeof fieldDefinitions;
 const empty = { display_name: "", username: "", email: "", identifier: "", password: "" };
 
-export function AuthPage({ setup }: { setup: boolean }) {
+export function AuthPage({ setup, next = "/reader" }: { setup: boolean; next?: string }) {
   const query = useQueryClient();
+  const [params] = useSearchParams();
+  const providers = useQuery({ ...oauthProvidersQuery, enabled: !setup });
+  const external = setup ? [] : providers.data ?? [];
+  const oauthError = setup ? undefined : oauthErrorMessage(params.get("oauth_error"));
   const [draft, setDraft] = useState(empty);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const submit = useMutation({
@@ -64,7 +70,7 @@ export function AuthPage({ setup }: { setup: boolean }) {
           {setup && <p>创建首个账号后，即可邀请成员并分配日配额。</p>}
         </div>
         <div className="auth-fields form-fields">
-          <FormError message={submit.error ? errorMessage(submit.error) : undefined} />
+          <FormError message={submit.error ? errorMessage(submit.error) : oauthError} />
           {fields.map((name) => {
             const { label, autoComplete, maxLength, ...spec } = fieldDefinitions[name];
             const help = setup && name === "password" ? "至少 10 个字符。" : "help" in spec ? spec.help : undefined;
@@ -91,10 +97,20 @@ export function AuthPage({ setup }: { setup: boolean }) {
             );
           })}
         </div>
-        <div className="form-actions auth-actions">
+        <div className="form-actions auth-actions" data-external-login={external.length > 0 || undefined}>
           <Button type="submit" loading={submit.isPending} loadingLabel={setup ? "正在创建…" : "正在登录…"}>
             {setup ? "创建管理员" : "登录"}<ArrowRight aria-hidden="true" />
           </Button>
+          {external.length > 0 && (
+            <div className="auth-external" role="group" aria-label="外部账号登录">
+              {external.map((provider) => (
+                <a key={provider.slug} className="button" data-variant="secondary"
+                  href={oauthStartUrl(provider.slug, "login", next)}>
+                  <span className="button-content">使用{provider.display_name}登录</span>
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       </form>
     </PublicShell>

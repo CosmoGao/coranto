@@ -6,6 +6,8 @@ TABLES = {
     "users",
     "user_sessions",
     "user_api_keys",
+    "oauth_providers",
+    "user_external_identities",
     "llm_providers",
     "search_providers",
     "wechat_bridge_providers",

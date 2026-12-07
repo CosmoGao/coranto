@@ -51,10 +51,12 @@ async def setup(data: NewAccount, request: Request, response: Response, db: DB) 
         raise _already_initialized()
     user = add_account(
         db,
-        data,
-        password_hash,
-        "admin",
-        request.app.state.settings.coranto_default_user_daily_token_quota,
+        email=data.email,
+        username=data.username,
+        display_name=data.display_name,
+        password_hash=password_hash,
+        role="admin",
+        quota=request.app.state.settings.coranto_default_user_daily_token_quota,
     )
     await flush_account(db)
     token = create_session(request, db, user)
@@ -115,9 +117,15 @@ async def update_preferences(
     await get_identity(request, db)
 
     if data.current_password is not None or data.new_password is not None:
-        if data.new_password is None or data.current_password is None:
+        if data.new_password is None or (user.has_local_password and data.current_password is None):
             raise AppError(422, "VALIDATION_ERROR", "修改密码需要填写当前密码和新密码。")
-        if not await verify_password(user.password_hash, data.current_password.get_secret_value()):
+        if (
+            user.has_local_password
+            and data.current_password is not None
+            and not await verify_password(
+                user.password_hash, data.current_password.get_secret_value()
+            )
+        ):
             raise AppError(
                 422,
                 "VALIDATION_ERROR",

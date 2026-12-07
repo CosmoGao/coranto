@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.accounts import User
-from app.schemas.accounts import NewAccount, UserView
+from app.schemas.accounts import UserView
 
 # 初始化和管理员之间串行化账号写入，防止并发移除最后一位有效管理员。
 ACCOUNT_WRITE_LOCK = text("SELECT pg_advisory_xact_lock(113013, 2)")
@@ -38,12 +38,19 @@ async def initialized(db: AsyncSession) -> bool:
 
 
 def add_account(
-    db: AsyncSession, data: NewAccount, password_hash: str, role: str, quota: int
+    db: AsyncSession,
+    *,
+    email: str,
+    username: str,
+    display_name: str,
+    password_hash: str,
+    role: str,
+    quota: int,
 ) -> User:
     user = User(
-        email=data.email.lower(),
-        username=data.username,
-        display_name=data.display_name,
+        email=email.lower(),
+        username=username,
+        display_name=display_name,
         password_hash=password_hash,
         role=role,
         daily_token_quota=quota,

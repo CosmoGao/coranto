@@ -56,7 +56,7 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
   let user: User = {
     id: "019abc03-2222-7123-a123-444455556666",
     email: "studio@example.test", username: "studio", display_name: "观测台编辑",
-    role: flags.role, is_active: true, daily_token_quota: 200_000, used_today: 0,
+    role: flags.role, is_active: true, has_local_password: true, daily_token_quota: 200_000, used_today: 0,
     theme_preference: "system", preferred_lang: "zh-CN", tag_auto_create_mode: "match_only",
     created_at: FIXED_TIME, updated_at: FIXED_TIME, last_login_at: null,
   };
