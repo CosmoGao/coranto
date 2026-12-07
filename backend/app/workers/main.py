@@ -15,6 +15,7 @@ from app.workers.ai_jobs import recover_ai_queue_cron
 from app.workers.jobs import (
     FETCH_TIMEOUT,
     RETRY_DELAYS,
+    cleanup_expired_studio_sessions_cron,
     enrich_article_job,
     fetch_source_job,
     poll_due_sources_cron,
@@ -55,6 +56,7 @@ class WorkerSettings:
         ),
     ]
     cron_jobs = [
+        cron(cleanup_expired_studio_sessions_cron, minute=10, second=0, timeout=30, max_tries=1),
         cron(recover_ai_queue_cron, second=15, timeout=30, max_tries=1, unique=True),
         cron(poll_due_sources_cron, second=0, timeout=30, max_tries=1, unique=True),
     ]

@@ -44,6 +44,51 @@ class Source(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ExtractorSpec(Base):
+    __tablename__ = "extractor_specs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    source_id: Mapped[UUID] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
+    version: Mapped[int] = mapped_column(server_default=text("1"))
+    tier: Mapped[str] = mapped_column(String(32))
+    spec_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+    created_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    origin: Mapped[str] = mapped_column(String(24), server_default="ai_generated")
+    parent_version: Mapped[int | None]
+    change_summary: Mapped[str | None] = mapped_column(String(512))
+    sample_preview_json: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'"))
+    diagnostics_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+
+
+class ScraperStudioSession(Base):
+    __tablename__ = "scraper_studio_sessions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    target_url: Mapped[str | None] = mapped_column(String(2048))
+    requirement: Mapped[str] = mapped_column(Text, server_default="")
+    visibility: Mapped[str] = mapped_column(String(16), server_default="shared")
+    forced_private: Mapped[bool] = mapped_column(server_default=text("false"))
+    encrypted_credentials: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="draft")
+    probe_result_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    current_spec_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    messages_json: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'"))
+    last_preview_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    saved_source_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("sources.id", ondelete="SET NULL")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class SubscriptionGroup(Base):
     __tablename__ = "subscription_groups"
 

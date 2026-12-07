@@ -14,6 +14,7 @@ import { PermissionPage } from "./features/WorkspacePages";
 const AdminPage = lazy(async () => ({ default: (await import("./features/admin/AdminPage")).AdminPage }));
 const SourcesPage = lazy(async () => ({ default: (await import("./features/sources/SourcesPage")).SourcesPage }));
 const SourceEditor = lazy(async () => ({ default: (await import("./features/sources/SourceEditor")).SourceEditor }));
+const ScraperStudioPage = lazy(async () => ({ default: (await import("./features/scraper/ScraperStudioPage")).ScraperStudioPage }));
 
 const ReaderPage = lazy(async () => ({ default: (await import("./features/reader/ReaderPage")).ReaderPage }));
 const TagsPage = lazy(async () => ({ default: (await import("./features/tags/TagsPage")).TagsPage }));
@@ -28,12 +29,13 @@ export function AppRoutes() {
   const user = session.data;
   useUserTheme(user);
   const from = location.state?.from;
-  const next = typeof from === "string" && /^\/(reader|wall|reports(?:\/[\da-f-]{36})?|tags|admin|sources(?:\/new|\/[\da-f-]{36}\/edit)?)(?:\?[^#\s]*)?(?:#[^\s]*)?$/i.test(from)
+  const next = typeof from === "string" && /^\/(reader|wall|reports(?:\/[\da-f-]{36})?|tags|admin|sources(?:\/new|\/studio|\/[\da-f-]{36}\/edit)?)(?:\?[^#\s]*)?(?:#[^\s]*)?$/i.test(from)
     ? from
     : "/reader";
 
   if (user) {
-    const fixedForm = location.pathname === "/reader" || !!(matchPath("/sources/new", location.pathname) || matchPath("/sources/:id/edit", location.pathname));
+    const fixedForm = ["/reader", "/sources/new", "/sources/studio", "/sources/:id/edit"]
+      .some((path) => matchPath(path, location.pathname));
     return (
       <Routes>
         <Route path="/" element={<Navigate to="/reader" replace />} />
@@ -51,6 +53,9 @@ export function AppRoutes() {
               </Suspense>} />
               <Route path="/sources/new" element={<Suspense fallback={<Skeleton label="正在加载信息源表单…" />}>
                 <SourceEditor user={user} />
+              </Suspense>} />
+              <Route path="/sources/studio" element={<Suspense fallback={<Skeleton label="正在加载抓取器工作室…" />}>
+                <ScraperStudioPage key={user.id} user={user} />
               </Suspense>} />
               <Route path="/sources/:id/edit" element={<Suspense fallback={<Skeleton label="正在加载信息源表单…" />}>
                 <SourceEditor user={user} />

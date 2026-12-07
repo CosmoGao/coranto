@@ -9,6 +9,7 @@ TABLES = {
     "search_providers",
     "sources",
     "extractor_specs",
+    "scraper_studio_sessions",
     "subscription_groups",
     "subscriptions",
     "articles",

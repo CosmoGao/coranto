@@ -63,6 +63,7 @@ class LLMUsageLog(Base):
     model_name: Mapped[str] = mapped_column(String(128))
     article_id: Mapped[UUID | None]
     report_id: Mapped[UUID | None]
+    source_id: Mapped[UUID | None]
     prompt_tokens: Mapped[int] = mapped_column(server_default=text("0"))
     completion_tokens: Mapped[int] = mapped_column(server_default=text("0"))
     total_tokens: Mapped[int] = mapped_column(server_default=text("0"))

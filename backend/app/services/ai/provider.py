@@ -242,9 +242,12 @@ class LLMClient:
         *,
         tier: ModelTier = "light",
         report_id: UUID | None = None,
+        source_id: UUID | None = None,
     ) -> Charge:
         model = self.provider.light_model if tier == "light" else self.provider.reasoning_model
-        return Charge(self.provider.id, model, task, tier, user_id, article_id, report_id)
+        return Charge(
+            self.provider.id, model, task, tier, user_id, article_id, report_id, source_id
+        )
 
     def _headers(self) -> dict[str, str] | None:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None

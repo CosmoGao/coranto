@@ -35,7 +35,8 @@ from app.services.search_provider_service import PROVIDER_LOCK, enabled_provider
 SHARED_INDEX = text("visibility = 'shared' AND deleted_at IS NULL")
 PRIVATE_INDEX = text("visibility = 'private' AND deleted_at IS NULL")
 LIVE_SUB = Subscription.deleted_at.is_(None)
-SOURCE_TYPES = ("rss", "search")
+SOURCE_TYPES = ("rss", "search", "ai_declarative")
+FETCH_JOB_TYPES = tuple(f"fetch_{kind}" for kind in SOURCE_TYPES)
 
 
 def _aad(source_id: UUID) -> bytes:
@@ -255,9 +256,7 @@ async def recent_runs(db: AsyncSession, source_id: UUID, limit: int = 10) -> lis
     return list(
         await db.scalars(
             select(JobRun)
-            .where(
-                JobRun.source_id == source_id, JobRun.job_type.in_(("fetch_rss", "fetch_search"))
-            )
+            .where(JobRun.source_id == source_id, JobRun.job_type.in_(FETCH_JOB_TYPES))
             .order_by(JobRun.created_at.desc(), JobRun.id.desc())
             .limit(limit)
         )
@@ -278,10 +277,12 @@ async def _insert_source(
     values: dict,
     credentials: dict,
     interval: int,
+    *,
+    source_id: UUID | None = None,
 ) -> tuple[Source, bool]:
     private = values["visibility"] == "private"
     now = datetime.now(UTC)
-    source_id = uuid7()
+    source_id = source_id or uuid7()
     keys = ["source_type", "canonical_locator"]
     if private:
         keys.insert(0, "owner_user_id")
@@ -341,20 +342,29 @@ async def subscribe_source(
     source, _ = await _insert_source(
         db, user_id, settings, data.source_type, values, credentials, data.fetch_interval_minutes
     )
+    subscription, created = await subscribe_existing_source(
+        db, user_id, source, values["title"], data.group_id
+    )
+    return source, subscription, created
+
+
+async def subscribe_existing_source(
+    db: AsyncSession, user_id: UUID, source: Source, title: str, group_id: UUID | None
+) -> tuple[Subscription, bool]:
     subscription = await db.scalar(
         insert(Subscription)
         .values(
             id=uuid7(),
             user_id=user_id,
             source_id=source.id,
-            group_id=data.group_id,
-            custom_title=values["title"] if values["title"] != source.title else None,
+            group_id=group_id,
+            custom_title=title if title != source.title else None,
         )
         .on_conflict_do_nothing(index_elements=["user_id", "source_id"], index_where=LIVE_SUB)
         .returning(Subscription)
     )
     if subscription is not None:
-        return source, subscription, True
+        return subscription, True
     existing = await db.scalar(
         select(Subscription).where(
             Subscription.source_id == source.id,
@@ -364,7 +374,7 @@ async def subscribe_source(
     )
     if existing is None:
         raise AppError(409, "CONFLICT", "订阅已变更，请重试。")
-    return source, existing, False
+    return existing, False
 
 
 async def patch_source(
@@ -375,6 +385,9 @@ async def patch_source(
         await db.execute(PROVIDER_LOCK)
     user = identity.user
     source, subscription = await require_source(db, user.id, source_id, lock=True)
+    if source.source_type == "ai_declarative":
+        _patch_declarative(source, subscription, user, settings, data)
+        return source, subscription
     current = source_credentials(source, settings)
     if data.clear_credentials and data.credentials:
         raise AppError(422, "VALIDATION_ERROR", "请在替换和清空凭据中选择一项。")
@@ -434,6 +447,13 @@ async def patch_source(
         source.credential_updated_at = now
     for field, value in values.items():
         setattr(source, field, value)
+    _update_schedule(source, data, interval, changed_capture, now)
+    return source, subscription
+
+
+def _update_schedule(
+    source: Source, data: SourcePatch, interval: int, changed_capture: bool, now: datetime
+) -> None:
     if changed_capture:
         source.etag = source.last_modified = None
     if data.paused is True:
@@ -448,7 +468,44 @@ async def patch_source(
         elif data.fetch_interval_minutes is not None and interval != source.fetch_interval_minutes:
             source.next_fetch_at = (source.last_success_at or now) + timedelta(minutes=interval)
     source.fetch_interval_minutes = interval
-    return source, subscription
+
+
+def _patch_declarative(
+    source: Source, subscription: Subscription, user: User, settings: Settings, data: SourcePatch
+) -> None:
+    if source.visibility == "shared" and user.role != "admin":
+        raise AppError(403, "FORBIDDEN", "公共信息源的采集设置由管理员维护。")
+    if (
+        data.visibility not in (None, source.visibility)
+        or {"site_url", "feed_url", "config_json"} & data.model_fields_set
+    ):
+        raise AppError(422, "VALIDATION_ERROR", "请在抓取器工作室为新地址或可见性创建信息源。")
+    replacement = data.credentials.values_for_storage() if data.credentials else {}
+    if data.clear_credentials and replacement:
+        raise AppError(422, "VALIDATION_ERROR", "请在替换和清空凭据中选择一项。")
+    if replacement and source.visibility == "shared":
+        raise AppError(422, "VALIDATION_ERROR", "含凭据的抓取器必须使用私有信息源。")
+    current = source_credentials(source, settings)
+    credentials = current
+    if data.clear_credentials or replacement:
+        credentials = {
+            **{key: value for key, value in current.items() if key not in {"headers", "cookies"}},
+            **replacement,
+        }
+    redact = SecretRedactor(credential_values(credentials))
+    if source.site_url and redact(source.site_url) != source.site_url:
+        raise AppError(422, "VALIDATION_ERROR", "访问凭据不能出现在已保存的目标地址中。")
+    now = datetime.now(UTC)
+    changed = credentials != current
+    if changed:
+        source.encrypted_credentials = _seal(settings, source.id, credentials)
+        source.credential_updated_at = now
+    source.title = redact(data.title or source.title)[:255]
+    if subscription.custom_title:
+        subscription.custom_title = redact(subscription.custom_title)[:255]
+    _update_schedule(
+        source, data, data.fetch_interval_minutes or source.fetch_interval_minutes, changed, now
+    )
 
 
 async def commit_conflict(db: AsyncSession, message: str) -> None:

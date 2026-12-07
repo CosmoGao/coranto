@@ -8,7 +8,14 @@ from app.schemas.accounts import InputModel
 
 ModelTier = Literal["light", "reasoning"]
 TaskType = Literal[
-    "enrich", "translate_full", "report_direct", "report_map", "report_reduce", "health_check"
+    "enrich",
+    "translate_full",
+    "report_direct",
+    "report_map",
+    "report_reduce",
+    "health_check",
+    "scraper_generate",
+    "scraper_refine",
 ]
 UsageStatus = Literal["ok", "error", "quota_blocked"]
 ProviderName = Annotated[
@@ -84,6 +91,7 @@ class UsageView(BaseModel):
     model_name: str
     article_id: UUID | None
     report_id: UUID | None
+    source_id: UUID | None
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int

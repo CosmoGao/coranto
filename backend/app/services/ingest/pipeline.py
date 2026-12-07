@@ -12,9 +12,11 @@ from app.core.ssrf import SafeHttpClient
 from app.models.accounts import User
 from app.models.reader import ArticleEnrichment
 from app.models.sources import Article, Source, Subscription
+from app.schemas.scraper import ExtractorSpec
 from app.schemas.sources import SearchSourceConfig
 from app.services.ai.language import DEFAULT_LANG, locale_key
 from app.services.ai.queue import AIQueueItem
+from app.services.ingest.declarative import extract, invalid_spec
 from app.services.ingest.extractor import (
     article_body,
     complete_feed_body,
@@ -152,12 +154,38 @@ async def capture_source(
     client: SafeHttpClient,
     adapter: SearchProviderAdapter | None,
     provider_key: str | None,
+    *,
+    spec: ExtractorSpec | None = None,
 ) -> Capture:
     feed_url = None
     sites = []
     shared = source.visibility == "shared"
     secrets = credential_values(credentials)
     captured = Capture()
+    if source.source_type == "ai_declarative":
+        if spec is None:
+            raise invalid_spec()
+        batch = await extract(spec, client, credentials, shared=shared, existing_urls=existing_urls)
+        if not batch.items_parsed:
+            raise AppError(502, "EXTRACTION_EMPTY", "页面未返回符合抓取规范的条目或正文。")
+        return Capture(
+            items_fetched=batch.items_matched,
+            articles=[
+                {
+                    "original_url": link,
+                    "canonical_url": link,
+                    "canonical_url_hash": digest(link),
+                    "title": entry.title,
+                    "author": entry.author,
+                    "published_at": entry.published_at,
+                    "content_markdown": entry.body.markdown,
+                    "content_text": entry.body.text,
+                    "content_hash": digest(entry.body.text),
+                    "word_count": len(entry.body.text.split()),
+                }
+                for entry, link in batch.entries
+            ],
+        )
     if source.source_type == "rss":
         feed_url = credentials.get("feed_url") or source.feed_url
         if not feed_url:

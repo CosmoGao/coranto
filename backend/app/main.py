@@ -7,7 +7,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from uuid6 import uuid7
 
-from app.api.v1 import admin, articles, auth, basket, health, reports, sources, tags, wall
+from app.api.v1 import (
+    admin,
+    articles,
+    auth,
+    basket,
+    health,
+    reports,
+    scraper_studio,
+    sources,
+    tags,
+    wall,
+)
 from app.core.config import Settings, get_settings
 from app.core.db import make_engine
 from app.core.errors import AppError, add_error_handlers, error_response
@@ -94,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         health.router,
         auth.router,
         admin.router,
+        scraper_studio.router,
         sources.router,
         articles.router,
         tags.router,
