@@ -4,6 +4,16 @@
 
 ## 未发布
 
+## [v0.2.0](https://github.com/CosmoGao/coranto/releases/tag/v0.2.0) - 2026-12-07
+
+Git tag `v0.2.0` 指向提交 `27ff9b62f0307cc8cbb05ff5920b736ff2afa5f8`。以下 GHCR 镜像引用固定到多架构 OCI index digest，支持 `linux/amd64` 与 `linux/arm64`。
+
+- Backend 与 Worker 共用 `ghcr.io/cosmogao/coranto-backend:v0.2.0@sha256:8bed57d8420e320b7d6b95f0c9efc6663bb6b15c22852d912f214a97356ab0f1`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.0@sha256:ae3dc40ca5b0837a90b5bd6ed9d1f454c24b19cf6d9aa12c5ce82a48ab8269e5`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.0@sha256:8f509b23a655d76ad578af5ec6899d14274efae859fd649f12148c1731e7add8`。
+
+本段发版证据在正式发布后补入 `main`。固定的 `v0.2.0` tag 保留发布时的更新记录。
+
 ### 新增
 
 - 「个人设置」支持管理用户级 API Key、查看权限和最近使用时间、设定有效期和立即吊销。版本化 REST API 支持关键词、语义、混合检索及按筛选异步成稿。
