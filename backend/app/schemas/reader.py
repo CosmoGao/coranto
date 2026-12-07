@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.accounts import InputModel
+from app.schemas.clusters import ClusterSummary
 
 TagName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 TagColor = Literal["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6"]
@@ -98,6 +99,7 @@ class ArticleFilter(InputModel):
     is_starred: bool | None = None
     min_importance: Annotated[int, Field(ge=1, le=5)] | None = None
     in_basket: bool | None = None
+    dedupe_clusters: bool = False
 
     @model_validator(mode="after")
     def check_range(self):
@@ -165,6 +167,7 @@ class ArticleCard(BaseModel):
 
 class ArticleListItem(ArticleCard):
     state: ArticleState
+    cluster: ClusterSummary | None = None
 
 
 class ArticleDetail(ArticleListItem):

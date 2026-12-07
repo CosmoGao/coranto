@@ -13,8 +13,9 @@ const TASKS: Record<UsageTask, string> = {
   enrich: "文章加工", translate_full: "全文翻译", report_direct: "直接生成报告",
   report_map: "分批提炼", report_reduce: "报告综合", health_check: "连通测试",
   scraper_generate: "抓取规范生成", scraper_refine: "抓取规范微调", scraper_repair: "漂移修复",
+  embed: "文章向量化",
 };
-const TIERS = { light: "轻量", reasoning: "推理" };
+const TIERS = { light: "轻量", reasoning: "推理", embedding: "向量模型" };
 const STATUSES = { ok: "成功", error: "失败", quota_blocked: "配额拦截" };
 const SCOPES = [{ value: "all", label: "全部归属" }, { value: "user", label: "个人用量" }, { value: "system_shared", label: "共享加工" }];
 const EMPTY = { user_id: "all", billed_scope: "all", task_type: "all", model_tier: "all", date_from: "", date_to: "" };

@@ -3,10 +3,11 @@ from uuid import UUID
 from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 
 from app.core.errors import AppError
 from app.models.accounts import User
+from app.models.clusters import EventClusterArticle
 from app.models.reader import ArticleEnrichment, ArticleTag, BasketItem, Tag
 from app.models.sources import Article, Source, Subscription, UserArticleState
 from app.schemas.reader import (
@@ -140,6 +141,30 @@ def _filtered(user: User, filters: ArticleFilter):
                     )
                 ],
             )
+        )
+    if filters.dedupe_clusters:
+        matches = query.with_only_columns(Article.id).cte()
+        duplicate = EventClusterArticle
+        primary = aliased(EventClusterArticle)
+        # 仅当主报道仍在筛选结果中，才折叠其近重报道。
+        query = query.where(
+            ~select(duplicate.article_id)
+            .join(
+                primary,
+                and_(
+                    primary.cluster_id == duplicate.cluster_id,
+                    primary.user_id == duplicate.user_id,
+                    primary.is_primary,
+                ),
+            )
+            .where(
+                duplicate.user_id == user.id,
+                duplicate.article_id == Article.id,
+                duplicate.is_near_duplicate,
+                ~duplicate.is_primary,
+                primary.article_id.in_(select(matches.c.id)),
+            )
+            .exists()
         )
     return query
 

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
-import type { LLMProvider } from "../../api/ai";
+import type { EmbeddingStatus, LLMProvider, LLMProviderProbe } from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
@@ -11,6 +11,14 @@ import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
+type Probe = { busy?: boolean; error?: string; result?: LLMProviderProbe };
+const EMBEDDING_LABEL: Record<EmbeddingStatus, string> = {
+  not_configured: "向量模型未配置",
+  ok: "向量模型可用",
+  unsupported: "服务商未提供兼容的向量接口",
+  dimension_mismatch: "向量维度不匹配，需要 1536 维",
+  error: "向量模型测试失败",
+};
 
 function ProviderEditor({ provider, close, saved, focusOnClose }: {
   provider?: LLMProvider; close: () => void; saved: () => void; focusOnClose: () => HTMLElement | null;
@@ -19,6 +27,7 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
   const [draft, setDraft] = useState({
     name: provider?.name ?? "", base_url: provider?.base_url ?? "",
     light_model: provider?.light_model ?? "", reasoning_model: provider?.reasoning_model ?? "",
+    embedding_model: provider?.embedding_model ?? "",
     max_context_tokens: String(provider?.max_context_tokens ?? 128000),
     is_enabled: provider?.is_enabled ?? true, is_default: provider?.is_default ?? false,
     api_key: "", clear_credentials: false,
@@ -43,6 +52,7 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
         method: provider ? "PATCH" : "POST",
         body: {
           ...settings, max_context_tokens: Number(settings.max_context_tokens),
+          embedding_model: settings.embedding_model.trim() || null,
           ...(api_key ? { api_key } : {}), ...(clear_credentials ? { clear_credentials } : {}),
         },
       });
@@ -70,6 +80,10 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
       </Field>
       <Field label="推理模型" required error={fields.reasoning_model}>
         {(props) => <Input {...props} required value={draft.reasoning_model} maxLength={128} onChange={(event) => edit("reasoning_model", event.target.value)} />}
+      </Field>
+      <Field label="向量模型（Embedding）" help="可选。默认服务的向量模型须支持 1536 维，用于关联报道和近重合并。" error={fields.embedding_model}>
+        {(props) => <Input {...props} value={draft.embedding_model} maxLength={128}
+          onChange={(event) => edit("embedding_model", event.target.value)} />}
       </Field>
       <Field label="上下文窗口（Token）" required error={fields.max_context_tokens}>
         {(props) => <Input {...props} required type="number" min={4096} max={2147483647} step={1} value={draft.max_context_tokens}
@@ -102,7 +116,7 @@ export function LLMProviders({ userId }: { userId: string }) {
     queryKey, queryFn: ({ signal }) => api<LLMProvider[]>("/admin/llm-providers", { signal }), retry: false,
   });
   const [operation, setOperation] = useState<Operation | null>(null);
-  const [probes, setProbes] = useState<Record<string, { busy?: boolean; error?: string; latency?: number }>>({});
+  const [probes, setProbes] = useState<Record<string, Probe>>({});
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
   const opener = useRef<HTMLButtonElement>(null);
@@ -115,6 +129,8 @@ export function LLMProviders({ userId }: { userId: string }) {
   }
   function saved(message: string) {
     if (operation?.kind === "delete") opener.current = add.current;
+    const id = operation?.provider?.id;
+    if (id) setProbes((current) => ({ ...current, [id]: {} }));
     setOperation(null);
     notify(message);
     void client.invalidateQueries({ queryKey });
@@ -122,8 +138,8 @@ export function LLMProviders({ userId }: { userId: string }) {
   async function testProvider(provider: LLMProvider) {
     setProbes((current) => ({ ...current, [provider.id]: { busy: true } }));
     try {
-      const result = await api<{ latency_ms: number }>(`/admin/llm-providers/${provider.id}/test`, { method: "POST" });
-      setProbes((current) => ({ ...current, [provider.id]: { latency: result.latency_ms } }));
+      const result = await api<LLMProviderProbe>(`/admin/llm-providers/${provider.id}/test`, { method: "POST" });
+      setProbes((current) => ({ ...current, [provider.id]: { result } }));
     } catch (failure) {
       setProbes((current) => ({ ...current, [provider.id]: { error: errorMessage(failure) } }));
     } finally {
@@ -154,31 +170,40 @@ export function LLMProviders({ userId }: { userId: string }) {
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
       {list.data?.length === 0 && <EmptyState icon={Plug} title="暂无模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
       {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="模型服务列表">
-        {list.data.map((provider) => <li key={provider.id}>
+        {list.data.map((provider) => {
+          const probe = probes[provider.id];
+          return <li key={provider.id}>
           <div>
             <strong>{provider.name}</strong>
             <div className="muted">{provider.base_url}</div>
             <div className="llm-actions"><Badge>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
               {provider.is_default && <Badge tone="info">全局默认</Badge>}</div>
           </div>
-          <div><p>轻量 · {provider.light_model}</p><p>推理 · {provider.reasoning_model}</p></div>
+          <div><p>轻量 · {provider.light_model}</p><p>推理 · {provider.reasoning_model}</p>
+            <p>向量 · {provider.embedding_model ?? "未配置"}</p></div>
           <div><p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
             {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
           </div>
           <div>
             <div className="llm-actions">
-              <Button variant="secondary" size="compact" loading={probes[provider.id]?.busy} loadingLabel="正在测试…"
+              <Button variant="secondary" size="compact" loading={probe?.busy} loadingLabel="正在测试…"
                 onClick={() => void testProvider(provider)}>测试连接</Button>
-              <Button variant="ghost" size="compact" aria-label={`编辑 ${provider.name}`}
+              <Button variant="ghost" size="compact" aria-label={`编辑 ${provider.name}`} disabled={probe?.busy}
                 onClick={(event) => open(event, { kind: "edit", provider })}>编辑</Button>
-              <Button variant="text" size="compact" aria-label={`删除 ${provider.name}`}
+              <Button variant="text" size="compact" aria-label={`删除 ${provider.name}`} disabled={probe?.busy}
                 onClick={(event) => open(event, { kind: "delete", provider })}>删除</Button>
             </div>
-            {probes[provider.id]?.error && <p className="field-error" role="status">{probes[provider.id]?.error}</p>}
-            {probes[provider.id]?.latency !== undefined && <p className="llm-probe-ok" role="status">
-              连接成功 · {probes[provider.id]?.latency} ms</p>}
+            {probe?.error && <p className="field-error" role="status">{probe.error}</p>}
+            {probe?.result && <div role="status">
+              <p className="llm-probe-ok">聊天模型连接成功 · {probe.result.latency_ms} ms</p>
+              <p className={probe.result.embedding_status === "ok" ? "llm-probe-ok" : "muted"}>
+                {EMBEDDING_LABEL[probe.result.embedding_status]}
+                {probe.result.embedding_latency_ms != null && ` · ${probe.result.embedding_latency_ms} ms`}
+              </p>
+            </div>}
           </div>
-        </li>)}
+        </li>;
+        })}
       </ul>}
     </Card>
     {operation?.kind === "edit" && <ProviderEditor provider={operation.provider} close={() => setOperation(null)}

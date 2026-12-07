@@ -56,6 +56,7 @@ function AccountActions({ user, basket }: { user: User; basket?: ReactNode }) {
     query.removeQueries({ queryKey: ["reader"] });
     query.removeQueries({ queryKey: ["tags"] });
     query.removeQueries({ queryKey: ["wall"] });
+    query.removeQueries({ queryKey: ["clusters"] });
     query.removeQueries({ queryKey: ["basket"] });
     query.removeQueries({ queryKey: ["reports"] });
     query.removeQueries({ queryKey: ["report-templates"] });

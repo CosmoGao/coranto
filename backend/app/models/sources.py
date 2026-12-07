@@ -1,6 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import CHAR, REAL, Computed, DateTime, ForeignKey, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
@@ -9,6 +10,7 @@ from uuid6 import uuid7
 from app.core.db import Base
 
 ACTIVE_DRIFT_STATUSES = ("open", "proposal_ready")
+EMBEDDING_DIMENSIONS = 1536
 
 
 class Source(Base):
@@ -177,6 +179,12 @@ class Article(Base):
     word_count: Mapped[int] = mapped_column(server_default=text("0"))
     lead_image_url: Mapped[str | None] = mapped_column(String(2048))
     raw_metadata: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), deferred=True
+    )
+    embedding_status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     search_tsv: Mapped[str | None] = mapped_column(
         TSVECTOR,
         Computed(

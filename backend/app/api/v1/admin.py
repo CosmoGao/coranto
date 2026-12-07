@@ -13,8 +13,10 @@ from app.models.accounts import User
 from app.models.providers import LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
 from app.schemas.ai import (
+    EmbeddingStatus,
     LLMProviderCreate,
     LLMProviderPatch,
+    LLMProviderTestResult,
     LLMProviderView,
     ModelTier,
     TaskType,
@@ -303,15 +305,35 @@ async def probe_llm_provider(
     request: Request,
     identity: Admin,
     db: DB,
-) -> ProviderTestResult:
+) -> LLMProviderTestResult:
     state = request.app.state
     provider = await llm.get_provider(db, provider_id)
     await db.commit()
+    client = llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings))
     start = perf_counter()
-    await llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings)).probe(
-        identity.user.id
+    await client.probe(identity.user.id)
+    latency_ms = round((perf_counter() - start) * 1000)
+    status: EmbeddingStatus = "not_configured"
+    embedding_latency_ms = None
+    if provider.embedding_model:
+        start = perf_counter()
+        try:
+            await client.embed("Coranto 向量模型连通测试", identity.user.id)
+            status = "ok"
+        except AppError as error:
+            if error.code == "EMBEDDING_UNSUPPORTED":
+                status = "unsupported"
+            elif error.code == "EMBEDDING_DIMENSION_MISMATCH":
+                status = "dimension_mismatch"
+            else:
+                status = "error"
+        embedding_latency_ms = round((perf_counter() - start) * 1000)
+    return LLMProviderTestResult(
+        ok=True,
+        latency_ms=latency_ms,
+        embedding_status=status,
+        embedding_latency_ms=embedding_latency_ms,
     )
-    return ProviderTestResult(ok=True, latency_ms=round((perf_counter() - start) * 1000))
 
 
 @router.get("/llm-usage")

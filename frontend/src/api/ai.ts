@@ -14,8 +14,15 @@ export type LLMProvider = {
   credential_updated_at: string | null;
 };
 export type UsageTask = "enrich" | "translate_full" | "report_direct" | "report_map" | "report_reduce"
-  | "health_check" | "scraper_generate" | "scraper_refine" | "scraper_repair";
-export type UsageTier = "light" | "reasoning";
+  | "health_check" | "scraper_generate" | "scraper_refine" | "scraper_repair" | "embed";
+export type UsageTier = "light" | "reasoning" | "embedding";
+export type EmbeddingStatus = "not_configured" | "ok" | "unsupported" | "dimension_mismatch" | "error";
+export type LLMProviderProbe = {
+  ok: boolean;
+  latency_ms: number;
+  embedding_status: EmbeddingStatus;
+  embedding_latency_ms: number | null;
+};
 export type UsageScope = "user" | "system_shared";
 type UsageBucket = {
   user_id: string | null;

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.accounts import User
 from app.models.reader import ArticleEnrichment, ArticleTag, BasketItem, Tag
 from app.models.sources import Article, JobRun, Source, Subscription, UserArticleState
+from app.schemas.clusters import ClusterWindow
 from app.schemas.wall import (
     GroupBy,
     MetricKey,
@@ -16,6 +17,7 @@ from app.schemas.wall import (
     TrendingTag,
     TrendWindow,
     WallCard,
+    WallClusters,
     WallColumn,
     WallColumns,
     WallOverview,
@@ -23,6 +25,7 @@ from app.schemas.wall import (
     WallTrends,
 )
 from app.services.article_service import article_rows, item_view, list_item_fields, visible_articles
+from app.services.clustering_service import list_clusters
 from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.source_service import FETCH_JOB_TYPES, active_drift_summaries, source_rows
 from app.services.tag_service import article_tags
@@ -58,6 +61,13 @@ def trend_periods(window: TrendWindow, now: datetime) -> tuple[TimeWindow, TimeW
     duration = timedelta(hours=24) if window == "24h" else timedelta(days=7)
     start = now - duration
     return TimeWindow(start=start, end=now), TimeWindow(start=start - duration, end=start)
+
+
+async def clusters(
+    db: AsyncSession, user: User, window: ClusterWindow, limit: int, multi_source_only: bool
+) -> WallClusters:
+    page = await list_clusters(db, user, window, multi_source_only, 1, limit)
+    return WallClusters(window=window, items=page.items)
 
 
 async def overview(db: AsyncSession, user: User) -> WallOverview:

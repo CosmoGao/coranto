@@ -1,9 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, Link2, RefreshCw, Search } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, Layers2, Link2, RefreshCw, Search } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, errorMessage } from "../../api/client";
+import { clustersKey } from "../../api/clusters";
 import {
   articleKey, detailQuery, listQuery, readerLists, readerSourcesQuery, tagQuery, tagsKey,
   type Article, type ArticleDetail, type ArticleSort, type ArticleState, type ArticleTag, type ReaderFilters,
@@ -19,7 +20,9 @@ import { WechatImportDialog } from "../sources/WechatImportDialog";
 import { ArticleTagEditor, ReaderArticleDetail, type UpdateState } from "./ArticleDetails";
 import { ReaderFilterPane } from "./ReaderFilters";
 
-const EMPTY_FILTERS: ReaderFilters = { q: "", source_id: "", group_id: "", tag_ids: "", is_read: "", is_starred: "" };
+const EMPTY_FILTERS: ReaderFilters = {
+  q: "", source_id: "", group_id: "", tag_ids: "", is_read: "", is_starred: "", dedupe_clusters: false,
+};
 const SORTS = [
   { value: "published_desc", label: "最近发布" },
   { value: "fetched_desc", label: "最近入库" },
@@ -61,6 +64,9 @@ function ArticleRow({ item, current, selected, disabled, toggle, onOpen, buttonR
         <span className="reader-chips">
           {!item.state.is_read && <Badge tone="info">未读</Badge>}
           {item.state.is_starred && <Badge>已收藏</Badge>}
+          {item.cluster && item.cluster.source_count > 1 && <Badge>
+            <Layers2 aria-hidden="true" />关联 {item.cluster.source_count} 个来源
+          </Badge>}
           {item.tags.map((tag) => <Badge key={tag.id}>{tag.name}</Badge>)}
         </span>
       </button>
@@ -89,6 +95,7 @@ export function ReaderPage({ user }: { user: User }) {
   const articleList = useRef<HTMLElement>(null);
   const detailScroll = useRef<HTMLElement>(null);
   const detailOpener = useRef<HTMLButtonElement>(null);
+  const relatedTarget = useRef<string | null>(null);
   const tagOpener = useRef<HTMLButtonElement>(null);
   const filterTrigger = useRef<HTMLButtonElement>(null);
 
@@ -139,6 +146,12 @@ export function ReaderPage({ user }: { user: User }) {
   useEffect(() => {
     detailScroll.current?.scrollTo({ top: 0 });
   }, [selectedArticle]);
+  useEffect(() => {
+    if (detail.data && relatedTarget.current === detail.data.id) {
+      relatedTarget.current = null;
+      detailScroll.current?.querySelector<HTMLElement>("[data-article-heading]")?.focus();
+    }
+  }, [detail.data]);
 
   function chooseArticle(id: string) {
     if (id) detailOpener.current = articleButtons.current.get(id) ?? null;
@@ -234,10 +247,11 @@ export function ReaderPage({ user }: { user: User }) {
     {detail.isError && <EmptyState icon={CircleAlert} title="无法加载文章详情" description={errorMessage(detail.error)}
       action={<Button variant="secondary" onClick={() => void detail.refetch()}>重试详情</Button>} />}
     {stateChange.error && stateChange.variables?.id === selectedArticle && <FormError message={errorMessage(stateChange.error)} />}
-    {detail.data && <ReaderArticleDetail key={detail.data.id} article={detail.data} updatingState={stateChange.isPending || batchChange.isPending}
+    {detail.data && <ReaderArticleDetail key={detail.data.id} user={user} article={detail.data} updatingState={stateChange.isPending || batchChange.isPending}
       onState={(values) => stateChange.mutate({ id: detail.data.id, values })}
       onEditTags={openEditor}
       onTags={(next) => updateTags(detail.data.id, next)}
+      onRelated={(id) => { relatedTarget.current = id; }}
       onTranslation={(translation) => updateArticle(detail.data.id, { translation })} />}
   </>;
 
@@ -271,9 +285,15 @@ export function ReaderPage({ user }: { user: User }) {
             <Select aria-label="文章排序" value={sort} onValueChange={(value) => { setSort(value as ArticleSort); pageState(1); }} options={SORTS} />
             <Button variant="ghost" onClick={reset} disabled={!filtered && !draft && sort === "published_desc"}>重置</Button>
             <Button variant="ghost" iconOnly aria-label="刷新文章" disabled={articles.isFetching} onClick={() => {
-              void articles.refetch(); if (selectedArticle) void detail.refetch();
+              void articles.refetch();
+              if (selectedArticle) {
+                void detail.refetch();
+                void client.invalidateQueries({ queryKey: [...clustersKey(user.id), "related"] });
+              }
             }}><RefreshCw aria-hidden="true" /></Button>
           </div>
+          <Checkbox label="合并近似重复" checked={filters.dedupe_clusters}
+            onCheckedChange={(checked) => changeFilters({ dedupe_clusters: checked === true })} />
         </form>
         {articles.isPending && <Skeleton label="正在加载文章…" />}
         {articles.isError && <EmptyState icon={CircleAlert} title="无法加载文章" description={errorMessage(articles.error)}
@@ -327,7 +347,7 @@ export function ReaderPage({ user }: { user: User }) {
       </section> : <Drawer className="reader-detail-drawer" open={!!selectedArticle}
         onOpenChange={(open) => { if (!open) chooseArticle(""); }} focusOnClose={() => detailOpener.current?.isConnected ? detailOpener.current : articleList.current}
         title="文章详情" description="阅读原文、摘要和全文译文。">
-        <div className="overlay-body reader-detail">{articlePanel}</div>
+        <section className="overlay-body reader-detail" ref={detailScroll} aria-label="正文与关联报道">{articlePanel}</section>
       </Drawer>}
     </div>
     {editor && detail.data?.id === editor && <ArticleTagEditor article={detail.data}

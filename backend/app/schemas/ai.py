@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from app.schemas.accounts import InputModel
 
-ModelTier = Literal["light", "reasoning"]
+ModelTier = Literal["light", "reasoning", "embedding"]
 TaskType = Literal[
     "enrich",
     "translate_full",
@@ -17,8 +17,10 @@ TaskType = Literal[
     "scraper_generate",
     "scraper_refine",
     "scraper_repair",
+    "embed",
 ]
 UsageStatus = Literal["ok", "error", "quota_blocked"]
+EmbeddingStatus = Literal["not_configured", "ok", "unsupported", "dimension_mismatch", "error"]
 ProviderName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
 ]
@@ -69,6 +71,13 @@ class LLMProviderView(BaseModel):
     is_default: bool
     is_enabled: bool
     updated_at: datetime
+
+
+class LLMProviderTestResult(BaseModel):
+    ok: bool
+    latency_ms: int
+    embedding_status: EmbeddingStatus
+    embedding_latency_ms: int | None = None
 
 
 class UsageTotals(BaseModel):

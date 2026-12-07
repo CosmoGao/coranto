@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.errors import AppError
 from app.models.accounts import User
@@ -11,7 +11,7 @@ from app.models.sources import Article, Source, Subscription
 from app.schemas.accounts import InputModel, Language
 from app.services.ai.language import locale_key, same_language
 from app.services.ai.provider import LLMClient, json_text
-from app.services.ai.queue import enqueue_ai
+from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.ai.translator import prepare_translation
 from app.services.source_service import article_scope
@@ -103,6 +103,7 @@ async def enrich(
         max_tokens=min(1300, client.provider.max_context_tokens // 3),
     )
     dispatch = False
+    dispatch_embedding = False
     async with quota.sessions() as db:
         row = await db.get(ArticleEnrichment, job_row.id)
         stored = await db.get(Article, article.id)
@@ -155,6 +156,20 @@ async def enrich(
                         raise
                     continue
                 may_translate = False
+        if client.provider.embedding_model:
+            dispatch_embedding = stored.embedding_status in {"pending", "skipped"}
+        else:
+            await db.execute(
+                update(Article)
+                .where(
+                    Article.id == article.id,
+                    Article.embedding_status == "pending",
+                    Article.embedding.is_(None),
+                )
+                .values(embedding_status="skipped", embedding_model=None)
+            )
         await db.commit()
+    if dispatch_embedding:
+        await enqueue_embeddings(redis, [article.id])
     if dispatch:
         await enqueue_ai(redis, "translate", [(article.id, job_row.target_lang)])
