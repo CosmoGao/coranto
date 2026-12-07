@@ -29,6 +29,11 @@ def public_target(url: httpx.URL) -> bool:
     return not sensitive_params(url)
 
 
+def origin(url: str | httpx.URL) -> tuple[str, bytes]:
+    parsed = httpx.URL(url)
+    return parsed.scheme, parsed.netloc
+
+
 def content_url(url: str, base: str | None = None) -> str:
     try:
         if len(url) <= 2048 and base is not None and not httpx.URL(url).is_absolute_url:
@@ -129,6 +134,8 @@ def credential_values(data: dict) -> list[str]:
         *data.get("cookies", {}).values(),
         *sensitive_params(data.get("feed_url", "")),
         *sensitive_params(data.get("site_url", "")),
+        *sensitive_params(data.get("entry_url", "")),
+        *data.get("redirect_secrets", []),
     ]
     for name, value in headers.items():
         if name.lower() == "authorization" and " " in value:

@@ -16,6 +16,7 @@ from app.schemas.ai import ModelTier, TaskType, UsagePage, UsageStatus, UsageVie
 from app.services.auth_service import usage_today
 
 RESERVATION_TTL = timedelta(seconds=45)
+STUDIO_TASKS = ("scraper_generate", "scraper_refine")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class Charge:
     user_id: UUID | None
     article_id: UUID | None = None
     report_id: UUID | None = None
+    source_id: UUID | None = None
 
     @property
     def scope(self) -> str:
@@ -106,6 +108,7 @@ class Quota:
                 model_name=charge.model_name,
                 article_id=charge.article_id,
                 report_id=charge.report_id,
+                source_id=charge.source_id,
                 status=status,
                 prompt_tokens=tokens.prompt,
                 completion_tokens=tokens.completion,
@@ -145,7 +148,8 @@ class Quota:
         while True:
             async with self.sessions() as db:
                 await self._lock(db, charge)
-                limit, used = await self._check(db, charge, estimate if charge.report_id else 0)
+                strict = charge.report_id is not None or charge.task_type in STUDIO_TASKS
+                limit, used = await self._check(db, charge, estimate if strict else 0)
                 if limit is None:
                     return None
                 now = datetime.now(UTC)

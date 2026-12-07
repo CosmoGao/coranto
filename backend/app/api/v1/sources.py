@@ -108,6 +108,8 @@ async def list_sources(
                     term, autoescape=True
                 ),
                 Source.feed_url.icontains(term, autoescape=True),
+                (Source.source_type == "ai_declarative")
+                & Source.site_url.icontains(term, autoescape=True),
             )
         )
     if source_type is not None:

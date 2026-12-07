@@ -8,6 +8,7 @@ dependencies = [
     "arq>=0.26,<0.28",
     "asyncpg>=0.30,<1",
     "cryptography>=45,<50",
+    "cssselect>=1.2,<2",
     "fastapi>=0.115,<1",
     "httpx>=0.28,<0.29",
     # 固定 HTTPX 传输使用的 TLS sni_hostname 扩展。
@@ -21,6 +22,7 @@ dependencies = [
     "feedparser>=6.0.12,<7",
     "trafilatura>=2,<3",
     "readability-lxml>=0.8.4,<1",
+    "regex>=2024.11.6",
     "markdownify>=1.2,<2",
     "markdown-it-py>=4,<5",
     "defusedxml>=0.7.1,<1",

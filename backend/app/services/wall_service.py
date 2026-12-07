@@ -23,7 +23,7 @@ from app.schemas.wall import (
     WallTrends,
 )
 from app.services.article_service import article_rows, item_view, list_item_fields, visible_articles
-from app.services.source_service import source_rows
+from app.services.source_service import FETCH_JOB_TYPES, source_rows
 from app.services.tag_service import article_tags
 
 HIGH_IMPORTANCE = 4
@@ -46,6 +46,8 @@ FETCH_MESSAGES = {
     "ARTICLE_UNAVAILABLE": "上游未返回可提取的正文。",
     "TOO_MANY_REDIRECTS": "采集地址重定向次数过多。",
     "RESPONSE_TOO_LARGE": "上游响应超过采集大小限制。",
+    "SPEC_INVALID": "抓取规范无效，请检查已启用的版本。",
+    "EXTRACTION_EMPTY": "页面未返回符合抓取规范的条目。",
 }
 
 
@@ -237,7 +239,7 @@ async def source_health(db: AsyncSession, user_id: UUID) -> list[SourceHealth]:
         select(JobRun.error_code)
         .where(
             JobRun.source_id == Source.id,
-            JobRun.job_type.in_(("fetch_rss", "fetch_search")),
+            JobRun.job_type.in_(FETCH_JOB_TYPES),
             JobRun.status == "failed",
         )
         .order_by(JobRun.created_at.desc(), JobRun.id.desc())

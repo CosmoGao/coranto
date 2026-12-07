@@ -24,7 +24,7 @@ export function Table({ label, caption, children }: { label: string; caption: st
 
 export function EmptyState({
   icon: Icon, title, description, action, heading = "h2",
-}: { icon: LucideIcon; title: string; description: string; action?: ReactNode; heading?: "h1" | "h2" }) {
+}: { icon: LucideIcon; title: string; description: string; action?: ReactNode; heading?: "h1" | "h2" | "h3" }) {
   const Heading = heading;
   return (
     <div className="empty-state">

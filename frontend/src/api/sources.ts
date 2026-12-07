@@ -1,6 +1,6 @@
-import { api } from "./client";
+import { api, ApiError } from "./client";
 
-export type SourceType = "rss" | "search";
+export type SourceType = "rss" | "search" | "ai_declarative";
 export type Health = "healthy" | "degraded" | "failing" | "paused";
 export type ProviderType = "searxng" | "tavily" | "brave";
 
@@ -68,7 +68,25 @@ export type FeedCandidate = {
 export const providerNames: Record<ProviderType, string> = {
   searxng: "SearXNG", tavily: "Tavily", brave: "Brave",
 };
-export const sourceNames: Record<SourceType, string> = { rss: "RSS / Atom", search: "网页搜索" };
+export const sourceNames: Record<SourceType, string> = {
+  rss: "RSS / Atom", search: "网页搜索", ai_declarative: "AI 声明式抓取器",
+};
+
+export function parseSourceCredentials(values: { headers: string; cookies: string }) {
+  const credentials: Record<string, Record<string, string>> = {};
+  for (const [key, raw] of Object.entries(values)) {
+    if (!raw.trim()) continue;
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (!value || typeof value !== "object" || Array.isArray(value)
+          || Object.values(value).some((item) => typeof item !== "string")) throw new Error();
+      credentials[key] = value as Record<string, string>;
+    } catch {
+      throw new ApiError(422, "VALIDATION_ERROR", "请检查凭据格式。", { [key]: "请输入键和值均为字符串的 JSON 对象。" });
+    }
+  }
+  return Object.keys(credentials).length ? credentials : undefined;
+}
 export const sourcesKey = (userId: string) => ["sources", userId] as const;
 export const groupQuery = (userId: string) => ({
   queryKey: [...sourcesKey(userId), "groups"],

@@ -13,9 +13,16 @@ from app.core.ssrf import SafeHttpClient
 from app.models.sources import Article, JobRun, Source
 from app.schemas.sources import SearchSourceConfig
 from app.services.ai.queue import AIQueueItem, enqueue_ai
+from app.services.ingest.declarative import invalid_spec, stored_spec
 from app.services.ingest.pipeline import Capture, capture_source, save_articles
+from app.services.scraper_studio_service import (
+    DECLARATIVE_TYPE,
+    active_spec_query,
+    cleanup_expired_studio_sessions,
+)
 from app.services.search_provider_service import adapter_for, enabled_provider
 from app.services.source_service import (
+    FETCH_JOB_TYPES,
     SOURCE_TYPES,
     health_for_failures,
     live_subscription,
@@ -38,6 +45,8 @@ FETCH_ERRORS = {
     "CREDENTIAL_UNAVAILABLE",
     "TOO_MANY_REDIRECTS",
     "RESPONSE_TOO_LARGE",
+    "SPEC_INVALID",
+    "EXTRACTION_EMPTY",
 }
 
 
@@ -45,14 +54,22 @@ def _active_sources():
     return (
         Source.source_type.in_(SOURCE_TYPES),
         Source.deleted_at.is_(None),
-        Source.health_status != "paused",
+        or_(
+            Source.health_status != "paused",
+            # 暂停源只有显式回滚才会写入一次验证的调度时间。
+            (Source.source_type == DECLARATIVE_TYPE) & Source.next_fetch_at.is_not(None),
+        ),
         or_(live_subscription(Source.id), Source.is_pinned_by_admin.is_(True)),
     )
 
 
-async def enqueue_fetch(redis: ArqRedis, source_id: UUID, *, manual=False) -> str:
+async def enqueue_fetch(
+    redis: ArqRedis, source_id: UUID, *, manual=False, spec_version: int | None = None
+) -> str:
     bucket = int(datetime.now(UTC).timestamp()) // 60
     job_id = f"fetch:{source_id}:{bucket}"
+    if spec_version is not None:
+        job_id = f"fetch:{source_id}:spec:{spec_version}"
     try:
         await redis.enqueue_job("fetch_source_job", str(source_id), manual, _job_id=job_id)
     except RedisError:
@@ -60,17 +77,19 @@ async def enqueue_fetch(redis: ArqRedis, source_id: UUID, *, manual=False) -> st
     return job_id
 
 
-async def enqueue_due(redis: ArqRedis, sources: list[Source]) -> None:
+async def enqueue_due(
+    redis: ArqRedis, sources: list[Source], *, spec_version: int | None = None
+) -> None:
     now = datetime.now(UTC)
     for source in sources:
         if (
-            source.health_status == "paused"
+            (source.health_status == "paused" and spec_version is None)
             or not source.next_fetch_at
             or source.next_fetch_at > now
         ):
             continue
         try:
-            await enqueue_fetch(redis, source.id)
+            await enqueue_fetch(redis, source.id, spec_version=spec_version)
         except AppError:
             # 已提交的到期记录由下次 Cron 扫描重新入队。
             break
@@ -89,6 +108,13 @@ async def poll_due_sources_cron(ctx) -> int:
     for source_id in due:
         await enqueue_fetch(ctx["redis"], source_id)
     return len(due)
+
+
+async def cleanup_expired_studio_sessions_cron(ctx) -> int:
+    async with ctx["sessions"]() as db:
+        count = await cleanup_expired_studio_sessions(db)
+        await db.commit()
+    return count
 
 
 async def _start(
@@ -121,7 +147,7 @@ async def _start(
         .where(
             JobRun.source_id == source_id,
             JobRun.status == "running",
-            JobRun.job_type.in_(("fetch_rss", "fetch_search")),
+            JobRun.job_type.in_(FETCH_JOB_TYPES),
         )
         .values(
             status="skipped",
@@ -149,6 +175,7 @@ async def _capture(ctx, source: Source) -> Capture:
     settings = ctx["settings"]
     credentials = source_credentials(source, settings)
     adapter = key = None
+    spec = None
     async with ctx["sessions"]() as db:
         existing_urls = set(
             await db.scalars(
@@ -160,7 +187,14 @@ async def _capture(ctx, source: Source) -> Capture:
             adapter, key = adapter_for(
                 await enabled_provider(db, config.search_provider_id), settings
             )
-    return await capture_source(source, credentials, existing_urls, SafeHttpClient(), adapter, key)
+        if source.source_type == DECLARATIVE_TYPE:
+            version = await db.scalar(active_spec_query(source.id))
+            if version is None:
+                raise invalid_spec()
+            spec = stored_spec(version.spec_json)
+    return await capture_source(
+        source, credentials, existing_urls, SafeHttpClient(), adapter, key, spec=spec
+    )
 
 
 async def _finish(
@@ -183,6 +217,7 @@ async def _finish(
 
     retry = None
     pending = []
+    verify_paused = source.health_status == "paused"
     interval = timedelta(minutes=source.fetch_interval_minutes)
     if error is not None:
         run.status = "failed"
@@ -194,7 +229,7 @@ async def _finish(
             interval = min(
                 timedelta(hours=6), interval * 2 ** min(source.consecutive_failures - 3, 6)
             )
-        if run.attempt <= len(RETRY_DELAYS):
+        if not verify_paused and run.attempt <= len(RETRY_DELAYS):
             retry = RETRY_DELAYS[run.attempt - 1]
     else:
         run.status = "skipped" if captured.not_modified else "succeeded"
@@ -209,6 +244,9 @@ async def _finish(
     source.next_fetch_at = now + (
         interval if retry is None else timedelta(seconds=retry) + RECOVERY_LEASE
     )
+    if verify_paused:
+        source.health_status = "paused"
+        source.next_fetch_at = None
     await db.commit()
     return retry, pending
 

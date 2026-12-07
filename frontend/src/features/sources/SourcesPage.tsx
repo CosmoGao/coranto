@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight,
-  Download, FolderOpen, Plus, Radio, Upload,
+  Download, FolderOpen, Plus, Radio, Sparkles, Upload,
 } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { Link } from "react-router";
@@ -16,13 +16,14 @@ import { Input, Select } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
 import { Card, EmptyState, FormError, Skeleton, Table } from "../../components/ui/Surfaces";
 import { PermissionPage } from "../WorkspacePages";
+import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 import { ArticleDrawer, GroupDialog, OpmlDialog, SubscriptionDialog } from "./SourceDialogs";
 import { SOURCE_HEALTH, SourceHealthBadge } from "./SourceHealthBadge";
 
 const DEFAULT_FILTERS = { q: "", group: "all", kind: "all", health: "all" };
 const SIZES = [20, 50, 100].map((size) => ({ value: String(size), label: size + " 条" }));
 type Sort = "created_desc" | "name_asc" | "name_desc";
-type Overlay = { mode: "import" | "export" | "groups" } | { mode: "preview" | "subscribe" | "leave"; source: Source };
+type Overlay = { mode: "import" | "export" | "groups" } | { mode: "preview" | "subscribe" | "leave" | "versions"; source: Source };
 
 function sourceLabel(source: Source) {
   return source.subscription.custom_title || source.title;
@@ -130,6 +131,8 @@ export function SourcesPage({ user }: { user: User }) {
             <Link to={"/sources/" + source.id + "/edit"} className="button" data-size="compact"
               data-variant="ghost" aria-label={"编辑 " + name}>编辑</Link>
           )}
+          {source.source_type === "ai_declarative" && <Button variant="ghost" size="compact"
+            aria-label={"版本历史 " + name} onClick={(event) => open(event, { mode: "versions", source })}>版本历史</Button>}
           <Button variant="ghost" size="compact" aria-label={"订阅设置 " + name}
             onClick={(event) => open(event, { mode: "subscribe", source })}>订阅设置</Button>
           <Button variant="text" size="compact" aria-label={"取消订阅 " + name}
@@ -172,6 +175,7 @@ export function SourcesPage({ user }: { user: User }) {
           <Button variant="secondary" onClick={(event) => open(event, { mode: "export" })}>
             <Download aria-hidden="true" />OPML 导出
           </Button>
+          <Link to="/sources/studio" className="button" data-variant="secondary"><Sparkles aria-hidden="true" />AI 抓取器工作室</Link>
           <Link to="/sources/new" ref={newAction} className="button" data-variant="primary"><Plus aria-hidden="true" />新增信息源</Link>
         </div>
       </header>
@@ -270,6 +274,8 @@ export function SourcesPage({ user }: { user: User }) {
         close={close} focusOnClose={focusOnClose} imported={() => { setPage(1); refresh(); }} />}
       {overlay?.mode === "groups" && <GroupDialog userId={user.id} close={close} focusOnClose={focusOnClose} />}
       {overlay?.mode === "preview" && <ArticleDrawer source={overlay.source} userId={user.id} close={close} focusOnClose={focusOnClose} />}
+      {overlay?.mode === "versions" && <SpecVersionsDrawer source={overlay.source} userId={user.id}
+        canRollback={overlay.source.visibility === "private" || user.role === "admin"} close={close} focusOnClose={focusOnClose} />}
       {overlay?.mode === "subscribe" && <SubscriptionDialog source={overlay.source} groups={groups.data ?? []}
         close={close} focusOnClose={focusOnClose} saved={() => { close(); refresh(); notify("订阅设置已保存"); }} />}
       {overlay?.mode === "leave" && <Dialog open focusOnClose={focusOnClose} focusOnOpen={() => cancel.current}

@@ -8,7 +8,7 @@ from pydantic.aliases import AliasChoices
 
 from app.core.ssrf import HOSTNAME, TRANSPORT_HEADERS
 
-SourceType = Literal["rss", "search"]
+SourceType = Literal["rss", "search", "ai_declarative"]
 Visibility = Literal["shared", "private"]
 Health = Literal["healthy", "degraded", "failing", "paused"]
 ProviderType = Literal["searxng", "tavily", "brave"]
@@ -83,7 +83,7 @@ class SearchSourceConfig(WriteModel):
 
 
 class SourceCreate(WriteModel):
-    source_type: SourceType
+    source_type: Literal["rss", "search"]
     visibility: Visibility = "shared"
     title: Title
     feed_url: Url | None = None
