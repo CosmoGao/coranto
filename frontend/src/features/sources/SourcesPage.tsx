@@ -211,7 +211,7 @@ function MySubscriptions({ user, activeTab }: { user: User; activeTab: boolean }
   const denied = list.error instanceof ApiError ? list.error.status : null;
   if (denied === 401 || denied === 403) return <PermissionPage sessionExpired={denied === 401} />;
   const filtered = Object.entries(filters).some(([name, value]) => value !== DEFAULT_FILTERS[name as keyof typeof filters]);
-  const SortIcon = { created_desc: ArrowUpDown, name_asc: ArrowUp, name_desc: ArrowDown }[sort];
+  const SortIcon = sort === "name_asc" ? ArrowUp : sort === "name_desc" ? ArrowDown : ArrowUpDown;
   const displayed = list.data?.items ?? [];
   const groupOptions = [
     { value: "all", label: "全部分组" },

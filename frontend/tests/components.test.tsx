@@ -1,9 +1,13 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { ReportStatus } from "../src/api/reports";
+import type { Health } from "../src/api/sources";
 import { Button } from "../src/components/ui/Button";
 import { Field, Input } from "../src/components/ui/Fields";
 import { FormError } from "../src/components/ui/Surfaces";
+import { ReportStatusBadge } from "../src/features/reports/ReportControls";
+import { SourceHealthBadge } from "../src/features/sources/SourceHealthBadge";
 
 describe("语义控件", () => {
   it("加载与禁用阻止鼠标和键盘重复触发", async () => {
@@ -45,4 +49,17 @@ describe("语义控件", () => {
     rerender(<FormError message="请检查输入。" />);
     expect(screen.getByRole("alert")).toHaveFocus();
   });
+});
+
+it.each(["future_status", "__proto__", null])("报告与信息源收到未知状态 %s 时显示中性图标", (status) => {
+  render(<>
+    <ReportStatusBadge status={status as ReportStatus} />
+    <SourceHealthBadge status={status as Health} />
+  </>);
+  const badges = screen.getAllByText("状态未知");
+  expect(badges).toHaveLength(2);
+  for (const badge of badges) {
+    expect(badge).toHaveAttribute("data-tone", "neutral");
+    expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  }
 });

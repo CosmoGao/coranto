@@ -217,7 +217,7 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 )
 ```
 
-Store the logical backup and both volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of the Backend/Worker, Web, and Sandbox images and run `docker compose up -d --wait`. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying each migration from `v0.1.1` (`0003_reports`) through `0013_phase4_team_sharing`. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+Store the logical backup and both volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of the Backend/Worker, Web, and Sandbox images and run `docker compose up -d --wait`. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying each migration from `v0.1.1` (`0003_reports`) through `0014_llm_provider_thinking_config`. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### Rollback
 
