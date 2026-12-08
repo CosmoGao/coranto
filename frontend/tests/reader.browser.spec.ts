@@ -44,6 +44,48 @@ async function checkLayout(page: Page, longReader = false) {
   }
 }
 
+async function desktopReaderGeometry(page: Page, parallel: boolean) {
+  const geometry = await page.evaluate((bilingual) => {
+    const main = document.querySelector("main")!;
+    const reader = main.querySelector(".reader-page")!;
+    const detail = reader.querySelector<HTMLElement>(".reader-detail")!;
+    const text = Array.from(detail.querySelectorAll(bilingual
+      ? ".reader-segment:first-child .article-markdown"
+      : ".reader-content > div:last-child .article-markdown"));
+    const detailBox = detail.getBoundingClientRect();
+    const tokens = getComputedStyle(detail);
+    return {
+      viewport: [innerWidth, innerHeight],
+      theme: document.documentElement.dataset.theme,
+      mode: bilingual ? "双语" : "单栏",
+      mainRight: main.getBoundingClientRect().right,
+      pageRight: reader.getBoundingClientRect().right,
+      panelRight: detailBox.right,
+      panelLeft: detailBox.left,
+      panelBackground: tokens.backgroundColor,
+      panelScrollWidth: detail.scrollWidth,
+      panelClientWidth: detail.clientWidth,
+      lineWidthCap: parseFloat(tokens.getPropertyValue("--form-max")),
+      text: text.map((element) => {
+        const { left, right, width } = element.getBoundingClientRect();
+        return { left, right, width, client: element.clientWidth, scroll: element.scrollWidth };
+      }),
+    };
+  }, parallel);
+  expect(geometry.pageRight).toBeCloseTo(geometry.mainRight);
+  expect(geometry.panelRight).toBeCloseTo(geometry.mainRight);
+  expect(geometry.panelScrollWidth).toBeLessThanOrEqual(geometry.panelClientWidth + 1);
+  expect(geometry.text).toHaveLength(parallel ? 2 : 1);
+  for (const column of geometry.text) {
+    expect(column.width).toBeGreaterThan(0);
+    expect(column.width).toBeLessThanOrEqual(geometry.lineWidthCap);
+    expect(column.left).toBeGreaterThan(geometry.panelLeft);
+    expect(column.right).toBeLessThan(geometry.panelRight);
+    expect(column.scroll).toBeLessThanOrEqual(column.client + 1);
+  }
+  return geometry;
+}
+
 async function selectOption(page: Page, label: string, value: string) {
   await page.getByRole("combobox", { name: label }).click();
   await page.getByRole("option", { name: value, exact: true }).click();
@@ -115,8 +157,8 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   await page.getByRole("button", { name: "新建模型服务" }).click();
   await page.getByLabel("名称").fill("本地模型验收");
   await page.getByLabel("API Base URL").fill(process.env.CORANTO_E2E_LLM_URL!);
-  await page.getByLabel("轻量模型").fill("fixture-light");
-  await page.getByLabel("推理模型").fill("fixture-reasoning");
+  await page.getByRole("textbox", { name: "轻量模型", exact: true }).fill("fixture-light");
+  await page.getByRole("textbox", { name: "推理模型", exact: true }).fill("fixture-reasoning");
   await page.getByLabel("API Key").fill(FIXTURE);
   await page.getByRole("checkbox", { name: "设为全局默认" }).check();
   await page.getByRole("button", { name: "保存模型服务" }).click();
@@ -216,7 +258,7 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
 
   await list.getByRole("checkbox", { name: /选择 观测台现场笔记 02/ }).check();
   await list.getByRole("button", { name: "应用到已选" }).click();
-  await expect(page.getByText("已更新 1 篇文章")).toBeVisible();
+  await expect(page.getByText("已更新 1 篇文章", { exact: true })).toBeVisible();
   await search.fill("无匹配搜索项");
   await search.press("Enter");
   await expect(list.getByText("没有匹配的文章")).toBeVisible();
@@ -234,20 +276,29 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   await list.getByRole("button", { name: "重试", exact: true }).click();
   await expect(list.getByText("共 25 篇")).toBeVisible();
 
+  const desktop = [];
   for (const theme of ["light", "dark"] as const) {
     const response = await page.request.patch("/api/v1/auth/me/preferences", {
       data: { theme_preference: theme }, headers: origin,
     });
     expect(response.ok()).toBe(true);
-    for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 800]]) {
+    for (const [width, height] of [[1440, 900], [1920, 1080], [1024, 768], [768, 1024], [390, 844], [320, 800]]) {
       await page.setViewportSize({ width, height });
       await page.goto(width >= 1200 ? articlePath : "/reader");
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(list.getByText("共 25 篇")).toBeVisible();
       await checkLayout(page, true);
       if (width >= 1200) {
-        await detail.getByRole("button", { name: "双语对照", exact: true }).click();
-        await detail.getByRole("button", { name: "原文", exact: true }).click();
+        for (const [label, parallel] of [["原文", false], ["双语对照", true]] as const) {
+          await detail.getByRole("button", { name: label, exact: true }).click();
+          const name = `desktop-${theme}-${width}-${parallel ? "parallel" : "original"}`;
+          const geometry = await desktopReaderGeometry(page, parallel);
+          if (parallel && width === 1920) {
+            expect(geometry.text.reduce((sum, column) => sum + column.width, 0)).toBeGreaterThan(geometry.lineWidthCap);
+          }
+          await photo(page, info, name);
+          desktop.push({ ...geometry, screenshot: name + ".png" });
+        }
       }
       await photo(page, info, "reader-" + theme + "-" + width);
       if (width === 1440) await scan(page);
@@ -307,5 +358,7 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
       if (width === 1440 || width === 390) await scan(page);
     }
   }
+  expect(desktop).toHaveLength(8);
+  await writeFile(info.outputPath("reader-desktop-geometry.json"), JSON.stringify(desktop, null, 2));
   await nativeZoom(page, baseURL!, articlePath, info);
 });

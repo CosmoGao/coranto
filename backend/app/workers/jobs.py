@@ -24,13 +24,13 @@ from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
 from app.services.report_service import (
     GENERATION_TIMEOUT,
-    WORKER_REPORT_TRIGGERS,
     claim_report,
     enqueue_report_generation,
-    error_report,
+    expire_reports,
     report_job_id,
+    worker_report,
 )
-from app.services.report_stream import report_events
+from app.services.report_stream import run_report_generation
 from app.services.scraper_studio_service import (
     active_spec_query,
     cleanup_expired_studio_sessions,
@@ -77,61 +77,57 @@ FETCH_ERRORS = {
 
 async def recover_pending_reports_cron(ctx) -> None:
     async with ctx["sessions"]() as db:
-        ids = list(
-            await db.scalars(
-                select(Report.id)
-                .where(Report.trigger_mode.in_(WORKER_REPORT_TRIGGERS), Report.status == "pending")
-                .order_by(Report.created_at, Report.id)
-                .limit(50)
-            )
+        await expire_reports(db)
+        pending = await db.execute(
+            select(Report.id, Report.generation_attempt)
+            .where(worker_report(), Report.status == "pending")
+            .order_by(Report.created_at, Report.id)
+            .limit(50)
         )
-    for report_id in ids:
-        await enqueue_report_generation(ctx["redis"], report_id)
+        await db.commit()
+    for report_id, attempt in pending:
+        await enqueue_report_generation(ctx["redis"], report_id, attempt)
 
 
-async def generate_report_job(ctx, report_id: str) -> None:
+async def generate_report_job(ctx, report_id: str, attempt: int = 1) -> None:
     report_uuid = UUID(report_id)
     sessions, settings = ctx["sessions"], ctx["settings"]
     started = datetime.now(UTC)
     async with sessions() as db:
-        result = (
-            await db.execute(
-                select(Report, User)
-                .join(User, User.id == Report.user_id)
-                .where(
-                    Report.id == report_uuid,
-                    Report.trigger_mode.in_(WORKER_REPORT_TRIGGERS),
-                    Report.status == "pending",
-                )
-                .with_for_update(of=Report)
+        user = await db.scalar(
+            select(User)
+            .join(Report, Report.user_id == User.id)
+            .where(
+                Report.id == report_uuid,
+                worker_report(),
+                Report.generation_attempt == attempt,
+                Report.status == "pending",
             )
-        ).one_or_none()
-        if result is None:
+        )
+        if user is None:
             return
-        report, user = result
-        generation = None
-        if user.is_active:
-            report, citations, generation = await claim_report(
-                db, user, report_uuid, settings, Quota(sessions, settings), allow_automated=True
-            )
-        else:
-            error_report(report, "USER_INACTIVE", "报告所属账号已停用。")
-            await db.commit()
-    if generation is not None:
-        # 复用流式成稿与取消处理，异步任务仅持久化最终结果。
-        async for _ in report_events(sessions, ctx["redis"], report, citations, generation):
-            pass
+        claimed = await claim_report(
+            db, user, report_uuid, settings, Quota(sessions, settings), attempt
+        )
+    if claimed is None:
+        return
+    report, generation = claimed
+    final = (
+        await run_report_generation(sessions, ctx["redis"], report, generation)
+        if generation
+        else report
+    )
+    if final is None:
+        return
 
     async with sessions() as db:
-        final = await db.get(Report, report_uuid)
-        if final is None:
-            return
         finished = datetime.now(UTC)
         status = {"completed": "succeeded", "cancelled": "skipped"}.get(final.status, "failed")
         db.add(
             JobRun(
                 job_type="generate_report",
-                idempotency_key=report_job_id(report_uuid),
+                idempotency_key=report_job_id(report_uuid, attempt),
+                attempt=attempt,
                 user_id=final.user_id,
                 status=status,
                 error_code=final.error_code,

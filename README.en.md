@@ -158,6 +158,7 @@ Chromium runs in an isolated, read-only container as UID/GID `10001`. Its loopba
 2. Open Selection and Reports. Combine required, optional, and excluded tags with date, source, keyword, and reading-state filters. Add selected results to the same basket across searches. The basket persists per account and defaults to 200 articles. Set `CORANTO_BASKET_LIMIT` to change the limit.
 3. Choose a prompt template and optionally add instructions, or generate using instructions alone. Reports with more than 15 articles or material over the context budget automatically summarize batches and synthesize the full set. You can see progress and cancel generation.
 4. Open an inline citation such as `[1]` to inspect its title, source, and summary and jump to the article. Report History preserves the original template and article snapshots. Citations and Markdown exports stay available after an article is removed.
+5. The worker keeps generating while you navigate away, reload, or briefly go offline. Return to the workbench or open the same report to resume watching its progress. For a failed or cancelled report, choose Retry Generation in the preview, report details, or Report History to reuse the original articles, template, and instructions.
 
 ## Configure Scheduled Briefings and Delivery
 

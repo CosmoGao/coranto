@@ -375,6 +375,7 @@ class LLMClient:
         tier: ModelTier = "light",
         report_id: UUID | None = None,
         source_id: UUID | None = None,
+        report_attempt: int | None = None,
     ) -> Charge:
         model = {
             "light": self.provider.light_model,
@@ -384,7 +385,15 @@ class LLMClient:
         if model is None:
             raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未配置向量模型。")
         return Charge(
-            self.provider.id, model, task, tier, user_id, article_id, report_id, source_id
+            self.provider.id,
+            model,
+            task,
+            tier,
+            user_id,
+            article_id,
+            report_id,
+            source_id,
+            report_attempt,
         )
 
     def _headers(self) -> dict[str, str] | None:

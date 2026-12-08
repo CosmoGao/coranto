@@ -3,11 +3,11 @@ import { ArrowLeft } from "lucide-react";
 import { Link, useParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { ApiError } from "../../api/client";
-import { reportOrigin, reportQuery } from "../../api/reports";
+import { canRetryReport, isReportActive, reportOrigin, reportQuery } from "../../api/reports";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { Badge, Card, FormError, Skeleton } from "../../components/ui/Surfaces";
-import { ExportReport, ReportReadError, ReportStatusBadge, strategyLabel } from "./ReportControls";
+import { ExportReport, ReportReadError, ReportStatusBadge, RetryReport, strategyLabel } from "./ReportControls";
 import { ReportDeliveries } from "./ReportDeliveries";
 import { LivePreview } from "./ReportGenerator";
 import { ReportMarkdown } from "./ReportMarkdown";
@@ -24,9 +24,10 @@ export function ReportDetail({ user }: { user: User }) {
 function ReportDetailView({ user, id }: { user: User; id: string }) {
   const query = useQuery({
     ...reportQuery(user.id, id),
-    refetchInterval: ({ state }) => state.data?.status === "pending" || state.data?.status === "streaming" ? 3500 : false,
+    refetchInterval: ({ state }) => isReportActive(state.data?.status) ? 3500 : false,
   });
-  const generation = useReportGeneration(user.id);
+  const active = isReportActive(query.data?.status);
+  const generation = useReportGeneration(user.id, active ? id : undefined);
   const back = <Link to={reportHistory} className="report-back"><ArrowLeft aria-hidden="true" />返回历史报告</Link>;
   if (!query.data) return <div className="report-page">
     {back}<h1>报告详情</h1>
@@ -38,18 +39,16 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
 
   const report = query.data;
   const origin = reportOrigin(report.trigger_mode);
-  const active = report.status === "pending" || report.status === "streaming";
   return <div className="report-page report-detail">
     {back}
     <header className="page-header">
       <h1>{report.title}</h1>
-      {report.status === "completed" ? <ExportReport id={id} /> : active && !origin && <div className="report-actions">
-        <Button loading={generation.busy} loadingLabel="正在连接…" onClick={() => void generation.connect(id)}>
-          {report.status === "pending" ? "继续生成" : "连接生成进度"}
-        </Button>
-        {generation.busy && generation.live.id && <Button variant="secondary" loading={generation.cancelling}
-          loadingLabel="正在取消…" onClick={() => void generation.cancel()}>取消生成</Button>}
-      </div>}
+      <div className="report-actions">
+        {report.status === "completed" && <ExportReport id={id} />}
+        {canRetryReport(report.status) && <RetryReport userId={user.id} report={report} />}
+        {active && generation.live.attempt && <Button variant="secondary" loading={generation.cancelling}
+          loadingLabel="正在取消…" onClick={generation.cancel}>取消生成</Button>}
+      </div>
     </header>
     <Card className="report-block">
       <h2>报告信息</h2>
@@ -66,14 +65,14 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
         <div className="report-meta-wide"><dt>临时追加要求</dt><dd>{report.extra_instructions || "—"}</dd></div>
       </dl>
       {report.error_message && <p role="status" className={report.status === "failed" ? "field-error" : "muted"}>{report.error_message}</p>}
-      <FormError message={generation.cancelError || undefined} />
+      <FormError message={generation.cancelError} />
     </Card>
     {report.status === "completed" ? <Card className="report-block report-reading">
       <h2>报告正文</h2>
       <ReportMarkdown markdown={report.content_markdown} citations={report.citations} />
       {report.invalid_citations_stripped > 0 &&
         <p className="muted">{"已移除 " + report.invalid_citations_stripped + " 处越界或无效引用。"}</p>}
-    </Card> : generation.live.status !== "idle" && <Card className="report-block"><LivePreview generation={generation} /></Card>}
+    </Card> : active && <Card className="report-block"><LivePreview generation={generation} userId={user.id} /></Card>}
     {report.status === "completed" && <ReportDeliveries userId={user.id} reportId={id} />}
     <Card className="report-block">
       <h2>参考文献</h2>

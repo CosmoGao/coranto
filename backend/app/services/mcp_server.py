@@ -35,7 +35,7 @@ from app.services import article_service, clustering_service, report_service, ta
 from app.services.ai.language import locale_key
 from app.services.ai.quota import Quota
 from app.services.ai.translator import get_translation
-from app.services.report_stream import report_events
+from app.services.report_stream import run_report_generation
 from app.services.search_service import search_articles
 from app.services.source_service import article_counts, filtered_source_rows
 
@@ -254,15 +254,13 @@ async def _generate(ctx: CallContext, args: GenerateArgs):
         await report_service.enqueue_report_generation(ctx.state.redis, created.id)
         return {"report_id": str(created.id), "status": created.status}
     # 创建和认领先在同一事务内完成，避免 Worker 抢占同步成稿。
-    report, citations, generation = await report_service.claim_report(
-        ctx.db, ctx.user, created.id, settings, quota, allow_automated=True
-    )
-    async for _ in report_events(
-        ctx.state.sessions, ctx.state.redis, report, citations, generation
-    ):
-        pass
+    claimed = await report_service.claim_report(ctx.db, ctx.user, created.id, settings, quota)
+    if claimed is not None:
+        report, generation = claimed
+        if generation:
+            await run_report_generation(ctx.state.sessions, ctx.state.redis, report, generation)
     async with ctx.state.sessions() as db:
-        result = await report_service.report_detail(db, ctx.user.id, report.id)
+        result = await report_service.report_detail(db, ctx.user.id, created.id)
     if result.status != "completed":
         raise AppError(500, result.error_code or "REPORT_FAILED", "报告未能完成。")
     return result

@@ -293,11 +293,12 @@ async def _map_batches(
     llm: LLMClient,
     user_id: UUID,
     report_id: UUID,
+    report_attempt: int,
     batches: list[MapBatch],
     emit: Emit,
 ) -> list[MapSummary]:
     slots = asyncio.Semaphore(MAP_CONCURRENCY)
-    charge = llm.charge("report_map", user_id, report_id=report_id)
+    charge = llm.charge("report_map", user_id, report_id=report_id, report_attempt=report_attempt)
     completed = 0
 
     async def map_one(batch: MapBatch) -> MapSummary:
@@ -368,6 +369,8 @@ async def synthesize(
     plan: ReportPlan,
     articles: list[Material],
     emit: Emit,
+    *,
+    report_attempt: int,
 ) -> tuple[str, int]:
     if plan.direct:
         messages = plan.direct
@@ -382,12 +385,14 @@ async def synthesize(
                 "message": f"正在分层提炼 0/{len(plan.batches)} 批素材。",
             },
         )
-        summaries = await _map_batches(llm, user_id, report_id, plan.batches, emit)
+        summaries = await _map_batches(llm, user_id, report_id, report_attempt, plan.batches, emit)
         messages = await asyncio.to_thread(_reduce, plan, summaries, articles)
         await emit("progress", {"stage": "reduce", "message": "正在综合全部批次并生成报告。"})
         task = "report_reduce"
 
-    charge = llm.charge(task, user_id, tier="reasoning", report_id=report_id)
+    charge = llm.charge(
+        task, user_id, tier="reasoning", report_id=report_id, report_attempt=report_attempt
+    )
     fragments = []
     async for text in llm.stream_text(
         charge, messages, prompt_estimate=message_tokens(messages), max_tokens=plan.output_tokens

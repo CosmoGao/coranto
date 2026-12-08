@@ -25,7 +25,7 @@ const article: ArticleDetail = {
 };
 const report: Report = {
   id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", title: "观测站简报", template_name: "观测日报",
-  status: "completed", synthesis_strategy: "direct", article_count: 1, created_at: time, completed_at: time,
+  status: "completed", generation_attempt: 1, synthesis_strategy: "direct", article_count: 1, created_at: time, completed_at: time,
   template_id: null, extra_instructions: null, filter_snapshot: {}, content_markdown: markdown,
   citations, model_used: "测试模型", prompt_tokens: 100, completion_tokens: 50, invalid_citations_stripped: 0,
   error_code: null, error_message: null,

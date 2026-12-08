@@ -1,7 +1,8 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, CircleAlert, CircleHelp, XCircle, CircleCheck, LoaderCircle, Clock, Download } from "lucide-react";
 import { useRef, type ReactNode } from "react";
-import { errorMessage } from "../../api/client";
-import { downloadHref, type ReportStatus, type Strategy } from "../../api/reports";
+import { ApiError, errorMessage } from "../../api/client";
+import { downloadHref, reportsKey, retryReport, type ReportAttempt, type ReportStatus, type Strategy } from "../../api/reports";
 import { Button } from "../../components/ui/Button";
 import { Select } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
@@ -28,6 +29,29 @@ export function ExportReport({ id, compact = false }: { id: string; compact?: bo
     data-size={compact ? "compact" : undefined} href={downloadHref(id)} download>
     <span className="button-content"><Download aria-hidden="true" />{compact ? "导出" : "导出 Markdown"}</span>
   </a>;
+}
+
+export function RetryReport({ userId, report, compact = false, onRetried }: {
+  userId: string; report: ReportAttempt; compact?: boolean; onRetried?: (id: string) => void;
+}) {
+  const cache = useQueryClient();
+  const refreshReports = () => { void cache.invalidateQueries({ queryKey: reportsKey(userId) }); };
+  const retry = useMutation({
+    mutationFn: retryReport,
+    networkMode: "always",
+    onSuccess: (created) => {
+      refreshReports();
+      onRetried?.(created.id);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) refreshReports();
+    },
+  });
+  return <>
+    <Button variant={compact ? "ghost" : "secondary"} size={compact ? "compact" : undefined}
+      loading={retry.isPending} loadingLabel="正在重试…" onClick={() => retry.mutate(report)}>重试生成</Button>
+    <FormError message={retry.isError ? errorMessage(retry.error) : undefined} />
+  </>;
 }
 
 export function ReportPagination({ label, unit, page, size, total, hasNext, updating, onPage, onSize }: {

@@ -180,9 +180,9 @@ curl --fail-with-body -X POST \
   "$CORANTO_URL/api/v1/reports"
 ```
 
-`POST /reports` 返回 `201`，响应含 `id`、`status`、`synthesis_strategy`（`direct` 或 `map_reduce`）和以编号为键的 `citations`。引用条目含 `article_id`、`title`、`source_name`、`original_url` 等可核验字段。`async` 由 Worker 生成，报告归档标记为 `trigger_mode=api`。如队列短暂不可用，Worker 会补投递持久化的 `pending` 报告。
+`POST /reports` 返回 `201`，响应含 `id`、`status`、`generation_attempt`（初始为 1）、`synthesis_strategy`（`direct` 或 `map_reduce`）和以编号为键的 `citations`。引用条目含 `article_id`、`title`、`source_name`、`original_url` 等可核验字段。默认的 `stream` 和显式的 `async` 都由 Worker 成稿，后者的归档标记为 `trigger_mode=api`。如队列短暂不可用，Worker 会补投递持久化的 `pending` 报告。
 
-异步客户端轮询 `GET /reports/{id}`，可逐步拉长间隔。`pending` 和 `streaming` 表示仍在处理，`completed` 后读取 `content_markdown` 和 `citations` 或下载 Markdown。`failed` 和 `cancelled` 是终态，可读取 `error_code` 和 `error_message`。`stream` 为默认执行方式，通过 `GET /reports/{id}/stream` 驱动成稿。
+客户端可通过 `GET /reports/{id}/stream` 订阅进度，或轮询 `GET /reports/{id}`。`pending` 和 `streaming` 表示仍在处理，`completed` 后可读取 `content_markdown` 和 `citations` 或下载 Markdown。`failed` 和 `cancelled` 的详情包含 `error_code` 和 `error_message`，可按当前 `generation_attempt` 发起新一轮生成。
 
 | 方法和路径 | 请求及结果 |
 | --- | --- |
@@ -191,7 +191,8 @@ curl --fail-with-body -X POST \
 | `POST /report-templates/{id}/fork` | 使用 `write:reports` 将系统或共享模板派生为调用者的私有模板，返回 `201` |
 | `GET /reports?page=1&page_size=20`、`GET /reports/{id}` | 本人的概览分页或正文、引用、模板快照和用量详情 |
 | `GET /reports/{id}/stream` | `write:reports`，返回 SSE，详见下文 |
-| `POST /reports/{id}/cancel` | 取消报告，返回 `{"status":"cancelled"}` |
+| `POST /reports/{id}/cancel?generation_attempt=1` | 使用 `write:reports` 取消本轮，返回 `{"status":"cancelled"}`。查询参数缺省时指第一轮 |
+| `POST /reports/{id}/retry` | 使用 `write:reports` 为本人的失败或已取消报告重试，传 `{"generation_attempt":1}` 指明待重试的轮次。成功返回 `202`、相同报告 ID 和新的 `generation_attempt`。状态或轮次过期返回 `409`，个人配额不足返回 `429` |
 | `GET /reports/{id}/export?format=markdown` | 完成后下载 `text/markdown`，附带原文参考文献 |
 | `DELETE /reports/{id}` | 删除非生成中的报告，返回 `204` |
 | `GET /report-schedules`、`GET /report-schedules/{id}`、`GET /report-schedules/{id}/runs` | 计划、详情和运行记录 |
@@ -209,7 +210,7 @@ curl --fail-with-body -X POST \
 
 ```text
 event: meta
-data: {"report_id":"...","synthesis_strategy":"direct","article_count":1,"citations":{"1":{"article_id":"...","title":"发布日志","original_url":"https://example.org/news"}}}
+data: {"report_id":"...","generation_attempt":1,"status":"streaming","synthesis_strategy":"direct","article_count":1,"citations":{"1":{"article_id":"...","title":"发布日志","original_url":"https://example.org/news"}}}
 
 event: delta
 data: {"text":"## 进展\n\n发布了首批公开数据 [1]。"}
@@ -217,10 +218,10 @@ data: {"text":"## 进展\n\n发布了首批公开数据 [1]。"}
 : ping
 
 event: done
-data: {"report_id":"...","status":"completed","prompt_tokens":53,"completion_tokens":19,"invalid_citations_stripped":0}
+data: {"report_id":"...","generation_attempt":1,"status":"completed","prompt_tokens":53,"completion_tokens":19,"invalid_citations_stripped":0,"content_markdown":"## 进展\n\n发布了首批公开数据 [1]。"}
 ```
 
-`meta` 提供选材和引用。分层成稿时用 `progress` 报告 `stage`（`map` 或 `reduce`）、`message` 和适用的批次计数。按顺序拼接 `delta.text`。`done` 表示报告已归档，`error` 携带 `code` 和 `message`。已完成报告重连时会重放全文。观察异步报告时可收到心跳和终态，生成由 Worker 完成。
+`meta` 提供生成轮次、状态和引用。分层成稿时，`progress` 报告 `stage`（`map` 或 `reduce`）、`message` 和适用的批次计数。每次连接从头接收当前可用的预览，在该连接内按顺序拼接 `delta.text`。`done.content_markdown` 提供已归档的完整正文，可替换预览。`error` 携带 `code` 和 `message`。连接期间可收到 SSE 注释心跳，断开连接后 Worker 会继续成稿。
 
 ## 原生 MCP 接入
 

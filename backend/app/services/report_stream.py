@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from time import monotonic
@@ -9,7 +10,6 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.errors import AppError
 from app.models.reports import Report
 from app.schemas.reports import CitationView
 from app.services.ai.provider import json_text
@@ -18,41 +18,105 @@ from app.services.report_service import (
     GENERATION_TIMEOUT,
     Generation,
     generate_report,
-    get_report,
     report_query,
     settle_report,
 )
 
 HEARTBEAT_SECONDS = 10
-POLL_SECONDS = 1
+POLL_SECONDS = 0.35
+PREVIEW_TTL_SECONDS = GENERATION_TIMEOUT + 60
+MAX_PREVIEW_CHARS = 64 * 1024
 
 
-def cancel_key(report_id: UUID) -> str:
-    return f"coranto:reports:cancel:{report_id}"
+def preview_key(report_id: UUID, attempt: int) -> str:
+    return f"coranto:reports:preview:{report_id}:{attempt}"
 
 
-async def signal_cancel(redis: Redis, report_id: UUID) -> None:
-    # Redis 暂不可用时，流仍会检查数据库里已经提交的取消状态。
+def cancel_key(report_id: UUID, attempt: int) -> str:
+    key = f"coranto:reports:cancel:{report_id}"
+    return key if attempt == 1 else f"{key}:{attempt}"
+
+
+async def signal_cancel(redis: Redis, report_id: UUID, attempt: int) -> None:
+    # Worker 同时检查已提交的数据库状态，Redis 暂不可用时仍能取消。
     with suppress(RedisError):
-        await redis.set(cancel_key(report_id), "1", ex=GENERATION_TIMEOUT + 60)
+        await redis.set(cancel_key(report_id, attempt), "1", ex=PREVIEW_TTL_SECONDS)
+
+
+async def run_report_generation(
+    sessions: async_sessionmaker[AsyncSession], redis: Redis, report: Report, generation: Generation
+) -> Report | None:
+    report_id, user_id, attempt = report.id, report.user_id, report.generation_attempt
+    key = preview_key(report_id, attempt)
+    markdown = ""
+    progress = {}
+
+    async def emit(event: str, payload: dict) -> None:
+        nonlocal markdown
+        if event == "progress":
+            progress[payload["stage"]] = payload
+        elif len(markdown) < MAX_PREVIEW_CHARS:
+            markdown += payload["text"][: MAX_PREVIEW_CHARS - len(markdown)]
+        else:
+            return
+        with suppress(RedisError):
+            await redis.set(
+                key, json_text({"markdown": markdown, "progress": progress}), ex=PREVIEW_TTL_SECONDS
+            )
+
+    async def still_running() -> bool:
+        with suppress(RedisError):
+            if await redis.exists(cancel_key(report_id, attempt)):
+                return False
+        async with sessions() as db:
+            return bool(
+                await db.scalar(
+                    report_query(user_id, report_id)
+                    .where(Report.generation_attempt == attempt, Report.status == "streaming")
+                    .with_only_columns(Report.id)
+                )
+            )
+
+    producer = None
+    settled = False
+    try:
+        if await still_running():
+            producer = asyncio.create_task(generate_report(sessions, report, generation, emit))
+            while True:
+                done, _ = await asyncio.wait({producer}, timeout=POLL_SECONDS)
+                if done:
+                    final = producer.result()
+                    settled = True
+                    return final
+                if not await still_running():
+                    break
+    finally:
+        if not settled:
+            with CancelScope(shield=True):
+                if producer is not None:
+                    producer.cancel()
+                    await asyncio.gather(producer, return_exceptions=True)
+                async with sessions() as db:
+                    final = await settle_report(db, user_id, report_id, attempt)
+    return final
 
 
 def _event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json_text(data)}\n\n"
 
 
-def _terminal(report: Report | None) -> str:
-    if report is None:
-        return _event("error", {"code": "NOT_FOUND", "message": "找不到指定报告。"})
+def _terminal(report: Report) -> str:
     if report.status == "completed":
         return _event(
             "done",
             {
                 "report_id": str(report.id),
+                "generation_attempt": report.generation_attempt,
                 "status": report.status,
                 "prompt_tokens": report.prompt_tokens,
                 "completion_tokens": report.completion_tokens,
                 "invalid_citations_stripped": report.invalid_citations_stripped,
+                "content_markdown": report.content_markdown,
             },
         )
     return _event(
@@ -64,85 +128,12 @@ def _terminal(report: Report | None) -> str:
     )
 
 
-async def _observe(
-    sessions: async_sessionmaker[AsyncSession], report: Report
-) -> AsyncIterator[str]:
-    next_ping = monotonic() + HEARTBEAT_SECONDS
-    user_id, report_id = report.user_id, report.id
-    while report.status not in FINAL_STATES:
-        await asyncio.sleep(POLL_SECONDS)
-        try:
-            async with sessions() as db:
-                report = await get_report(db, user_id, report_id)
-                await db.commit()
-        except AppError:
-            yield _terminal(None)
-            return
-        if report.status not in FINAL_STATES and monotonic() >= next_ping:
-            yield ": ping\n\n"
-            next_ping = monotonic() + HEARTBEAT_SECONDS
-    if report.status == "completed":
-        yield _event("delta", {"text": report.content_markdown})
-    yield _terminal(report)
-
-
-async def _generate(
-    sessions: async_sessionmaker[AsyncSession], redis: Redis, report: Report, generation: Generation
-) -> AsyncIterator[str]:
-    queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=32)
-
-    async def emit(event: str, payload: dict) -> None:
-        await queue.put((event, payload))
-
-    async def cancelled() -> bool:
-        with suppress(RedisError):
-            if await redis.exists(cancel_key(report.id)):
-                return True
-        async with sessions() as db:
-            status = await db.scalar(
-                report_query(report.user_id, report.id).with_only_columns(Report.status)
-            )
-        return status == "cancelled" or status is None
-
-    producer = asyncio.create_task(generate_report(sessions, report, generation, emit))
-    next_poll = 0.0
-    next_ping = monotonic() + HEARTBEAT_SECONDS
-    settled = False
-    try:
-        while not producer.done() or not queue.empty():
-            now = monotonic()
-            if now >= next_poll:
-                if await cancelled():
-                    producer.cancel()
-                    await asyncio.gather(producer, return_exceptions=True)
-                    async with sessions() as db:
-                        final = await settle_report(db, report.user_id, report.id)
-                    settled = True
-                    yield _terminal(final)
-                    return
-                next_poll = now + POLL_SECONDS
-            try:
-                event, payload = await asyncio.wait_for(queue.get(), timeout=POLL_SECONDS)
-            except TimeoutError:
-                if not producer.done() and monotonic() >= next_ping:
-                    yield ": ping\n\n"
-                    next_ping = monotonic() + HEARTBEAT_SECONDS
-            else:
-                yield _event(event, payload)
-                next_ping = monotonic() + HEARTBEAT_SECONDS
-
-        final = await producer
-        settled = True
-        yield _terminal(final)
-    finally:
-        if not settled:
-            # 客户端离开时释放上游连接和配额，并保留可核验的终态。
-            with CancelScope(shield=True):
-                if not producer.done():
-                    producer.cancel()
-                await asyncio.gather(producer, return_exceptions=True)
-                async with sessions() as db:
-                    await settle_report(db, report.user_id, report.id)
+async def _get_preview(redis: Redis, key: str) -> dict:
+    with suppress(RedisError, ValueError):
+        raw = await redis.get(key)
+        if raw is not None:
+            return json.loads(raw)
+    return {}
 
 
 async def report_events(
@@ -150,24 +141,62 @@ async def report_events(
     redis: Redis,
     report: Report,
     citations: dict[int, CitationView],
-    generation: Generation | None,
 ) -> AsyncIterator[str]:
-    yield _event(
-        "meta",
-        {
-            "report_id": str(report.id),
-            "synthesis_strategy": report.synthesis_strategy,
-            "article_count": len(citations),
-            "citations": {
-                str(key): item.model_dump(mode="json") for key, item in citations.items()
-            },
+    report_id, user_id, attempt = report.id, report.user_id, report.generation_attempt
+    key = preview_key(report_id, attempt)
+    query = report_query(user_id, report_id)
+    metadata = {
+        "report_id": str(report_id),
+        "generation_attempt": attempt,
+        "article_count": len(citations),
+        "citations": {
+            str(number): item.model_dump(mode="json") for number, item in citations.items()
         },
-    )
-    events = (
-        _generate(sessions, redis, report, generation) if generation else _observe(sessions, report)
-    )
-    try:
-        async for event in events:
-            yield event
-    finally:
-        await events.aclose()
+    }
+    status = None
+    sent = ""
+    progress = {}
+    next_ping = monotonic() + HEARTBEAT_SECONDS
+    while True:
+        if status is None or (status == "pending" and report.status == "streaming"):
+            status = report.status
+            yield _event(
+                "meta",
+                {
+                    **metadata,
+                    "status": status,
+                    "synthesis_strategy": report.synthesis_strategy,
+                },
+            )
+        if report.status not in {"failed", "cancelled"}:
+            # 每次连接从头收到一份预览，后续只发送该连接尚未看到的后缀。
+            if report.status == "completed" and report.content_markdown.startswith(sent):
+                markdown = report.content_markdown
+            else:
+                preview = await _get_preview(redis, key)
+                for stage, update in preview.get("progress", {}).items():
+                    if update != progress.get(stage):
+                        progress[stage] = update
+                        yield _event("progress", update)
+                markdown = preview.get("markdown", "")
+            if len(markdown) > len(sent) and markdown.startswith(sent):
+                yield _event("delta", {"text": markdown[len(sent) :]})
+                sent = markdown
+        if report.status in FINAL_STATES:
+            yield _terminal(report)
+            return
+        if monotonic() >= next_ping:
+            yield ": ping\n\n"
+            next_ping = monotonic() + HEARTBEAT_SECONDS
+        await asyncio.sleep(POLL_SECONDS)
+        async with sessions() as db:
+            current = await db.scalar(query)
+        if current is None:
+            yield _event("error", {"code": "NOT_FOUND", "message": "找不到指定报告。"})
+            return
+        if current.generation_attempt != attempt:
+            yield _event(
+                "error", {"code": "REPORT_ATTEMPT_CHANGED", "message": "报告已开始新一轮生成。"}
+            )
+            return
+        report = current

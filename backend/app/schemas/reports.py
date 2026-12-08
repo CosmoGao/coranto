@@ -129,6 +129,10 @@ class ReportCreate(InputModel):
         return self
 
 
+class ReportRetry(InputModel):
+    generation_attempt: Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]
+
+
 class CitationView(BaseModel):
     article_id: UUID | None
     title: str
@@ -143,6 +147,7 @@ class CitationView(BaseModel):
 class ReportCreated(BaseModel):
     id: UUID
     status: ReportStatus
+    generation_attempt: int
     synthesis_strategy: Strategy
     citations: dict[int, CitationView]
 
@@ -154,6 +159,7 @@ class ReportListItem(BaseModel):
     title: str
     template_name: str
     status: ReportStatus
+    generation_attempt: int
     synthesis_strategy: Strategy
     article_count: int
     created_at: datetime

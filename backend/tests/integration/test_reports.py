@@ -3,20 +3,27 @@ import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from socket import AF_INET, SOCK_STREAM, socket
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from arq import func
+from arq.worker import Worker
+from redis.exceptions import ConnectionError
 from sqlalchemy import select
 from uvicorn import Config, Server
 
+from app.core.redis import make_redis
 from app.models.accounts import User
 from app.models.providers import LLMUsageLog
 from app.models.reader import ArticleEnrichment, ArticleTag, Tag
 from app.models.sources import Article, Subscription, UserArticleState
 from app.services import report_stream
+from app.services.report_service import report_job_id, settle_report
+from app.workers.jobs import generate_report_job, recover_pending_reports_cron
 from tests.fixtures.llm_server import KEY
 from tests.fixtures.report_model import USAGE, MockReportModel
 from tests.fixtures.wall_data import article, source
+from tests.integration.test_api_keys import auth_header, error, make_key
 from tests.integration.test_reader import configure
 from tests.integration.test_sources import accounts
 
@@ -51,6 +58,39 @@ async def model(app):
             mock.release.set()
             server.should_exit = True
             await task
+
+
+@pytest.fixture
+def worker_context(app):
+    state = app.state
+    state.redis.default_queue_name = f"report:fixture:{uuid4()}"
+    return {"settings": state.settings, "sessions": state.sessions, "redis": state.redis}
+
+
+@pytest.fixture
+def run_worker(worker_context):
+    async def run():
+        worker = Worker(
+            [func(generate_report_job, timeout=15, keep_result=0)],
+            queue_name=worker_context["redis"].default_queue_name,
+            redis_pool=make_redis(worker_context["settings"]),
+            burst=True,
+            handle_signals=False,
+            poll_delay=0.01,
+            ctx={**worker_context},
+        )
+        try:
+            return await worker.run_check()
+        finally:
+            await worker.close()
+
+    return run
+
+
+async def stream_with_worker(client, url, run_worker):
+    async with asyncio.timeout(12), asyncio.TaskGroup() as tasks:
+        tasks.create_task(run_worker())
+        return await client.get(url + "/stream")
 
 
 async def seed(app, count=3, *, long=False):
@@ -235,7 +275,7 @@ def parse_events(response):
     "origin", ["https://coranto.example.com", "https://coranto.example.com:5443"]
 )
 async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_export(
-    app, new_client, model, origin
+    app, new_client, model, run_worker, origin
 ):
     async with new_client(origin=origin) as admin, new_client() as member:
         await accounts(admin, member)
@@ -272,7 +312,7 @@ async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_ex
             REPORTS,
             json={
                 "template_id": template_id,
-                "extra_instructions": "验证碎片凭据，只引用观测。",
+                "extra_instructions": "流式核验。验证碎片凭据，只引用观测。",
                 "filter_snapshot": {"q": "样本"},
                 "clear_basket_after": True,
             },
@@ -293,7 +333,7 @@ async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_ex
         # 原条目移出后重新加入，生成成功只清理创建报告时冻结的条目。
         await admin.delete(BASKET + "/items/" + article_id)
         await admin.post(BASKET + "/items", json={"article_id": article_id})
-        live = await admin.get(url + "/stream")
+        live = await stream_with_worker(admin, url, run_worker)
         assert live.headers["access-control-allow-origin"] == origin
         events = parse_events(live)
         assert KEY not in live.text
@@ -310,11 +350,13 @@ async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_ex
             KEY not in archived["content_markdown"] and "[已隐藏]" in archived["content_markdown"]
         )
         assert events[-1][0] == "done" and events[-1][1]["invalid_citations_stripped"] == 1
+        assert events[-1][1]["content_markdown"] == archived["content_markdown"]
         assert basket_ids(await admin.get(BASKET)) == [article_id]
 
         assert len(model.reasoning_calls) == model.authorized == 1
         messages = model.reasoning_calls[0][0]["messages"]
         assert any("为 2 篇记录撰稿" in part["content"] for part in messages)
+        await app.state.redis.delete(report_stream.preview_key(UUID(creation.json()["id"]), 1))
         replay = parse_events(await admin.get(url + "/stream"))
         assert [event for event, _ in replay] == ["meta", "delta", "done"]
         assert replay[1][1]["text"] == archived["content_markdown"]
@@ -340,19 +382,19 @@ async def test_direct_isolated_templates_replay_citation_cleanup_and_snapshot_ex
 
 @pytest.mark.parametrize(("count", "long", "window"), [(17, False, 128000), (2, True, 4096)])
 async def test_map_reduce_preserves_every_article_and_audits_each_call(
-    app, new_client, model, count, long, window
+    app, new_client, model, run_worker, count, long, window
 ):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         await configure(admin, model, max_context_tokens=window)
         data = await seed(app, count, long=long)
         creation = await admin.post(
-            REPORTS, json={"article_ids": data["ids"], "extra_instructions": "要点综合。"}
+            REPORTS, json={"article_ids": data["ids"], "extra_instructions": "流式核验。要点综合。"}
         )
         assert creation.status_code == 201, creation.text
         assert creation.json()["synthesis_strategy"] == "map_reduce"
         url = REPORTS + "/" + creation.json()["id"]
-        events = parse_events(await admin.get(url + "/stream"))
+        events = parse_events(await stream_with_worker(admin, url, run_worker))
         map_events = [
             data for event, data in events if event == "progress" and data["stage"] == "map"
         ]
@@ -381,7 +423,7 @@ async def test_map_reduce_preserves_every_article_and_audits_each_call(
 
 
 async def test_cancel_stops_upstream_replay_and_preserves_basket(
-    app, new_client, model, monkeypatch
+    app, new_client, model, run_worker, monkeypatch
 ):
     monkeypatch.setattr(report_stream, "HEARTBEAT_SECONDS", 0.02)
     monkeypatch.setattr(report_stream, "POLL_SECONDS", 0.03)
@@ -399,6 +441,7 @@ async def test_cancel_stops_upstream_replay_and_preserves_basket(
         async with asyncio.timeout(8):
             async with asyncio.TaskGroup() as tasks:
                 owner = tasks.create_task(admin.get(url + "/stream"))
+                tasks.create_task(run_worker())
                 await model.started.wait()
                 observer = tasks.create_task(admin.get(url + "/stream"))
                 await asyncio.sleep(0.1)
@@ -408,13 +451,18 @@ async def test_cancel_stops_upstream_replay_and_preserves_basket(
         assert parse_events(owner.result())[-1][1]["code"] == "REPORT_CANCELLED"
         assert parse_events(observer.result())[-1][1]["code"] == "REPORT_CANCELLED"
         assert len(model.reasoning_calls) == 1
-        assert await app.state.redis.exists(report_stream.cancel_key(UUID(response.json()["id"])))
+        assert model.cancelled == 1
+        assert await app.state.redis.exists(
+            report_stream.cancel_key(UUID(response.json()["id"]), 1)
+        )
         assert (await admin.get(url)).json()["status"] == "cancelled"
         assert (await admin.get(url + "/export")).status_code == 409
         assert basket_ids(await admin.get(BASKET)) == [data["ids"][0]]
 
 
-async def test_daily_quota_blocks_creation_and_stream_if_limit_changes(app, new_client, model):
+async def test_daily_quota_blocks_creation_and_worker_if_limit_changes(
+    app, new_client, model, run_worker
+):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         await configure(admin, model)
@@ -429,7 +477,168 @@ async def test_daily_quota_blocks_creation_and_stream_if_limit_changes(app, new_
         blocked = await admin.post(REPORTS, json=body)
         assert blocked.status_code == 429 and blocked.json()["error"]["code"] == "QUOTA_EXCEEDED"
         url = REPORTS + "/" + original.json()["id"]
-        events = parse_events(await admin.get(url + "/stream"))
+        events = parse_events(await stream_with_worker(admin, url, run_worker))
         assert events[-1][0] == "error" and events[-1][1]["code"] == "QUOTA_EXCEEDED"
         assert (await admin.get(url)).json()["status"] == "failed"
         assert not model.reasoning_calls
+
+
+async def test_worker_recovers_pending_manual_report(
+    app, new_client, model, run_worker, worker_context, monkeypatch
+):
+    redis = app.state.redis
+
+    async def unavailable(*_args, **_kwargs):
+        raise ConnectionError
+
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        await configure(admin, model)
+        data = await seed(app)
+        with monkeypatch.context() as patch:
+            patch.setattr(redis, "enqueue_job", unavailable)
+            created = await admin.post(
+                REPORTS, json={"article_ids": data["ids"], "extra_instructions": "补投递。"}
+            )
+        assert created.status_code == 201
+        report_id = UUID(created.json()["id"])
+        assert not await redis.zscore(redis.default_queue_name, report_job_id(report_id))
+        await recover_pending_reports_cron(worker_context)
+        assert await redis.zscore(redis.default_queue_name, report_job_id(report_id))
+        assert await run_worker() == 1
+        archived = (await admin.get(f"{REPORTS}/{report_id}")).json()
+        assert (archived["trigger_mode"], archived["status"], archived["generation_attempt"]) == (
+            "manual",
+            "completed",
+            1,
+        )
+        assert len(model.reasoning_calls) == 1
+
+
+@pytest.mark.parametrize("ending", ["failed", "cancelled"])
+async def test_retry_is_round_scoped_and_reuses_frozen_material(
+    app, new_client, model, run_worker, worker_context, monkeypatch, ending
+):
+    monkeypatch.setattr(report_stream, "POLL_SECONDS", 0.03)
+    async with new_client() as admin, new_client() as member, new_client() as tool:
+        tool.headers.pop("origin")
+        await accounts(admin, member)
+        await configure(admin, model)
+        data = await seed(app)
+        _, reader = await make_key(admin, "read:reports")
+        _, writer = await make_key(admin, "write:reports")
+        template = (
+            await admin.post(
+                TEMPLATES,
+                json={
+                    "name": "冻结版",
+                    "system_prompt": "核对观测时间。",
+                    "user_prompt_template": "依次处理每篇材料。{{extra_requirements}}",
+                },
+            )
+        ).json()
+        title_order = [data["ids"][1], data["ids"][0]]
+        await admin.post(BASKET + "/items/batch", json={"article_ids": title_order})
+        created = await admin.post(
+            REPORTS,
+            json={
+                "template_id": template["id"],
+                "extra_instructions": "保留原始时区。",
+            },
+        )
+        assert created.status_code == 201
+        report_id = UUID(created.json()["id"])
+        url = f"{REPORTS}/{report_id}"
+        retry = {"generation_attempt": 1}
+        error(await admin.post(url + "/retry", json=retry), 409, "CONFLICT")
+        if ending == "failed":
+            model.fail_next = True
+            assert await run_worker() == 1
+        else:
+            model.release.clear()
+            async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+                tasks.create_task(run_worker())
+                await model.started.wait()
+                assert (await admin.post(url + "/cancel")).json()["status"] == "cancelled"
+            assert model.cancelled == 1
+        assert (await admin.get(url)).json()["status"] == ending
+        assert len(model.reasoning_calls) == 1
+        await admin.delete(BASKET)
+        await admin.post(BASKET + "/items", json={"article_id": data["ids"][2]})
+        changed = await admin.patch(
+            TEMPLATES + "/" + template["id"], json={"system_prompt": "用后来的材料重写。"}
+        )
+        assert changed.status_code == 200
+
+        error(await member.post(url + "/retry", json=retry), 404, "NOT_FOUND")
+        error(
+            await tool.post(url + "/retry", headers=auth_header(reader), json=retry),
+            403,
+            "INSUFFICIENT_SCOPE",
+        )
+        async with app.state.sessions() as db:
+            user = await db.get(User, data["user_id"])
+            limit = user.daily_token_quota
+            user.daily_token_quota = 1
+            await db.commit()
+        error(await admin.post(url + "/retry", json=retry), 429, "QUOTA_EXCEEDED")
+        after_denial = (await admin.get(url)).json()
+        assert (after_denial["status"], after_denial["generation_attempt"]) == (ending, 1)
+        redis = app.state.redis
+        assert not await redis.zscore(redis.default_queue_name, report_job_id(report_id, 2))
+        assert len(model.reasoning_calls) == 1
+
+        async with app.state.sessions() as db:
+            user = await db.get(User, data["user_id"])
+            user.daily_token_quota = limit
+            await db.commit()
+        responses = await asyncio.gather(
+            admin.post(url + "/retry", json=retry),
+            tool.post(url + "/retry", headers=auth_header(writer), json=retry),
+        )
+        assert sorted(response.status_code for response in responses) == [202, 409]
+        accepted = next(response.json() for response in responses if response.status_code == 202)
+        assert (accepted["id"], accepted["generation_attempt"], accepted["status"]) == (
+            str(report_id),
+            2,
+            "pending",
+        )
+
+        await generate_report_job(worker_context, str(report_id))
+        assert (await admin.get(url)).json()["status"] == "pending"
+        model.started.clear()
+        model.release.clear()
+        key = report_stream.preview_key(report_id, 2)
+        async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+            tasks.create_task(run_worker())
+            await model.started.wait()
+            error(await admin.post(url + "/cancel"), 409, "REPORT_ATTEMPT_CHANGED")
+            await report_stream.signal_cancel(redis, report_id, 1)
+            async with app.state.sessions() as db:
+                assert await settle_report(db, data["user_id"], report_id, 1) is None
+            for _ in range(60):
+                if await redis.delete(key):
+                    break
+                await asyncio.sleep(0.025)
+            else:
+                pytest.fail("新轮次未写入预览缓存")
+            observer = tasks.create_task(admin.get(url + "/stream"))
+            await asyncio.sleep(0.12)
+            assert (await admin.get(url)).json()["status"] == "streaming"
+            model.release.set()
+        events = parse_events(observer.result())
+        assert events[0][1]["generation_attempt"] == 2 and events[-1][0] == "done"
+
+        archived = (await admin.get(url)).json()
+        assert archived["status"] == "completed"
+        assert archived["prompt_tokens"] == USAGE["prompt_tokens"]
+        assert archived["template_snapshot"]["system_prompt"] == "核对观测时间。"
+        assert archived["extra_instructions"] == "保留原始时区。"
+        assert archived["citations"] == created.json()["citations"]
+        assert len(model.reasoning_calls) == 2
+        assert model.reasoning_calls[0] == model.reasoning_calls[1]
+        async with app.state.sessions() as db:
+            attempts = await db.scalars(
+                select(LLMUsageLog.report_attempt).where(LLMUsageLog.report_id == report_id)
+            )
+            assert sorted(attempts) == [1, 2]

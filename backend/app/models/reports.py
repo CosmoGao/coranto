@@ -63,6 +63,7 @@ class Report(Base):
     clear_basket_item_ids: Mapped[list[UUID]] = mapped_column(
         ARRAY(Uuid), server_default=text("'{}'")
     )
+    generation_attempt: Mapped[int] = mapped_column(server_default="1")
     generation_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -12,6 +12,7 @@ from app.schemas.reports import (
     ReportCreated,
     ReportDetail,
     ReportListItem,
+    ReportRetry,
     ReportStatus,
     TemplateCreate,
     TemplatePatch,
@@ -23,7 +24,6 @@ from app.services import report_service
 from app.services.ai.quota import Quota
 from app.services.report_service import (
     cancel_report,
-    claim_report,
     create_report,
     enqueue_report_generation,
     get_report,
@@ -33,6 +33,8 @@ from app.services.report_service import (
     markdown_export,
     remove_report,
     report_detail,
+    retry_report,
+    snapshots_for_report,
 )
 from app.services.report_stream import report_events, signal_cancel
 from app.services.schedule_service import deliver_manually, enqueue_delivery, list_deliveries
@@ -81,8 +83,7 @@ async def add_report(
         db, identity.user, state.settings, Quota(state.sessions, state.settings), data
     )
     await db.commit()
-    if data.execution_mode == "async":
-        await enqueue_report_generation(state.redis, created.id)
+    await enqueue_report_generation(state.redis, created.id, created.generation_attempt)
     return created
 
 
@@ -108,11 +109,11 @@ async def stream(
     report_id: UUID, request: Request, identity: WriteReports, db: DB
 ) -> StreamingResponse:
     state = request.app.state
-    report, citations, generation = await claim_report(
-        db, identity.user, report_id, state.settings, Quota(state.sessions, state.settings)
-    )
+    report = await get_report(db, identity.user.id, report_id, expire=False)
+    citations, _ = await snapshots_for_report(db, report)
+    await db.commit()
     return StreamingResponse(
-        report_events(state.sessions, state.redis, report, citations, generation),
+        report_events(state.sessions, state.redis, report, citations),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
     )
@@ -120,11 +121,32 @@ async def stream(
 
 @router.post("/reports/{report_id}/cancel")
 async def cancel(
-    report_id: UUID, request: Request, identity: WriteReports, db: DB
+    report_id: UUID,
+    request: Request,
+    identity: WriteReports,
+    db: DB,
+    generation_attempt: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
 ) -> dict[str, ReportStatus]:
-    report = await cancel_report(db, identity.user.id, report_id)
-    await signal_cancel(request.app.state.redis, report_id)
+    report = await cancel_report(db, identity.user.id, report_id, generation_attempt)
+    await signal_cancel(request.app.state.redis, report_id, generation_attempt)
     return {"status": report.status}
+
+
+@router.post("/reports/{report_id}/retry", status_code=202)
+async def retry_generation(
+    report_id: UUID, data: ReportRetry, request: Request, identity: WriteReports, db: DB
+) -> ReportCreated:
+    state = request.app.state
+    created = await retry_report(
+        db,
+        identity.user,
+        report_id,
+        data.generation_attempt,
+        state.settings,
+        Quota(state.sessions, state.settings),
+    )
+    await enqueue_report_generation(state.redis, created.id, created.generation_attempt)
+    return created
 
 
 @router.get("/reports/{report_id}/export")
