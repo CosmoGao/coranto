@@ -90,7 +90,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 分别为轻量和推理模型选择默认、关闭或开启思考。开启后可选低、中、高三档。实际效果取决于模型和端点支持的参数，小米 MiMo 接口使用思考开关。上游拒绝思考参数时，Coranto 会去掉这些参数重试。由 `v0.2.0` 升级时，后端自动执行 `0014_llm_provider_thinking_config`，已有模型服务继续使用服务商的默认思考设置。 [小米 MiMo 思考模式](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
 
-按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在系统管理配置一个搜索 Provider。
+按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，个人日上限设为 `0` 时不限，共享日上限设为 `0` 时会拦截共享加工。使用网页搜索源前，在系统管理配置一个搜索 Provider。
 
 在默认模型服务中填写「向量模型（Embedding）」可启用关联报道和热点事件。模型须通过 OpenAI 兼容的向量接口返回 1536 维向量，可用「测试连接」核对。向量调用计入 Token 用量和日配额。阅读器可合并跨源近似重复，情报大屏可比较同一事件的多源报道。两处都只显示当前订阅可见的内容。
 
@@ -112,7 +112,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
 | `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | 默认每个 API Key 每分钟 `120` 次，`0` 表示不限频。 |
-| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算和新用户默认日预算，分别为 `2000000`、`200000`，`0` 表示不限。 |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算和新用户默认日预算，分别为 `2000000`、`200000`。共享预算为 `0` 时拦截共享加工，个人预算为 `0` 时不限。 |
 | `CORANTO_PROVIDER_HOST_ALLOWLIST` | 默认留空。填写逗号分隔的精确主机名，允许访问匹配的自托管模型和搜索服务的内网地址及自定义端口。链路本地和云元数据地址始终封禁。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | 默认留空，SMTP 仅可访问公网。需使用内网邮件中继时，由运维填写以逗号分隔的精确主机名。允许端口为 `25`、`465`、`587`、`2525`，云元数据和链路本地地址始终封禁。 |

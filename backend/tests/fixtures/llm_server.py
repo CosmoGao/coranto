@@ -107,6 +107,9 @@ class MockLLM:
             }
         elif payload:
             self.calls["enrich"] += 1
+            if payload.get("title") == "Observatory field notes 25":
+                # 保留浏览器通过详情轮询观测处理中的时间。
+                await asyncio.sleep(5)
             if model == "fallback" and self.calls["enrich"] == 1:
                 return self.output("模型第一次没有返回 JSON。")
             title = "观测台现场笔记"

@@ -21,6 +21,7 @@ from app.schemas.reader import (
     ArticleTagPatch,
     ArticleTagView,
     BatchStatePatch,
+    EnrichmentRetry,
     EnrichmentView,
     TranslationView,
 )
@@ -29,7 +30,14 @@ from app.services.ai.language import locale_key
 from app.services.ai.queue import enqueue_ai
 from app.services.ai.quota import Quota
 from app.services.ai.translator import get_translation, request_translation, translation_view
-from app.services.article_service import article_row, item_view, list_articles, write_states
+from app.services.article_service import (
+    article_row,
+    enrichment_view,
+    item_view,
+    list_articles,
+    request_enrichment_retry,
+    write_states,
+)
 from app.services.clustering_service import cluster_summaries, related_articles
 from app.services.search_service import search_articles
 from app.services.tag_service import article_tags, replace_article_tags
@@ -101,9 +109,34 @@ async def detail(article_id: UUID, identity: ReadArticles, db: DB) -> ArticleDet
         author=article.author,
         language=article.language,
         content_markdown=article.content_markdown,
-        enrichment=EnrichmentView.model_validate(enrichment) if enrichment else None,
+        enrichment=(
+            enrichment_view(
+                enrichment,
+                article.owner_user_id,
+                identity.user,
+                can_write=identity.auth_type == "session" or "write:articles" in identity.scopes,
+            )
+            if enrichment
+            else None
+        ),
         translation=translation_view(article, lang, translation),
     )
+
+
+@router.post("/{article_id}/enrichment/retry", status_code=202)
+async def retry_enrichment(
+    article_id: UUID,
+    data: EnrichmentRetry,
+    identity: WriteArticles,
+    db: DB,
+    request: Request,
+) -> EnrichmentView:
+    result = await request_enrichment_retry(db, identity.user, article_id, data.failure_version)
+    await db.commit()
+    await enqueue_ai(
+        request.app.state.redis, "enrich", [(article_id, result.target_lang, result.retry_id)]
+    )
+    return result
 
 
 @router.get("/{article_id}/related")

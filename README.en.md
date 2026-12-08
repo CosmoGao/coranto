@@ -90,7 +90,7 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 
 The light and reasoning models each have their own thinking mode and low, medium, or high effort when thinking is enabled. The available controls depend on the upstream model. Xiaomi MiMo uses a thinking toggle. Coranto retries with the endpoint's defaults if it rejects the thinking parameters. When upgrading from `v0.2.0`, the backend applies `0014_llm_provider_thinking_config` automatically, and existing providers use their endpoint's default thinking settings. [Xiaomi MiMo thinking mode](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
 
-You can also add members and set daily token quotas. Quotas follow UTC days, and `0` means unlimited. Configure a search provider in System Administration before adding search sources.
+You can also add members and set daily token quotas. Quotas follow UTC days. An individual limit of `0` allows unlimited use. A shared limit of `0` blocks shared processing. Configure a search provider in System Administration before adding search sources.
 
 Set an optional embedding model on the default provider to enable related coverage and event clusters. The OpenAI-compatible endpoint must return 1536-dimensional vectors. Use the provider connection test to verify compatibility. Embedding calls count toward token usage and daily quotas. The reader can fold near duplicates across sources, and the intelligence wall can compare coverage of the same event. Both use the reader's current subscriptions.
 
@@ -112,7 +112,7 @@ Set an optional embedding model on the default provider to enable related covera
 | `CORANTO_ALLOWED_ORIGINS` | Comma-separated browser origins with scheme, host, and any non-default port. Defaults to `http://localhost:8080,http://127.0.0.1:8080`. |
 | `CORANTO_COOKIE_SECURE` | Defaults to `false` for local HTTP trials. Set to `true` for HTTPS. |
 | `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | Defaults to `120` requests per minute per API key. `0` disables rate limiting. |
-| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`, `CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | Shared budget and default individual daily budget. Defaults to `2000000` and `200000`. `0` means unlimited. |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`, `CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | Shared budget and default individual daily budget. Defaults to `2000000` and `200000`. A shared budget of `0` blocks shared processing. An individual budget of `0` allows unlimited use. |
 | `CORANTO_PROVIDER_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for self-hosted model and search providers on private networks or custom ports. Link-local and cloud metadata addresses are always blocked. |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | Empty by default. Comma-separated exact hostnames for administrator-managed WeChat bridges, for example `wewe-rss,rsshub`. Matching hosts may use private addresses and custom ports. |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | Empty by default, so SMTP connects only to public networks. Set comma-separated exact relay hostnames to allow private SMTP addresses. Allowed ports are `25`, `465`, `587`, and `2525`. Link-local and cloud metadata addresses are always blocked. |

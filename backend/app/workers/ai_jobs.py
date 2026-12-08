@@ -12,7 +12,7 @@ from app.models.providers import LLMQuotaReservation
 from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
 from app.services.ai.embedder import EMBED_SKIP_CODES, completed_enrichments, embedding_input
-from app.services.ai.enricher import enrich
+from app.services.ai.enricher import active_enrichment_claim, enrich
 from app.services.ai.provider import LLMClient, default_provider_query
 from app.services.ai.queue import (
     EMBED_RETRIES,
@@ -21,6 +21,7 @@ from app.services.ai.queue import (
     ENRICH_TIMEOUT,
     TRANSLATE_RETRIES,
     TRANSLATE_TIMEOUT,
+    ai_job_id,
     enqueue_ai,
     enqueue_embeddings,
 )
@@ -78,10 +79,8 @@ async def recover_ai_queue_cron(ctx) -> None:
         )
         await db.commit()
         provider = await db.scalar(default_provider_query())
-        if provider is None:
-            return
         embeds = []
-        if provider.embedding_model:
+        if provider is not None and provider.embedding_model:
             running = select(JobRun.id).where(
                 *_running_embeddings(Article.id),
                 JobRun.started_at > datetime.now(UTC) - EMBED_CLAIM_TTL,
@@ -107,38 +106,48 @@ async def recover_ai_queue_cron(ctx) -> None:
             ).all()
         due = {}
         for kind, model in MODELS.items():
+            if provider is None and model is ArticleTranslation:
+                continue
+            query = select(model.article_id, model.target_lang)
+            if model is ArticleEnrichment:
+                query = query.add_columns(model.retry_id)
+                if provider is None:
+                    query = query.where(model.retry_id.is_not(None))
             expired = datetime.now(UTC) - timedelta(seconds=TIMEOUTS[kind] + 15)
             due[kind] = (
-                await db.execute(
-                    select(model.article_id, model.target_lang)
-                    .where(
-                        or_(
-                            model.status == "pending",
-                            and_(model.status == "processing", model.updated_at <= expired),
+                (
+                    await db.execute(
+                        query.where(
+                            or_(
+                                model.status == "pending",
+                                and_(model.status == "processing", model.updated_at <= expired),
+                            )
                         )
+                        .order_by(model.updated_at, model.id)
+                        .limit(100),
                     )
-                    .order_by(model.updated_at, model.id)
-                    .limit(100),
                 )
-            ).all()
+                .tuples()
+                .all()
+            )
     for kind, items in due.items():
         await enqueue_ai(ctx["redis"], kind, items)
     await enqueue_embeddings(ctx["redis"], embeds)
 
 
-async def _start(ctx, kind: str, article_id: UUID, target_lang: str):
+async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: UUID | None):
     model = MODELS[kind]
-    now = datetime.now(UTC)
     job_type = f"{kind}_article"
-    job_id = ctx.get("job_id", f"{kind}:{article_id}:{target_lang}")
+    key = ai_job_id(kind, article_id, target_lang, retry_id)
+    job_id = key if model is ArticleEnrichment else ctx.get("job_id", key)
+    query = select(model).where(model.article_id == article_id, model.target_lang == target_lang)
+    if model is ArticleEnrichment:
+        query = query.where(model.retry_id == retry_id)
     async with ctx["sessions"]() as db:
-        row = await db.scalar(
-            select(model)
-            .where(model.article_id == article_id, model.target_lang == target_lang)
-            .with_for_update()
-        )
+        row = await db.scalar(query.with_for_update())
         if row is None or row.status not in {"pending", "processing"}:
             return None
+        now = datetime.now(UTC)
         if row.status == "processing" and row.updated_at > now - timedelta(
             seconds=TIMEOUTS[kind] + 15
         ):
@@ -183,7 +192,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str):
             return None
         provider = await db.scalar(default_provider_query())
         if provider is None:
-            if isinstance(row, ArticleTranslation):
+            if isinstance(row, ArticleTranslation) or retry_id is not None:
                 row.status = "failed"
                 row.error_code = "PROVIDER_UNAVAILABLE"
                 row.error_message = "请管理员先配置并启用默认模型服务。"
@@ -198,7 +207,9 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str):
             .values(status="skipped", finished_at=now, error_code="INTERRUPTED")
         )
         row.status = "processing"
-        row.error_code = row.error_message = None
+        row.updated_at = now
+        if retry_id is None:
+            row.error_code = row.error_message = None
         run = JobRun(
             job_type=job_type,
             idempotency_key=job_id,
@@ -218,19 +229,22 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str):
         return row, run, article, provider
 
 
-async def _process(ctx, kind: str, article_id: str, target_lang: str) -> None:
-    started = await _start(ctx, kind, UUID(article_id), target_lang)
+async def _process(
+    ctx, kind: str, article_id: str, target_lang: str, retry_id: UUID | None = None
+) -> None:
+    started = await _start(ctx, kind, UUID(article_id), target_lang, retry_id)
     if started is None:
         return
     row, run, article, provider = started
     quota = Quota(ctx["sessions"], ctx["settings"])
     error = None
     retry = None
+    applied = True
     try:
         async with asyncio.timeout(TIMEOUTS[kind] - 5):
             client = LLMClient(provider, ctx["settings"], quota)
             if kind == "enrich":
-                await enrich(quota, article, row, client, ctx["redis"])
+                applied = await enrich(quota, article, row, client, ctx["redis"])
             else:
                 await translate(quota, article, row, client)
     except AppError as failure:
@@ -243,13 +257,26 @@ async def _process(ctx, kind: str, article_id: str, target_lang: str) -> None:
         error = AppError(502, "AI_FAILED", "模型任务未完成，请重试。")
 
     async with ctx["sessions"]() as db:
-        record = await db.get(MODELS[kind], row.id)
-        log = await db.get(JobRun, run.id)
+        record = None
+        if error is not None:
+            record = (
+                await db.scalar(active_enrichment_claim(row))
+                if isinstance(row, ArticleEnrichment)
+                else await db.get(ArticleTranslation, row.id)
+            )
+        log = await db.get(JobRun, run.id, with_for_update=True)
+        if log.status != "running":
+            return
         now = datetime.now(UTC)
         log.finished_at = now
         log.duration_ms = round((now - run.started_at).total_seconds() * 1000)
-        log.status = "succeeded" if error is None else "failed"
-        if error is not None:
+        if not applied or (error is not None and kind == "enrich" and record is None):
+            log.status = "skipped"
+            log.error_code = "INTERRUPTED"
+        elif error is None:
+            log.status = "succeeded"
+        else:
+            log.status = "failed"
             log.error_code, log.error_summary = error.code, error.message
             if (
                 error.status in {502, 503}
@@ -266,8 +293,10 @@ async def _process(ctx, kind: str, article_id: str, target_lang: str) -> None:
         raise Retry(defer=retry)
 
 
-async def enrich_article_job(ctx, article_id: str, target_lang: str) -> None:
-    await _process(ctx, "enrich", article_id, target_lang)
+async def enrich_article_job(
+    ctx, article_id: str, target_lang: str, retry_id: str | None = None
+) -> None:
+    await _process(ctx, "enrich", article_id, target_lang, UUID(retry_id) if retry_id else None)
 
 
 async def translate_article_job(ctx, article_id: str, target_lang: str) -> None:

@@ -1,28 +1,34 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from socket import AF_INET, SOCK_STREAM, socket
 from uuid import UUID, uuid4
 
 import pytest
 from arq import func
 from arq.worker import Worker
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select
 from uvicorn import Config, Server
 
 from app.core import ssrf
+from app.core.errors import AppError
 from app.core.redis import make_redis
-from app.models.providers import LLMProvider
-from app.models.reader import Tag
-from app.models.sources import Article, Source, Subscription
+from app.models.providers import LLMProvider, LLMUsageLog
+from app.models.reader import ArticleEnrichment, Tag
+from app.models.sources import Article, JobRun, Source, Subscription
+from app.services.ai import quota as quota_module
 from app.services.ai.enricher import EnrichedArticle
 from app.services.ai.provider import LLMClient
+from app.services.ai.queue import ai_job_id, enqueue_ai
 from app.services.ai.quota import Quota
 from app.services.ai.translator import markdown_blocks
 from app.services.ingest.urls import digest
 from app.workers import jobs
-from app.workers.ai_jobs import embed_article_job, recover_ai_queue_cron
+from app.workers.ai_jobs import embed_article_job, enrich_article_job, recover_ai_queue_cron
 from tests.fixtures.llm_server import ENGLISH_BODY, ENGLISH_HTML, ENGLISH_NEXT, KEY, MockLLM
 from tests.fixtures.source_network import FixtureNetwork
 from tests.integration.test_accounts import USERS
+from tests.integration.test_api_keys import auth_header, make_key
 from tests.integration.test_sources import accounts, rss
 
 ARTICLES = "/api/v1/articles"
@@ -151,6 +157,352 @@ async def create_article(app, user_id, language=None, *, shared=False):
         db.add_all([article, Subscription(user_id=UUID(user_id), source_id=source.id)])
         await db.commit()
         return str(article.id)
+
+
+async def failed_summary(app, user_id, *, shared=False, target_lang="zh-CN"):
+    article_id = await create_article(app, user_id, "en", shared=shared)
+    async with app.state.sessions() as db:
+        row = ArticleEnrichment(
+            article_id=UUID(article_id),
+            target_lang=target_lang,
+            status="failed",
+            error_code="QUOTA_EXCEEDED",
+            error_message="历史失败，额度已用尽。",
+        )
+        db.add(row)
+        await db.commit()
+        return f"{ARTICLES}/{article_id}", str(row.id)
+
+
+def summary_worker_context(app):
+    return {
+        "settings": app.state.settings,
+        "sessions": app.state.sessions,
+        "redis": app.state.redis,
+    }
+
+
+async def test_retry_failed_personal_summary_once(
+    app, new_client, model_server, worker_queue, monkeypatch
+):
+    async with new_client() as admin, new_client() as owner:
+        await accounts(admin, owner)
+        await configure(admin, model_server)
+        uid = (await owner.get("/api/v1/auth/me")).json()["id"]
+        article, legacy_version = await failed_summary(app, uid)
+        article_id = article.rsplit("/", 1)[1]
+        retry_url = article + "/enrichment/retry"
+        body = {"failure_version": legacy_version}
+        before = (await owner.get(article)).json()["enrichment"]
+        assert (before["status"], before["error_code"], before["billed_scope"]) == (
+            "failed",
+            "QUOTA_EXCEEDED",
+            "user",
+        )
+        assert before["can_retry"] and before["failure_version"] == legacy_version
+        assert (await owner.get(article)).json()["enrichment"]["failure_version"] == legacy_version
+        assert before["retry_id"] is None
+        _, read_key = await make_key(owner, "read:articles")
+        read_headers = auth_header(read_key)
+        assert not (await owner.get(article, headers=read_headers)).json()["enrichment"][
+            "can_retry"
+        ]
+        denied = await owner.post(retry_url, headers=read_headers, json=body)
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+
+        assert (
+            await admin.patch(f"{USERS}/{uid}", json={"daily_token_quota": 1})
+        ).status_code == 200
+        first, second = sorted(
+            await asyncio.gather(
+                owner.post(retry_url, json=body), owner.post(retry_url, json=body)
+            ),
+            key=lambda response: response.status_code,
+        )
+        assert (first.status_code, second.status_code) == (202, 409), (first.text, second.text)
+        pending = first.json()
+        assert pending["status"] == "pending" and pending["retry_id"]
+        assert pending["previous_error_message"] == before["error_message"]
+        assert pending["error_message"] is None and not pending["can_retry"]
+        assert second.json()["error"]["details"] == {"status": "pending"}
+        assert (await owner.get(article)).json()["enrichment"] == pending
+        assert model_server.calls == {}
+        assert (
+            await admin.patch(f"{USERS}/{uid}", json={"daily_token_quota": 0})
+        ).status_code == 200
+
+        started, release = asyncio.Event(), asyncio.Event()
+        structured = LLMClient.structured
+
+        async def hold_model(client, *args, **kwargs):
+            started.set()
+            await release.wait()
+            return await structured(client, *args, **kwargs)
+
+        monkeypatch.setattr(LLMClient, "structured", hold_model)
+        worker = asyncio.create_task(drain(app, worker_queue))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            working = (await owner.get(article)).json()["enrichment"]
+            assert working["status"] == "processing" and not working["can_retry"]
+            assert working["retry_id"] == pending["retry_id"]
+            assert working["previous_error_message"] == before["error_message"]
+            conflict = await owner.post(retry_url, json=body)
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["details"] == {"status": "processing"}
+            ctx = summary_worker_context(app)
+            await enrich_article_job(ctx, article_id, "zh-CN")
+            await enrich_article_job(ctx, article_id, "zh-CN", pending["retry_id"])
+            assert model_server.calls == {}
+        finally:
+            release.set()
+            await worker
+
+        detail = (await owner.get(article)).json()
+        finished = detail["enrichment"]
+        assert finished["status"] == "completed" and finished["retry_id"] == pending["retry_id"]
+        assert finished["error_message"] is finished["previous_error_message"] is None
+        assert detail["one_liner"] == "观测台发布了独立团队首批夜间记录。"
+        conflict = await owner.post(retry_url, json={"failure_version": pending["retry_id"]})
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["details"] == {"status": "completed"}
+        assert model_server.calls == {"enrich": 1}
+        (usage,) = (await admin.get(USAGE, params={"task_type": "enrich"})).json()["items"]
+        assert (
+            usage["billed_scope"],
+            usage["user_id"],
+            usage["total_tokens"],
+            usage["status"],
+        ) == (
+            "user",
+            uid,
+            23,
+            "ok",
+        )
+        async with app.state.sessions() as db:
+            (run,) = (await db.scalars(select(JobRun))).all()
+            assert run.user_id == UUID(uid) and run.status == "succeeded"
+            assert run.idempotency_key == ai_job_id(
+                "enrich", UUID(article_id), "zh-CN", UUID(pending["retry_id"])
+            )
+
+
+async def test_retry_shared_summary_visibility_and_utc_budget(
+    app, new_client, model_server, worker_queue, monkeypatch
+):
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        provider = await configure(admin, model_server)
+        admin_id = (await admin.get("/api/v1/auth/me")).json()["id"]
+        member_id = (await member.get("/api/v1/auth/me")).json()["id"]
+        article, version = await failed_summary(app, admin_id, shared=True)
+        article_id = UUID(article.rsplit("/", 1)[1])
+        retry_url = article + "/enrichment/retry"
+        body = {"failure_version": version}
+        hidden, hidden_version = await failed_summary(app, member_id, shared=True)
+        private, private_version = await failed_summary(app, member_id)
+        other_language, other_version = await failed_summary(app, admin_id, target_lang="en")
+        async with app.state.sessions() as db:
+            stored = await db.get(Article, article_id)
+            db.add(Subscription(user_id=UUID(member_id), source_id=stored.source_id))
+            await db.commit()
+
+        shared_view = (await member.get(article)).json()["enrichment"]
+        assert shared_view["status"] == "failed" and shared_view["billed_scope"] == "system_shared"
+        assert not shared_view["can_retry"]
+        assert (await member.post(retry_url, json=body)).status_code == 403
+        missing = await admin.post(f"{ARTICLES}/{uuid4()}/enrichment/retry", json=body)
+        assert missing.status_code == 404
+        for path, token in [(hidden, hidden_version), (private, private_version)]:
+            denied = await admin.post(path + "/enrichment/retry", json={"failure_version": token})
+            assert denied.status_code == missing.status_code
+            for field in ("code", "message", "details"):
+                assert denied.json()["error"][field] == missing.json()["error"][field]
+        mismatch = await admin.post(
+            other_language + "/enrichment/retry", json={"failure_version": other_version}
+        )
+        assert mismatch.status_code == 409 and mismatch.json()["error"]["details"] == {
+            "status": "not_requested"
+        }
+        ctx = summary_worker_context(app)
+        await recover_ai_queue_cron(ctx)
+        assert await app.state.redis.zcard(worker_queue) == 0
+        assert (await admin.get(article)).json()["enrichment"]["can_retry"]
+        assert model_server.calls == {}
+
+        pending = await admin.post(retry_url, json=body)
+        assert pending.status_code == 202, pending.text
+        app.state.settings.coranto_shared_daily_token_quota = 0
+        await drain(app, worker_queue)
+        failed = (await member.get(article)).json()["enrichment"]
+        assert failed["status"] == "failed" and failed["error_code"] == "QUOTA_EXCEEDED"
+        assert failed["billed_scope"] == "system_shared" and not failed["can_retry"]
+        assert failed["failure_version"] == failed["retry_id"] == pending.json()["retry_id"]
+        assert failed["error_message"] != shared_view["error_message"]
+        assert failed["previous_error_message"] is None
+        assert model_server.calls == {}
+        stale = await admin.post(retry_url, json=body)
+        assert stale.status_code == 409 and stale.json()["error"]["details"] == {"status": "failed"}
+
+        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        quota_now = midnight - timedelta(seconds=1)
+
+        class QuotaClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return quota_now.astimezone(tz)
+
+        monkeypatch.setattr(quota_module, "datetime", QuotaClock)
+        app.state.settings.coranto_shared_daily_token_quota = 23
+        async with app.state.sessions() as db:
+            db.add(
+                LLMUsageLog(
+                    provider_id=UUID(provider["id"]),
+                    task_type="enrich",
+                    model_tier="light",
+                    model_name="fixture-light",
+                    billed_scope="system_shared",
+                    status="ok",
+                    total_tokens=23,
+                    created_at=quota_now,
+                )
+            )
+            await db.commit()
+        await recover_ai_queue_cron(ctx)
+        assert await app.state.redis.zcard(worker_queue) == 0
+        accepted = await admin.post(retry_url, json={"failure_version": failed["failure_version"]})
+        assert accepted.status_code == 202, accepted.text
+        assert accepted.json()["retry_id"] != failed["retry_id"]
+        quota_now = midnight
+        # 模拟旧的初始任务和上一轮仍在 Redis 中，确认它们都无法领取新一轮任务。
+        await enqueue_ai(
+            app.state.redis,
+            "enrich",
+            [
+                (article_id, "zh-CN"),
+                (article_id, "zh-CN", UUID(failed["retry_id"])),
+            ],
+        )
+        await drain(app, worker_queue)
+        await recover_ai_queue_cron(ctx)
+        assert await app.state.redis.zcard(worker_queue) == 0
+        assert model_server.calls == {"enrich": 1}
+        recovered = (await member.get(article)).json()["enrichment"]
+        assert recovered["status"] == "completed"
+        assert recovered["retry_id"] == accepted.json()["retry_id"]
+        for client, url in [(member, hidden), (member, private)]:
+            assert (await client.get(url)).json()["enrichment"]["status"] == "failed"
+        items = (await admin.get(USAGE, params={"task_type": "enrich"})).json()["items"]
+        charges = [entry for entry in items if entry["article_id"] == str(article_id)]
+        assert {(entry["user_id"], entry["billed_scope"]) for entry in charges} == {
+            (None, "system_shared")
+        }
+        assert sorted((entry["status"], entry["total_tokens"]) for entry in charges) == [
+            ("ok", 23),
+            ("quota_blocked", 0),
+        ]
+
+
+async def test_retry_scanner_recovers_when_dispatch_and_provider_are_unavailable(
+    app, new_client, model_server, worker_queue, monkeypatch
+):
+    async with new_client() as admin, new_client() as owner:
+        await accounts(admin, owner)
+        uid = (await owner.get("/api/v1/auth/me")).json()["id"]
+        article, legacy_version = await failed_summary(app, uid)
+        async with app.state.sessions() as db:
+            automatic_id = UUID(await create_article(app, uid))
+            db.add(ArticleEnrichment(article_id=automatic_id, target_lang="zh-CN"))
+            await db.commit()
+
+        async def unavailable(*args, **kwargs):
+            raise RedisConnectionError("fixture")
+
+        with monkeypatch.context() as offline:
+            offline.setattr(app.state.redis, "enqueue_job", unavailable)
+            accepted = await owner.post(
+                article + "/enrichment/retry", json={"failure_version": legacy_version}
+            )
+        assert accepted.status_code == 202, accepted.text
+        assert await app.state.redis.zcard(worker_queue) == 0
+        assert (await owner.get(article)).json()["enrichment"]["status"] == "pending"
+        await recover_ai_queue_cron(summary_worker_context(app))
+        assert await app.state.redis.zcard(worker_queue) == 1
+        await drain(app, worker_queue)
+        failed = (await owner.get(article)).json()["enrichment"]
+        assert failed["status"] == "failed" and failed["error_code"] == "PROVIDER_UNAVAILABLE"
+        assert "默认模型服务" in failed["error_message"]
+        assert failed["failure_version"] == accepted.json()["retry_id"]
+        assert failed["can_retry"] and model_server.calls == {}
+        assert (await owner.get(f"{ARTICLES}/{automatic_id}")).json()["enrichment"][
+            "status"
+        ] == "pending"
+
+
+@pytest.mark.parametrize("late_error", [False, True], ids=["result", "error"])
+async def test_expired_summary_claim_cannot_overwrite_new_retry(
+    app, new_client, model_server, worker_queue, monkeypatch, late_error
+):
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        await configure(admin, model_server)
+        uid = (await admin.get("/api/v1/auth/me")).json()["id"]
+        article, version = await failed_summary(app, uid, shared=True)
+        article_id = article.rsplit("/", 1)[1]
+        retry_url = article + "/enrichment/retry"
+        accepted = await admin.post(retry_url, json={"failure_version": version})
+        assert accepted.status_code == 202, accepted.text
+        retry_id = accepted.json()["retry_id"]
+        ctx = summary_worker_context(app)
+        started, release = asyncio.Event(), asyncio.Event()
+        structured = LLMClient.structured
+
+        async def delay_first_claim(client, *args, **kwargs):
+            if started.is_set():
+                return await structured(client, *args, **kwargs)
+            started.set()
+            await release.wait()
+            if late_error:
+                raise AppError(502, "AI_TIMEOUT", "旧 Worker 超时。")
+            return EnrichedArticle(
+                detected_language="en",
+                title_translated="旧 Worker 的结果",
+                one_liner="旧摘要",
+                key_points=["一", "二", "三"],
+                suggested_tags=[],
+                importance_score=1,
+            )
+
+        monkeypatch.setattr(LLMClient, "structured", delay_first_claim)
+        old_worker = asyncio.create_task(enrich_article_job(ctx, article_id, "zh-CN", retry_id))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            async with app.state.sessions() as db:
+                row = await db.get(ArticleEnrichment, UUID(version))
+                row.updated_at -= timedelta(minutes=3)
+                await db.commit()
+            await recover_ai_queue_cron(ctx)
+            assert await app.state.redis.zcard(worker_queue) == 1
+            app.state.settings.coranto_shared_daily_token_quota = 0
+            await drain(app, worker_queue)
+            failed = (await admin.get(article)).json()["enrichment"]
+            assert failed["status"] == "failed" and failed["error_code"] == "QUOTA_EXCEEDED"
+            next_retry = await admin.post(
+                retry_url, json={"failure_version": failed["failure_version"]}
+            )
+            assert next_retry.status_code == 202, next_retry.text
+        finally:
+            release.set()
+            await old_worker
+
+        assert (await admin.get(article)).json()["enrichment"] == next_retry.json()
+        app.state.settings.coranto_shared_daily_token_quota = 23
+        await drain(app, worker_queue)
+        assert model_server.calls == {"enrich": 1}
+        final = (await admin.get(article)).json()["enrichment"]
+        assert final["status"] == "completed" and final["retry_id"] == next_retry.json()["retry_id"]
+        assert final["title_translated"] == "观测台现场笔记"
 
 
 async def test_ingest_once_translate_on_demand_and_shared_cache(

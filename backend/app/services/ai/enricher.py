@@ -76,13 +76,27 @@ def _article_message(article: Article, source_title: str, target: str, max_conte
     return json_text({**data, "content": body})
 
 
+def active_enrichment_claim(claim: ArticleEnrichment):
+    # 超时重投可重新认领同一次重试。认领时间确保旧 Worker 无法回写结果。
+    return (
+        select(ArticleEnrichment)
+        .where(
+            ArticleEnrichment.id == claim.id,
+            ArticleEnrichment.retry_id == claim.retry_id,
+            ArticleEnrichment.status == "processing",
+            ArticleEnrichment.updated_at == claim.updated_at,
+        )
+        .with_for_update()
+    )
+
+
 async def enrich(
     quota: Quota,
     article: Article,
     job_row: ArticleEnrichment,
     client: LLMClient,
     redis,
-) -> None:
+) -> bool:
     async with quota.sessions() as db:
         source_title = await db.scalar(select(Source.title).where(Source.id == article.source_id))
     result = await client.structured(
@@ -105,12 +119,15 @@ async def enrich(
     dispatch = False
     dispatch_embedding = False
     async with quota.sessions() as db:
-        row = await db.get(ArticleEnrichment, job_row.id)
+        row = await db.scalar(active_enrichment_claim(job_row))
+        if row is None:
+            return False
         stored = await db.get(Article, article.id)
-        if row is None or stored is None:
-            return
+        if stored is None:
+            return False
         stored.language = result.detected_language
         row.status = "completed"
+        row.error_code = row.error_message = None
         row.enriched_at = datetime.now(UTC)
         row.model_used = client.provider.light_model
         for field, value in result.model_dump(exclude={"detected_language"}).items():
@@ -173,3 +190,4 @@ async def enrich(
         await enqueue_embeddings(redis, [article.id])
     if dispatch:
         await enqueue_ai(redis, "translate", [(article.id, job_row.target_lang)])
+    return True
