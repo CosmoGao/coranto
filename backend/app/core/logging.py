@@ -66,9 +66,17 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for key in ("request_id", "exception_type"):
-            if value := getattr(record, key, None):
-                data[key] = value
+        for key in (
+            "request_id",
+            "exception_type",
+            "task_type",
+            "model_name",
+            "status_code",
+            "stage",
+        ):
+            value = getattr(record, key, None)
+            if value is not None:
+                data[key] = _clean(value)
         return json.dumps(data, ensure_ascii=False)
 
 

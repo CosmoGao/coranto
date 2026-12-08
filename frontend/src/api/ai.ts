@@ -1,5 +1,8 @@
 import type { Page } from "./sources";
 
+export type ThinkingMode = "default" | "off" | "on";
+export type ReasoningEffort = "low" | "medium" | "high";
+
 export type LLMProvider = {
   id: string;
   name: string;
@@ -7,12 +10,17 @@ export type LLMProvider = {
   light_model: string;
   reasoning_model: string;
   embedding_model: string | null;
+  light_thinking_mode: ThinkingMode;
+  light_reasoning_effort: ReasoningEffort | null;
+  reasoning_thinking_mode: ThinkingMode;
+  reasoning_reasoning_effort: ReasoningEffort | null;
   max_context_tokens: number;
   is_default: boolean;
   is_enabled: boolean;
   credential_configured: boolean;
   credential_updated_at: string | null;
 };
+export type LLMProviderPreset = { id: string; name: string; base_url: string };
 export type UsageTask = "enrich" | "translate_full" | "report_direct" | "report_map" | "report_reduce"
   | "health_check" | "scraper_generate" | "scraper_refine" | "scraper_repair" | "embed";
 export type UsageTier = "light" | "reasoning" | "embedding";

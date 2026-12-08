@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from app.schemas.accounts import InputModel
 
 ModelTier = Literal["light", "reasoning", "embedding"]
+ThinkingMode = Literal["default", "off", "on"]
+ReasoningEffort = Literal["low", "medium", "high"]
 TaskType = Literal[
     "enrich",
     "translate_full",
@@ -37,6 +39,10 @@ class LLMProviderCreate(InputModel):
     light_model: ProviderName
     reasoning_model: ProviderName
     embedding_model: ProviderName | None = None
+    light_thinking_mode: ThinkingMode = "default"
+    light_reasoning_effort: ReasoningEffort | None = None
+    reasoning_thinking_mode: ThinkingMode = "default"
+    reasoning_reasoning_effort: ReasoningEffort | None = None
     max_context_tokens: ModelWindow = 128000
     is_default: bool = False
     is_enabled: bool = True
@@ -50,6 +56,10 @@ class LLMProviderPatch(InputModel):
     light_model: ProviderName | None = None
     reasoning_model: ProviderName | None = None
     embedding_model: ProviderName | None = None
+    light_thinking_mode: ThinkingMode | None = None
+    light_reasoning_effort: ReasoningEffort | None = None
+    reasoning_thinking_mode: ThinkingMode | None = None
+    reasoning_reasoning_effort: ReasoningEffort | None = None
     max_context_tokens: ModelWindow | None = None
     is_default: bool | None = None
     is_enabled: bool | None = None
@@ -67,6 +77,10 @@ class LLMProviderView(BaseModel):
     light_model: str
     reasoning_model: str
     embedding_model: str | None
+    light_thinking_mode: ThinkingMode
+    light_reasoning_effort: ReasoningEffort | None
+    reasoning_thinking_mode: ThinkingMode
+    reasoning_reasoning_effort: ReasoningEffort | None
     max_context_tokens: int
     is_default: bool
     is_enabled: bool
@@ -78,6 +92,22 @@ class LLMProviderTestResult(BaseModel):
     latency_ms: int
     embedding_status: EmbeddingStatus
     embedding_latency_ms: int | None = None
+
+
+class LLMProviderPreset(BaseModel, frozen=True):
+    id: str
+    name: str
+    base_url: str
+
+
+class LLMModelListRequest(InputModel):
+    base_url: ProviderURL
+    api_key: Annotated[SecretStr, Field(max_length=4096)] | None = None
+    provider_id: UUID | None = None
+
+
+class LLMModelList(BaseModel):
+    models: list[str]
 
 
 class UsageTotals(BaseModel):

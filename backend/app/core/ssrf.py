@@ -233,7 +233,9 @@ class SafeHttpClient:
                 return await self._follow(
                     method.upper(), url, httpx.Headers(headers), content, json, target_allowed
                 )
-        except (TimeoutError, httpx.RequestError, httpx.InvalidURL):
+        except (TimeoutError, httpx.TimeoutException):
+            raise AppError(502, "PROVIDER_UNAVAILABLE", "请求上游服务超时，请稍后重试。") from None
+        except (httpx.RequestError, httpx.InvalidURL):
             # 上游 URL、响应正文和传输异常均可能包含私有凭据。
             raise _upstream_error() from None
 
