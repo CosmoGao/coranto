@@ -91,6 +91,20 @@
 .reader-results { margin-block-start: var(--space-2); }
 .reader-batch { padding: var(--space-2); background: var(--color-bg); border-radius: var(--radius-control); }
 .reader-batch .select-trigger, .reader-pagination .select-trigger { width: auto; }
+.reader-retry-help { flex-basis: 100%; color: var(--color-text-muted); }
+.reader-retry-result {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  padding: var(--space-3);
+  margin-block-end: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+.reader-retry-result summary { cursor: pointer; }
+.reader-retry-reasons { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.reader-retry-reasons li + li { margin-block-start: var(--space-2); }
+.reader-retry-result .reader-retry-reasons { margin-block-start: var(--space-2); }
 .reader-pagination { padding-block: var(--space-2); }
 .reader-row {
   display: grid;

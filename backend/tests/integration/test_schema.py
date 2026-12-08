@@ -23,6 +23,8 @@ TABLES = {
     "event_clusters",
     "event_cluster_articles",
     "article_enrichments",
+    "enrichment_retry_batches",
+    "enrichment_retry_batch_items",
     "article_translations",
     "tags",
     "article_tags",

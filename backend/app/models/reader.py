@@ -33,6 +33,30 @@ class ArticleEnrichment(Base):
     )
 
 
+class EnrichmentRetryBatch(Base):
+    __tablename__ = "enrichment_retry_batches"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    target_lang: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EnrichmentRetryBatchItem(Base):
+    __tablename__ = "enrichment_retry_batch_items"
+
+    batch_id: Mapped[UUID] = mapped_column(
+        ForeignKey("enrichment_retry_batches.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    # 批次历史在文章移除后仍保留此项及汇总计数。
+    article_id: Mapped[UUID | None]
+    retry_id: Mapped[UUID | None] = mapped_column(unique=True)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    reason_code: Mapped[str | None] = mapped_column(String(64))
+    reason_message: Mapped[str | None] = mapped_column(String(512))
+
+
 class ArticleTranslation(Base):
     __tablename__ = "article_translations"
 

@@ -33,6 +33,10 @@ class MockLLM:
         self.app.get("/v1/models")(self.catalog)
         self.app.post("/v1/chat/completions")(self.chat)
         self.app.post("/v1/embeddings")(self.embed)
+        self.app.get("/fixture/calls")(self.call_counts)
+
+    async def call_counts(self):
+        return dict(self.calls)
 
     async def catalog(self, request: Request):
         await asyncio.sleep(0.2)

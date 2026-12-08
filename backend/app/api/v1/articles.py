@@ -21,6 +21,9 @@ from app.schemas.reader import (
     ArticleTagPatch,
     ArticleTagView,
     BatchStatePatch,
+    EnrichmentBatchProgress,
+    EnrichmentBatchReceipt,
+    EnrichmentBatchRequest,
     EnrichmentRetry,
     EnrichmentView,
     TranslationView,
@@ -39,6 +42,7 @@ from app.services.article_service import (
     write_states,
 )
 from app.services.clustering_service import cluster_summaries, related_articles
+from app.services.enrichment_batch_service import enrichment_batch_progress, submit_enrichment_batch
 from app.services.search_service import search_articles
 from app.services.tag_service import article_tags, replace_article_tags
 
@@ -60,7 +64,13 @@ async def list_items(
     if filters.page_size not in (20, 50, 100):
         raise AppError(422, "VALIDATION_ERROR", "每页条数须为 20、50 或 100。")
     page = await list_articles(
-        db, identity.user, filters, filters.sort, filters.page, filters.page_size
+        db,
+        identity.user,
+        filters,
+        filters.sort,
+        filters.page,
+        filters.page_size,
+        can_write=identity.auth_type == "session" or "write:articles" in identity.scopes,
     )
     summaries = await cluster_summaries(db, identity.user.id, [item.id for item in page.items])
     for item in page.items:
@@ -78,6 +88,23 @@ async def batch_state(data: BatchStatePatch, identity: WriteArticles, db: DB) ->
         filters=data.filters,
     )
     return {"updated": count}
+
+
+@router.post("/enrichment/retry-batches", status_code=202)
+async def retry_enrichment_batch(
+    data: EnrichmentBatchRequest, identity: WriteArticles, db: DB, request: Request
+) -> EnrichmentBatchReceipt:
+    receipt, dispatch = await submit_enrichment_batch(db, identity.user, data.articles)
+    await db.commit()
+    await enqueue_ai(request.app.state.redis, "enrich", dispatch)
+    return receipt
+
+
+@router.get("/enrichment/retry-batches/{batch_id}")
+async def retry_enrichment_batch_progress(
+    batch_id: UUID, identity: ReadArticles, db: DB
+) -> EnrichmentBatchProgress:
+    return await enrichment_batch_progress(db, identity.user, batch_id)
 
 
 @router.get("/search")

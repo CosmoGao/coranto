@@ -6,8 +6,9 @@ import type { User } from "../../api/accounts";
 import { api, errorMessage } from "../../api/client";
 import { clustersKey } from "../../api/clusters";
 import {
-  articleKey, detailQuery, listQuery, readerLists, readerSourcesQuery, tagQuery, tagsKey,
+  articleKey, detailQuery, listQuery, readerDetails, readerLists, readerSourcesQuery, tagQuery, tagsKey,
   type Article, type ArticleDetail, type ArticleSort, type ArticleState, type ArticleTag, type ReaderFilters,
+  type EnrichmentBatchReceipt,
 } from "../../api/reader";
 import { formatTime, groupQuery, sourcesKey } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
@@ -19,9 +20,10 @@ import { useBasket } from "../reports/Basket";
 import { WechatImportDialog } from "../sources/WechatImportDialog";
 import { ArticleTagEditor, ReaderArticleDetail, type UpdateState } from "./ArticleDetails";
 import { ReaderFilterPane } from "./ReaderFilters";
+import { SummaryRetryConfirmation, SummaryRetryResult, type SelectedSummary } from "./SummaryRetryBatch";
 
 const EMPTY_FILTERS: ReaderFilters = {
-  q: "", source_id: "", group_id: "", tag_ids: "", is_read: "", is_starred: "", dedupe_clusters: false,
+  q: "", source_id: "", group_id: "", tag_ids: "", is_read: "", is_starred: "", enrichment_status: "", dedupe_clusters: false,
 };
 const SORTS = [
   { value: "published_desc", label: "最近发布" },
@@ -64,6 +66,7 @@ function ArticleRow({ item, current, selected, disabled, toggle, onOpen, buttonR
         <span className="reader-chips">
           {!item.state.is_read && <Badge tone="info">未读</Badge>}
           {item.state.is_starred && <Badge>已收藏</Badge>}
+          {item.enrichment_summary?.status === "failed" && <Badge tone="danger">摘要失败</Badge>}
           {item.cluster && item.cluster.source_count > 1 && <Badge>
             <Layers2 aria-hidden="true" />关联 {item.cluster.source_count} 个来源
           </Badge>}
@@ -82,13 +85,17 @@ export function ReaderPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
   const candidate = params.get("article") ?? "";
   const selectedArticle = uuid.test(candidate) ? candidate : "";
+  const batchCandidate = params.get("summary_batch") ?? "";
+  const summaryBatchId = uuid.test(batchCandidate) ? batchCandidate : "";
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [draft, setDraft] = useState("");
   const [sort, setSort] = useState<ArticleSort>("published_desc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [checked, setChecked] = useState(new Map<string, Article["enrichment_summary"]>());
   const [batch, setBatch] = useState<keyof typeof BATCH>("read");
+  const [retrySelection, setRetrySelection] = useState<SelectedSummary[] | null>(null);
+  const [retryReceipt, setRetryReceipt] = useState<EnrichmentBatchReceipt | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [editor, setEditor] = useState<string | null>(null);
   const articleButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -98,6 +105,7 @@ export function ReaderPage({ user }: { user: User }) {
   const relatedTarget = useRef<string | null>(null);
   const tagOpener = useRef<HTMLButtonElement>(null);
   const filterTrigger = useRef<HTMLButtonElement>(null);
+  const retryTrigger = useRef<HTMLButtonElement>(null);
 
   const groups = useQuery(groupQuery(user.id));
   const sources = useQuery(readerSourcesQuery(user.id));
@@ -136,7 +144,7 @@ export function ReaderPage({ user }: { user: User }) {
       method: "POST", body: { article_ids: ids, ...BATCH[batch].values },
     }),
     onSuccess: ({ updated }) => {
-      setChecked(new Set());
+      setChecked(new Map());
       invalidateStates();
       if (selectedArticle) void client.invalidateQueries({ queryKey: articleKey(user, selectedArticle) });
       notify(`已更新 ${updated} 篇文章`);
@@ -165,7 +173,7 @@ export function ReaderPage({ user }: { user: User }) {
 
   function pageState(next: number) {
     setPage(next);
-    setChecked(new Set());
+    setChecked(new Map());
     batchChange.reset();
     articleList.current?.scrollTo({ top: 0 });
   }
@@ -182,6 +190,20 @@ export function ReaderPage({ user }: { user: User }) {
     setDraft("");
     setSort("published_desc");
     changeFilters(EMPTY_FILTERS);
+  }
+
+  function batchSubmitted(receipt: EnrichmentBatchReceipt) {
+    setRetryReceipt(receipt);
+    setRetrySelection(null);
+    setChecked(new Map());
+    articleList.current?.scrollTo({ top: 0 });
+    setParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.set("summary_batch", receipt.batch_id);
+      return next;
+    }, { replace: true });
+    void client.invalidateQueries({ queryKey: readerLists(user.id) });
+    void client.invalidateQueries({ queryKey: readerDetails(user.id) });
   }
 
   function updateTags(id: string, next: ArticleTag[]) {
@@ -235,7 +257,17 @@ export function ReaderPage({ user }: { user: User }) {
 
   const filtered = Object.values(filters).some(Boolean);
   const items = articles.data?.items ?? [];
-  const selectionCount = items.filter((item) => checked.has(item.id)).length;
+  const selected = items.filter((item) => checked.has(item.id));
+  const selectionCount = selected.length;
+  const retryable = selected.flatMap<SelectedSummary>(({ id }) => {
+    const seen = checked.get(id);
+    return seen?.can_retry && seen.failure_version
+      ? [{ article_id: id, failure_version: seen.failure_version, billed_scope: seen.billed_scope }]
+      : [];
+  });
+  const hasReadOnlySummary = selected.some(({ enrichment_summary: summary }) =>
+    summary?.status === "failed" && summary.billed_scope === "system_shared" && !summary.can_retry,
+  );
   const canSelect = !articles.isPlaceholderData && !batchChange.isPending;
   const sourceError = sources.error ?? groups.error;
   const pane = <ReaderFilterPane filters={filters} groups={groups.data ?? []} sources={sources.data ?? []} tags={tags.data ?? []}
@@ -263,7 +295,7 @@ export function ReaderPage({ user }: { user: User }) {
           <Link2 aria-hidden="true" />导入公众号文章
         </Button>} />
         {!desktop && <Drawer side="left" open={filterOpen} onOpenChange={setFilterOpen}
-          title="筛选与来源" description="按来源、阅读状态或个人标签筛选文章。"
+          title="筛选与来源" description="按来源、阅读状态、标签或摘要状态筛选文章。"
           trigger={<Button ref={filterTrigger} variant="secondary"><Filter aria-hidden="true" />筛选与来源</Button>}>
           <div className="overlay-body reader-filter-drawer">{pane}</div>
         </Drawer>}
@@ -295,6 +327,8 @@ export function ReaderPage({ user }: { user: User }) {
           <Checkbox label="合并近似重复" checked={filters.dedupe_clusters}
             onCheckedChange={(checked) => changeFilters({ dedupe_clusters: checked === true })} />
         </form>
+        {summaryBatchId && <SummaryRetryResult userId={user.id} id={summaryBatchId}
+          receipt={retryReceipt?.batch_id === summaryBatchId ? retryReceipt : null} />}
         {articles.isPending && <Skeleton label="正在加载文章…" />}
         {articles.isError && <EmptyState icon={CircleAlert} title="无法加载文章" description={errorMessage(articles.error)}
           action={<Button variant="secondary" onClick={() => void articles.refetch()}>重试</Button>} />}
@@ -303,17 +337,22 @@ export function ReaderPage({ user }: { user: User }) {
             <span role="status">{articles.isFetching ? "正在更新…" : `共 ${articles.data.total} 篇`}</span>
             {!!items.length && <Checkbox label="本页全选" disabled={!canSelect}
               checked={selectionCount === items.length ? true : selectionCount ? "indeterminate" : false}
-              onCheckedChange={(include) => setChecked(new Set(include ? items.map(({ id }) => id) : []))} />}
+              onCheckedChange={(include) => setChecked(new Map(include
+                ? items.map(({ id, enrichment_summary }) => [id, checked.has(id) ? checked.get(id) : enrichment_summary])
+                : []))} />}
           </div>
           {!!selectionCount && <div className="reader-batch">
             <span>本页已选 {selectionCount} 篇</span>
             <Select aria-label="批量操作" value={batch} disabled={!canSelect} onValueChange={(value) => setBatch(value as keyof typeof BATCH)}
               options={Object.entries(BATCH).map(([value, { label }]) => ({ value, label }))} />
             <Button variant="secondary" disabled={stateChange.isPending || !canSelect} loading={batchChange.isPending} loadingLabel="正在更新…"
-              onClick={() => batchChange.mutate(items.filter((item) => checked.has(item.id)).map(({ id }) => id))}>应用到已选</Button>
+              onClick={() => batchChange.mutate(selected.map(({ id }) => id))}>应用到已选</Button>
             <Button variant="secondary" disabled={!canSelect || !basket.available}
-              onClick={() => basket.change.mutate({ action: "add", ids: items.filter((item) => checked.has(item.id)).map(({ id }) => id) },
-                { onSuccess: () => setChecked(new Set()) })}>加入选材篮</Button>
+              onClick={() => basket.change.mutate({ action: "add", ids: selected.map(({ id }) => id) },
+                { onSuccess: () => setChecked(new Map()) })}>加入选材篮</Button>
+            <Button ref={retryTrigger} variant="secondary" disabled={!canSelect || !retryable.length}
+              onClick={() => setRetrySelection(retryable)}>补跑所选摘要</Button>
+            {hasReadOnlySummary && <span className="reader-retry-help">共享摘要由可查看该文章的管理员补跑。</span>}
           </div>}
           <FormError message={batchChange.error ? errorMessage(batchChange.error) : undefined} />
           {items.length ? <ul className="reader-rows">
@@ -321,8 +360,9 @@ export function ReaderPage({ user }: { user: User }) {
               selected={checked.has(item.id)} disabled={!canSelect}
               buttonRef={(button) => { if (button) articleButtons.current.set(item.id, button); else articleButtons.current.delete(item.id); }}
               toggle={() => setChecked((previous) => {
-                const next = new Set(previous);
-                if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+                const next = new Map(previous);
+                // 保留勾选时看到的版本，后台刷新后仍由服务端复核。
+                if (next.has(item.id)) next.delete(item.id); else next.set(item.id, item.enrichment_summary);
                 return next;
               })}
               onOpen={() => chooseArticle(item.id)} />)}
@@ -350,6 +390,9 @@ export function ReaderPage({ user }: { user: User }) {
         <section className="overlay-body reader-detail" ref={detailScroll} aria-label="正文与关联报道">{articlePanel}</section>
       </Drawer>}
     </div>
+    {retrySelection && <SummaryRetryConfirmation selection={retrySelection}
+      close={() => setRetrySelection(null)} submitted={batchSubmitted}
+      focusOnClose={() => retryTrigger.current && !retryTrigger.current.disabled ? retryTrigger.current : articleList.current} />}
     {editor && detail.data?.id === editor && <ArticleTagEditor article={detail.data}
       tags={tags.data ?? []} loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()}
       close={() => setEditor(null)} focusOnClose={() => tagOpener.current}

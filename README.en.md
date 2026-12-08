@@ -16,6 +16,7 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - Sources and the Intelligence Wall surface consecutive failures, empty results, and drops in parsing rates. For declarative scrapers, run a diagnosis and review the proposed rule changes and preview samples before applying a repair.
 - Follow WeChat Official Accounts through WeWe-RSS or RSSHub, or import a single shared article from Sources or Reader. Imported articles are deduplicated, stored in a private subscription, and sent to AI enrichment.
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
+- Filter the reader to failed summaries and select the articles to retry on the current page. The confirmation shows how many articles use the personal quota or shared budget. After submission, you can check each result. An administrator with access to a shared article can retry its summary.
 - Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
 - The report workbench combines filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
 
