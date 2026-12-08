@@ -185,6 +185,13 @@
 }
 .auth-external .button-content { min-width: 0; overflow-wrap: anywhere; }
 .public-state { width: min(100%, var(--dialog-max)); margin-block: auto; }
+.route-error { height: 100%; }
+.route-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+}
 
 @media (max-width: 1199px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--header-h) minmax(0, 1fr); }

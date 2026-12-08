@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, CircleAlert, XCircle, CircleCheck, LoaderCircle, Clock, Download } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleAlert, CircleHelp, XCircle, CircleCheck, LoaderCircle, Clock, Download } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import { errorMessage } from "../../api/client";
 import { downloadHref, type ReportStatus, type Strategy } from "../../api/reports";
@@ -18,7 +18,8 @@ const STATUS = {
 export const strategyLabel = (strategy: Strategy) => strategy === "direct" ? "直接综合" : "分层综合";
 
 export function ReportStatusBadge({ status }: { status: ReportStatus }) {
-  const { label, icon: Icon, tone } = STATUS[status];
+  const { label, icon: Icon, tone } = typeof status === "string" && Object.hasOwn(STATUS, status)
+    ? STATUS[status] : { label: "状态未知", icon: CircleHelp, tone: "neutral" } as const;
   return <Badge tone={tone}><Icon aria-hidden="true" />{label}</Badge>;
 }
 

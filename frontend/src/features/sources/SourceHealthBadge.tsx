@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, CirclePause, FileCheck, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleHelp, CirclePause, FileCheck, TriangleAlert } from "lucide-react";
 import type { DriftAlertSummary } from "../../api/drift";
 import type { Health } from "../../api/sources";
 import { Badge } from "../../components/ui/Surfaces";
@@ -11,7 +11,8 @@ export const SOURCE_HEALTH = {
 } as const;
 
 export function SourceHealthBadge({ status }: { status: Health }) {
-  const { label, tone, Icon } = SOURCE_HEALTH[status];
+  const { label, tone, Icon } = typeof status === "string" && Object.hasOwn(SOURCE_HEALTH, status)
+    ? SOURCE_HEALTH[status] : { label: "状态未知", tone: "neutral", Icon: CircleHelp } as const;
   return <Badge tone={tone}><Icon aria-hidden="true" />{label}</Badge>;
 }
 

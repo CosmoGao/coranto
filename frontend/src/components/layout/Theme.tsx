@@ -15,14 +15,16 @@ const themeOptions = [
 ];
 const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 
+function normalizeTheme(value: unknown): ThemePreference {
+  return value === "light" || value === "dark" ? value : "system";
+}
+
 function storedTheme(): ThemePreference {
   try {
-    const value = localStorage.getItem(storageKey);
-    if (value === "light" || value === "dark") return value;
+    return normalizeTheme(localStorage.getItem(storageKey));
   } catch {
-    // 浏览器禁用存储时仍可使用本次主题选择。
+    return "system";
   }
-  return "system";
 }
 
 function applyTheme(preference: ThemePreference) {
@@ -38,9 +40,10 @@ const ThemeContext = createContext<{
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setTheme] = useState(storedTheme);
   const setPreference = useCallback((next: ThemePreference) => {
-    applyTheme(next);
-    try { localStorage.setItem(storageKey, next); } catch { /* 当前主题已应用 */ }
-    setTheme(next);
+    const theme = normalizeTheme(next);
+    applyTheme(theme);
+    try { localStorage.setItem(storageKey, theme); } catch { /* 当前主题已应用 */ }
+    setTheme(theme);
   }, []);
 
   useEffect(() => {
