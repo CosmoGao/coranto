@@ -52,6 +52,8 @@ coranto packs list -o json
 
 也可用下方环境变量托管，回调中的 slug 分别固定为 `feishu` 和 `oidc`。托管项在后台只读，Client Secret 只写入。未配置提供商时单点登录默认关闭，本地密码登录可用。自动注册和按已验证邮箱自动关联默认关闭。已有账号可在「个人设置 → 外部账号绑定」手动关联。
 
+飞书用户信息可以返回用户邮箱（`email`）与企业邮箱（`enterprise_email`），接口没有 `email_verified` 标记。启用自动绑定前请确认你信任当前飞书应用管理的邮箱，并按需配置「允许的邮箱域名」。自动绑定会查找两个邮箱并校验命中账号的邮箱域名，两个邮箱对应不同账号时需手动绑定。自动注册和手动绑定优先使用合法的企业邮箱。通用 OIDC 仍要求 `email_verified` 为布尔值 `true`。 [飞书用户信息接口](https://open.feishu.cn/document/server-docs/authentication-management/login-state-management/get)
+
 ### 团队共享源包与模板
 
 - 在「信息源 → 团队共享源包」中，从本人已订阅且无凭据的公开源发布源包。团队成员可查看推荐说明，一次订阅多个源到已有或新建分组。新订阅直接复用现有信息源和历史文章，原有订阅保留原设置。作者和管理员可编辑或删除源包，管理员可设为官方推荐。
@@ -113,7 +115,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_PUBLIC_BASE_URL`、`CORANTO_OAUTH_HOST_ALLOWLIST` | 默认留空。前者可固定 OAuth 回调的公开来源，填写协议、主机与非默认端口。后者是逗号分隔的内网 IdP 精确主机名。 |
 | `CORANTO_FEISHU_CLIENT_ID`、`CORANTO_FEISHU_CLIENT_SECRET`、`CORANTO_FEISHU_DISPLAY_NAME` | 默认留空。ID 和密钥同时设置时启用托管飞书 OAuth，显示名默认「飞书」。 |
 | `CORANTO_FEISHU_AUTHORIZE_URL`、`CORANTO_FEISHU_TOKEN_URL`、`CORANTO_FEISHU_USERINFO_URL` | 默认留空并使用飞书官方端点。 |
-| `CORANTO_FEISHU_AUTO_REGISTER`、`CORANTO_FEISHU_DEFAULT_ROLE`、`CORANTO_FEISHU_ALLOWED_DOMAINS` | 留空时分别使用 `false`、`member`、空白名单。允许域名以逗号分隔，要求提供商返回已验证邮箱。 |
+| `CORANTO_FEISHU_AUTO_REGISTER`、`CORANTO_FEISHU_DEFAULT_ROLE`、`CORANTO_FEISHU_ALLOWED_DOMAINS` | 留空时分别使用 `false`、`member`、空白名单。配置逗号分隔的域名后，自动注册使用的飞书邮箱必须符合域名限制。 |
 | `CORANTO_OIDC_CLIENT_ID`、`CORANTO_OIDC_CLIENT_SECRET`、`CORANTO_OIDC_ISSUER_URL` | 默认留空，三项同时配置时启用托管 OIDC。 |
 | `CORANTO_OIDC_DISPLAY_NAME`、`CORANTO_OIDC_SCOPES` | 留空时分别为「OIDC 单点登录」和 `openid email profile`，Scope 以空格分隔。 |
 | `CORANTO_OIDC_AUTO_REGISTER`、`CORANTO_OIDC_DEFAULT_ROLE`、`CORANTO_OIDC_ALLOWED_DOMAINS` | 留空时分别使用 `false`、`member`、空白名单。允许域名以逗号分隔，要求提供商返回已验证邮箱。 |

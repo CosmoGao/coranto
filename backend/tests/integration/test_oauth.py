@@ -10,7 +10,9 @@ from sqlalchemy import select
 from uvicorn import Config, Server
 
 from app.core.crypto import CredentialCipher, credential_aad
+from app.core.errors import AppError
 from app.models.accounts import OAuthProvider, User
+from app.services import oauth_service as oauth
 from app.services.oauth_service import Transaction
 from tests.fixtures.oauth_idp import FEISHU_CLIENT, MOCK_SECRET, OIDC_CLIENT, MockOAuthIdP
 
@@ -50,6 +52,23 @@ async def idp(app):
         finally:
             server.should_exit = True
             await task
+
+
+@pytest.fixture
+def admission_errors(monkeypatch):
+    # 回调把准入错误重定向至登录页，同时核验重定向前的服务层状态码。
+    errors: list[AppError] = []
+    finish_flow = oauth.finish_flow
+
+    async def record_error(*args):
+        try:
+            return await finish_flow(*args)
+        except AppError as error:
+            errors.append(error)
+            raise
+
+    monkeypatch.setattr(oauth, "finish_flow", record_error)
+    return errors
 
 
 async def setup(client):
@@ -441,20 +460,162 @@ async def test_admission_controls_prevent_implicit_email_takeover(new_client, id
 
 
 @pytest.mark.parametrize(
-    ("union", "subject"), [(True, "union:fixture-union"), (False, "open:fixture-open")]
+    ("union", "claims", "external_email", "account_email"),
+    [
+        (True, {}, "feishu@example.com", "feishu@example.com"),
+        (False, {"enterprise_email": "TEAM@EXAMPLE.COM"}, "team@example.com", "team@example.com"),
+        (True, {"enterprise_email": "invalid"}, "feishu@example.com", "feishu@example.com"),
+        (True, {"email_verified": False}, "feishu@example.com", None),
+    ],
+    ids=["email", "enterprise-first", "invalid-enterprise", "explicitly-unverified"],
 )
-async def test_feishu_v2_exchange_v1_userinfo(new_client, idp, union, subject):
+async def test_feishu_v2_exchange_v1_userinfo(
+    new_client, idp, union, claims, external_email, account_email
+):
     async with new_client() as owner, new_client() as browser:
         await setup(owner)
         await create(owner, idp, "feishu", auto_register=True)
+        idp.feishu.update(claims)
         if not union:
             del idp.feishu["union_id"]
         response = await roundtrip(browser, "feishu", next="https://foreign.example.com")
         assert response.headers["location"] == "/reader"
         me = (await browser.get(AUTH + "/me")).json()
         assert me["display_name"] == "飞书模拟用户" and not me["has_local_password"]
-        assert me["email"].endswith("@oauth.invalid")
+        if account_email is None:
+            assert me["email"].endswith("@oauth.invalid")
+        else:
+            assert me["email"] == account_email
         (link,) = (await browser.get(IDENTITIES)).json()
-        assert link["external_subject"] == subject
-        assert link["external_email"] == idp.feishu["email"]
+        assert link["external_subject"] == ("union:fixture-union" if union else "open:fixture-open")
+        assert link["external_email"] == external_email
         assert idp.exchange_requests == idp.userinfo_requests == 1
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"email": "OWNER@EXAMPLE.COM"},
+        {"enterprise_email": "OWNER@EXAMPLE.COM"},
+        {"email": "OWNER@EXAMPLE.COM", "enterprise_email": "team@elsewhere.com"},
+        {"email": "personal@elsewhere.com", "enterprise_email": "OWNER@EXAMPLE.COM"},
+        {"email": OWNER["email"], "enterprise_email": "OWNER@EXAMPLE.COM"},
+    ],
+    ids=["email", "enterprise-email", "personal-match", "enterprise-match", "same-address"],
+)
+async def test_feishu_auto_links_matching_email(new_client, idp, claims):
+    idp.feishu.pop("email")
+    idp.feishu.update(claims)
+    async with new_client() as owner, new_client() as browser:
+        user = await setup(owner)
+        await create(
+            owner,
+            idp,
+            "feishu",
+            auto_link_by_verified_email=True,
+            allowed_email_domains=["example.com"],
+        )
+        for _ in range(2):
+            assert (await roundtrip(browser, "feishu")).headers["location"] == "/reader"
+            assert (await browser.get(AUTH + "/me")).json()["id"] == user["id"]
+            (link,) = (await browser.get(IDENTITIES)).json()
+            assert link["external_email"] == OWNER["email"]
+
+
+@pytest.mark.parametrize(
+    ("claims", "auto_link", "allowed_domains", "code", "status"),
+    [
+        ({"email": OWNER["email"]}, False, [], "email_exists_bind_required", 409),
+        (
+            {"enterprise_email": OWNER["email"], "email_verified": False},
+            True,
+            [],
+            "email_exists_bind_required",
+            409,
+        ),
+        (
+            {"email": OWNER["email"], "enterprise_email": "other@company.example.com"},
+            True,
+            ["company.example.com"],
+            "email_domain_not_allowed",
+            403,
+        ),
+        (
+            {"email": "new@example.com", "enterprise_email": "other@company.example.com"},
+            True,
+            ["example.com"],
+            "email_domain_not_allowed",
+            403,
+        ),
+    ],
+    ids=["link-disabled", "explicitly-unverified", "link-domain", "registration-domain"],
+)
+async def test_feishu_rejects_ineligible_email(
+    new_client, idp, admission_errors, claims, auto_link, allowed_domains, code, status
+):
+    idp.feishu.update(claims)
+    async with new_client() as owner, new_client() as browser:
+        await setup(owner)
+        await create(
+            owner,
+            idp,
+            "feishu",
+            auto_register=True,
+            auto_link_by_verified_email=auto_link,
+            allowed_email_domains=allowed_domains,
+        )
+        response = await roundtrip(browser, "feishu")
+        assert response.headers["location"] == f"/login?oauth_error={code}"
+        (error,) = admission_errors
+        assert (error.status, error.code) == (status, f"OAUTH_{code.upper()}")
+        assert (await browser.get(AUTH + "/me")).status_code == 401
+        assert (await owner.get(IDENTITIES)).json() == []
+
+
+async def test_feishu_email_conflict_requires_manual_binding(new_client, idp, admission_errors):
+    enterprise = "member@company.example.com"
+    idp.feishu.update(email=OWNER["email"], enterprise_email=enterprise)
+    async with new_client() as owner, new_client() as browser:
+        await setup(owner)
+        created = await owner.post(
+            "/api/v1/admin/users",
+            json={**OWNER, "email": enterprise, "username": "fixture-member"},
+        )
+        assert created.status_code == 201
+        await create(
+            owner,
+            idp,
+            "feishu",
+            auto_link_by_verified_email=True,
+            allowed_email_domains=["example.com"],
+        )
+        response = await roundtrip(browser, "feishu")
+        assert response.headers["location"] == "/login?oauth_error=email_conflict_bind_required"
+        (error,) = admission_errors
+        assert (error.status, error.code) == (409, "OAUTH_EMAIL_CONFLICT_BIND_REQUIRED")
+        assert (await browser.get(AUTH + "/me")).status_code == 401
+        assert (await owner.get(IDENTITIES)).json() == []
+
+        response = await roundtrip(owner, "feishu", intent="link")
+        assert response.headers["location"] == "/settings?tab=connections&oauth_result=linked"
+        (link,) = (await owner.get(IDENTITIES)).json()
+        assert link["external_email"] == enterprise
+
+
+@pytest.mark.parametrize("verified", [None, False, "true"], ids=["missing", "false", "string"])
+async def test_oidc_auto_link_requires_boolean_true(new_client, idp, admission_errors, verified):
+    idp.profile["email"] = OWNER["email"]
+    if verified is None:
+        del idp.profile["email_verified"]
+    else:
+        idp.profile["email_verified"] = verified
+    idp.include_profile_in_token = True
+    async with new_client() as owner, new_client() as browser:
+        await setup(owner)
+        await create(owner, idp, auto_link_by_verified_email=True)
+        response = await roundtrip(browser)
+        assert response.headers["location"] == "/login?oauth_error=email_exists_bind_required"
+        (error,) = admission_errors
+        assert (error.status, error.code) == (409, "OAUTH_EMAIL_EXISTS_BIND_REQUIRED")
+        assert (await browser.get(AUTH + "/me")).status_code == 401
+        assert (await owner.get(IDENTITIES)).json() == []

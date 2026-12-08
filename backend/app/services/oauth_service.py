@@ -84,9 +84,13 @@ class Endpoints:
 @dataclass(frozen=True)
 class Profile:
     subject: str
-    email: str | None
+    emails: tuple[str, ...]
     email_verified: bool
     name: str | None
+
+    @property
+    def email(self) -> str | None:
+        return self.emails[0] if self.emails else None
 
 
 def _error(code: str, message: str, status: int = 400) -> AppError:
@@ -376,21 +380,25 @@ def _text(value: Any, limit: int) -> str | None:
     return None
 
 
-def _profile(subject: Any, claims: dict) -> Profile:
+def _email(value: Any) -> str | None:
+    try:
+        return str(EMAIL.validate_python(value)).lower() if value else None
+    except ValidationError:
+        return None
+
+
+def _profile(subject: Any, claims: dict, *, feishu: bool = False) -> Profile:
     if not isinstance(subject, str) or not 0 < len(subject) <= 255 or not subject.isascii():
         raise _invalid_identity()
     if not all(32 < ord(c) < 127 for c in subject):
         raise _invalid_identity()
-    try:
-        email = str(EMAIL.validate_python(claims["email"])).lower() if claims.get("email") else None
-    except ValidationError:
-        email = None
-    return Profile(
-        subject,
-        email,
-        bool(email and claims.get("email_verified") is True),
-        _text(claims.get("name"), 255),
-    )
+    email = _email(claims.get("email"))
+    enterprise_email = _email(claims.get("enterprise_email")) if feishu else None
+    emails = tuple(dict.fromkeys(value for value in (enterprise_email, email) if value))
+    verified = claims.get("email_verified")
+    # 飞书用户信息接口通常只返回邮箱字段，通用 OIDC 仍要求布尔值 true。
+    email_verified = verified is not False if feishu else verified is True
+    return Profile(subject, emails, bool(emails) and email_verified, _text(claims.get("name"), 255))
 
 
 async def exchange_code(
@@ -432,9 +440,9 @@ async def exchange_code(
             raise _invalid_identity()
         union_id, open_id = claims.get("union_id"), claims.get("open_id")
         if isinstance(union_id, str) and union_id:
-            return _profile(f"union:{union_id}", claims)
+            return _profile(f"union:{union_id}", claims, feishu=True)
         if isinstance(open_id, str) and open_id:
-            return _profile(f"open:{open_id}", claims)
+            return _profile(f"open:{open_id}", claims, feishu=True)
         raise _invalid_identity()
 
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
@@ -470,19 +478,19 @@ async def exchange_code(
         )
         return Profile(
             profile.subject,
-            profile.email or extra.email,
+            profile.emails or extra.emails,
             verified,
             profile.name or extra.name,
         )
     return profile
 
 
-def _check_domains(provider: Provider, profile: Profile) -> None:
+def _check_domains(provider: Provider, email: str | None, email_verified: bool) -> None:
     allowed = provider.fields.allowed_email_domains
     if allowed and (
-        not profile.email_verified
-        or profile.email is None
-        or profile.email.rsplit("@", 1)[-1].encode("idna").decode() not in allowed
+        not email_verified
+        or email is None
+        or email.rsplit("@", 1)[-1].encode("idna").decode() not in allowed
     ):
         raise _error("EMAIL_DOMAIN_NOT_ALLOWED", "仅允许使用已验证的指定域名邮箱登录。", 403)
 
@@ -499,22 +507,32 @@ async def linked_user(request: Request, db: AsyncSession, tx: Transaction) -> Us
 
 async def _register_or_link(
     db: AsyncSession, settings: Settings, provider: Provider, profile: Profile
-) -> User:
-    user = (
-        await db.scalar(select(User).where(User.email == profile.email)) if profile.email else None
+) -> tuple[User, str | None]:
+    users = (
+        (await db.scalars(select(User).where(User.email.in_(profile.emails)))).all()
+        if profile.emails
+        else []
     )
-    if user is not None:
+    if len(users) > 1:
+        raise _error(
+            "EMAIL_CONFLICT_BIND_REQUIRED",
+            "飞书返回的邮箱对应多个邸报账号，请登录要绑定的账号后手动绑定。",
+            409,
+        )
+    if users:
+        (user,) = users
         if not (provider.fields.auto_link_by_verified_email and profile.email_verified):
             raise _error("EMAIL_EXISTS_BIND_REQUIRED", "请用已有账号登录后手动绑定。", 409)
-        _check_domains(provider, profile)
-        return user
+        _check_domains(provider, user.email, profile.email_verified)
+        return user, user.email
     if not provider.fields.auto_register:
         raise _error("REGISTRATION_DISABLED", "此提供商未开放注册，请联系管理员。", 403)
-    _check_domains(provider, profile)
+    email = profile.email
+    _check_domains(provider, email, profile.email_verified)
     username = f"oauth-{uuid7().hex}"
     user = add_account(
         db,
-        email=profile.email if profile.email_verified else f"{username}@oauth.invalid",
+        email=email if profile.email_verified else f"{username}@oauth.invalid",
         username=username,
         display_name=(profile.name or provider.fields.display_name)[:128],
         password_hash="!oauth:" + secrets.token_hex(16),
@@ -522,7 +540,7 @@ async def _register_or_link(
         quota=settings.coranto_default_user_daily_token_quota,
     )
     await db.flush()
-    return user
+    return user, email
 
 
 async def finish_flow(
@@ -542,6 +560,7 @@ async def finish_flow(
     if binding is not None and binding.provider_namespace != provider.namespace:
         raise _error("IDENTITY_CONFLICT", "此外部账号与现有绑定冲突。", 409)
 
+    external_email = profile.email
     if tx.intent == "link":
         user = await linked_user(request, db, tx)
         user = await lock_user(db, user.id)
@@ -551,8 +570,11 @@ async def finish_flow(
             raise _error("IDENTITY_CONFLICT", "此外部账号已绑定到其他用户。", 409)
     elif binding is not None:
         user = await lock_user(db, binding.user_id)
+        # 邮箱仍由提供商返回时，保留绑定时的邮箱。
+        if binding.external_email in profile.emails:
+            external_email = binding.external_email
     else:
-        user = await _register_or_link(db, settings, provider, profile)
+        user, external_email = await _register_or_link(db, settings, provider, profile)
         user = await lock_user(db, user.id)
     if user is None or not user.is_active:
         raise _error("ACCOUNT_DISABLED", "此账号已停用，请联系管理员。", 403)
@@ -574,7 +596,7 @@ async def finish_flow(
             external_subject=profile.subject,
         )
         db.add(binding)
-    binding.external_email = profile.email
+    binding.external_email = external_email
     binding.external_name = profile.name
     token = None
     if tx.intent == "login":

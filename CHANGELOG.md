@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 修复
+
+- 飞书 OAuth 支持用邮箱或企业邮箱自动绑定唯一的现有账号，两个邮箱命中不同账号时提示手动绑定。域名准入按实际用于绑定或注册的邮箱校验，自动注册优先使用企业邮箱。通用 OIDC 继续要求 `email_verified` 为布尔值 `true`。
+
 ## [v0.2.0](https://github.com/CosmoGao/coranto/releases/tag/v0.2.0) - 2026-12-07
 
 Git tag `v0.2.0` 指向提交 `27ff9b62f0307cc8cbb05ff5920b736ff2afa5f8`。以下 GHCR 镜像引用固定到多架构 OCI index digest，支持 `linux/amd64` 与 `linux/arm64`。

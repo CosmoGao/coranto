@@ -25,16 +25,19 @@ function mount(element: ReactNode, path: string) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("登录时使用站内跳转链接，只显示白名单中的授权错误", async () => {
+it.each([
+  ["email_exists_bind_required", "请先登录已有邸报账号"],
+  ["email_conflict_bind_required", "飞书返回的邮箱对应多个邸报账号"],
+])("登录时使用站内跳转链接并显示授权错误 %s", async (code, message) => {
   vi.stubGlobal("fetch", vi.fn<typeof fetch>((path) => Promise.resolve(
     Response.json(String(path).endsWith("/oauth/providers") ? [provider] : {}),
   )));
-  mount(<AuthPage setup={false} next="/settings?tab=profile" />, "/login?oauth_error=email_exists_bind_required");
+  mount(<AuthPage setup={false} next="/settings?tab=profile" />, "/login?oauth_error=" + code);
   const link = await screen.findByRole("link", { name: "使用企业飞书登录" });
   const url = new URL(link.getAttribute("href")!, "https://fixture.example.com");
   expect(url.pathname).toBe("/api/v1/auth/oauth/feishu/start");
   expect(url.searchParams.get("next")).toBe("/settings?tab=profile");
-  expect(screen.getByRole("alert")).toHaveTextContent("请先登录已有邸报账号");
+  expect(screen.getByRole("alert")).toHaveTextContent(message);
 });
 
 it("空提供商列表保留本地登录界面，忽略任意错误参数", async () => {
@@ -57,7 +60,7 @@ it("初次设置管理员时不读取外部登录提供商", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("环境变量托管项提供连接测试，数据库密钥编辑默认留空", async () => {
+it("环境变量托管项提供连接测试，飞书编辑支持自动绑定且密钥默认留空", async () => {
   const managed: OAuthProvider = {
     ...provider, id: "env:feishu", source: "environment", client_id: "mock-feishu-client",
     is_enabled: true, issuer_url: null, authorize_url: null, token_url: null, userinfo_url: null, jwks_uri: null,
@@ -83,11 +86,17 @@ it("环境变量托管项提供连接测试，数据库密钥编辑默认留空"
   const drawer = within(screen.getByRole("dialog", { name: "编辑登录提供商" }));
   expect(drawer.getByLabelText("Client Secret")).toHaveValue("");
   expect(drawer.getByLabelText("Client Secret")).toHaveAttribute("type", "password");
+  const autoLink = drawer.getByRole("checkbox", { name: "按已验证邮箱自动绑定现有账号" });
+  expect(autoLink).not.toHaveAccessibleDescription();
+  await user.click(autoLink);
+  expect(autoLink).toHaveAccessibleDescription(/email_verified.*企业邮箱.*允许的邮箱域名/);
   await user.click(drawer.getByRole("button", { name: "保存提供商" }));
   await waitFor(() => {
     const write = fetch.mock.calls.find(([, options]) => options?.method === "PATCH");
     expect(write).toBeDefined();
-    expect(JSON.parse(String(write?.[1]?.body))).not.toHaveProperty("client_secret");
+    const body = JSON.parse(String(write?.[1]?.body));
+    expect(body).not.toHaveProperty("client_secret");
+    expect(body).toHaveProperty("auto_link_by_verified_email", true);
   });
 });
 

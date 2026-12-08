@@ -60,6 +60,7 @@ export function oauthStartUrl(slug: string, intent: "login" | "link", next: stri
 const oauthErrors = new Map([
   ["access_denied", "授权已取消，可以重新发起。"],
   ["account_disabled", "此账号已停用，请联系管理员。"],
+  ["email_conflict_bind_required", "飞书返回的邮箱对应多个邸报账号。请登录要绑定的账号，再到个人设置手动绑定。"],
   ["email_domain_not_allowed", "请使用已验证且符合准入要求的邮箱账号。"],
   ["email_exists_bind_required", "请先登录已有邸报账号，再到个人设置绑定外部账号。"],
   ["identity_conflict", "此外部账号与现有绑定冲突，请先核对账号。"],
