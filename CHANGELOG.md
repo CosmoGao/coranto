@@ -4,11 +4,25 @@
 
 ## 未发布
 
+## [v0.2.2](https://github.com/CosmoGao/coranto/releases/tag/v0.2.2) - 2026-12-08
+
+附注标签 `v0.2.2` 指向提交 `89bfe4fa2e0644e7ceac91d48c8ebe1223f5ce09`。以下 GHCR 镜像引用固定到多架构 OCI index digest，支持 `linux/amd64` 与 `linux/arm64`。
+
+- Backend 与 Worker 共用 `ghcr.io/cosmogao/coranto-backend:v0.2.2@sha256:3cd85158b868ee8e3c1a3dbe45aecea1a368378e2d8ed144b8226a86a127b47c`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.2@sha256:5f934e44f2e898a78982f30c6e3cb91d327968ee375f195cab7b687799ef1e7c`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.2@sha256:345918048b0e79ff89b2f27775be4d6d8f8939b36fcc1fcd04a9fce6cf005ae5`。
+
+本段发版证据在正式发布后补入 `main`。不可变的 `v0.2.2` 标签保留发布时的更新记录。
+
 ### 修复
 
 - 修复阅读器、情报大屏和报告正文渲染 Markdown 三级标题或插件生成的行内元素时可能出现的白屏。
 - 路由发生意外错误时显示中文恢复页，可重新加载当前页面或返回阅读器。
 - 无法识别的主题跟随系统，未知的报告状态和信息源健康状态显示「状态未知」。
+
+### 从 v0.2.1 升级
+
+- Schema 迁移数量为零，Alembic head 为 `0014_llm_provider_thinking_config`。升级前暂停写入并校验 PostgreSQL、Redis 和应用配置的备份，保管原加密密钥与固定镜像引用。升级后核对数据库版本、健康与就绪探针。回退时用上一版固定镜像、原配置和经过校验的恢复点启动服务。 [备份、升级与回退步骤](./README.md#升级前备份与回退)
 
 ## [v0.2.1](https://github.com/CosmoGao/coranto/releases/tag/v0.2.1) - 2026-12-08
 
