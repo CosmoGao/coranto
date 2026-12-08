@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, KeyRound, Plus } from "lucide-react";
-import { useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useId, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { roleLabels } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { OAUTH_ADMIN, oauthProviderNames, oauthProvidersKey, type OAuthProvider } from "../../api/oauth";
@@ -143,6 +143,7 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
   const [enabled, setEnabled] = useState(provider?.is_enabled ?? false);
   const [autoRegister, setAutoRegister] = useState(provider?.auto_register ?? false);
   const [autoLink, setAutoLink] = useState(provider?.auto_link_by_verified_email ?? false);
+  const autoLinkHint = useId();
   const [dirty, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [pending, setPending] = useState(false);
@@ -242,8 +243,13 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
             {(props) => <Input {...props} name="allowed_email_domains" defaultValue={provider?.allowed_email_domains.join(", ")} />}
           </Field>
           <Checkbox label="按已验证邮箱自动绑定现有账号" checked={autoLink}
+            aria-describedby={autoLink ? autoLinkHint : undefined}
             onCheckedChange={(value) => { setDirty(true); setAutoLink(value === true); }} />
-          {autoLink && <p className="oauth-warning">启用后，提供商确认的邮箱可直接关联站内同邮箱账号。</p>}
+          {autoLink && <p id={autoLinkHint} className="oauth-warning">
+            {protocol === "feishu"
+              ? "飞书用户信息接口没有邮箱验证标记（email_verified）。启用后会信任当前飞书应用返回的邮箱和企业邮箱，建议按需配置「允许的邮箱域名」。"
+              : "启用后，提供商确认的邮箱可直接关联站内同邮箱账号。"}
+          </p>}
         </div>
         <div className="form-actions">
           <Button ref={cancel} variant="secondary" disabled={pending} onClick={requestClose}>取消</Button>

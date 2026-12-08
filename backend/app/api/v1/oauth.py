@@ -25,6 +25,7 @@ STATE_COOKIE = "coranto_oauth_state"
 CALLBACK_ERRORS = {
     "OAUTH_ACCESS_DENIED": "access_denied",
     "OAUTH_ACCOUNT_DISABLED": "account_disabled",
+    "OAUTH_EMAIL_CONFLICT_BIND_REQUIRED": "email_conflict_bind_required",
     "OAUTH_EMAIL_DOMAIN_NOT_ALLOWED": "email_domain_not_allowed",
     "OAUTH_EMAIL_EXISTS_BIND_REQUIRED": "email_exists_bind_required",
     "OAUTH_IDENTITY_CONFLICT": "identity_conflict",

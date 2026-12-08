@@ -204,20 +204,43 @@ test("飞书与 OIDC 单点登录的真实浏览器闭环", async ({ page, brows
   } })).status()).toBe(201);
   await page.reload();
   await matrix(page, evidence, "admin", page.getByRole("heading", { name: "模拟飞书" }));
-  for (const [size, theme] of [sizes[0], sizes[3]].flatMap((size) => themes.map((theme) => [size, theme] as const))) {
+  for (const [size, theme] of sizes.flatMap((size) => themes.map((theme) => [size, theme] as const))) {
     await page.setViewportSize(size);
     await page.emulateMedia({ colorScheme: theme });
-    const edit = page.getByRole("button", { name: "编辑 模拟 OIDC" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const edit = page.getByRole("button", { name: "编辑 模拟飞书" });
     await enter(page, edit);
     const drawer = page.getByRole("dialog", { name: "编辑登录提供商" });
+    await expect(drawer.getByLabel("显示名称")).toBeFocused();
     await expect(drawer.getByLabel("Client Secret")).toHaveValue("");
+    const autoLink = drawer.getByRole("checkbox", { name: "按已验证邮箱自动绑定现有账号" });
+    const warning = drawer.getByText(/飞书用户信息接口.*email_verified/);
+    await expect(warning).toHaveCount(0);
+    await tabTo(page, autoLink);
+    await page.keyboard.press("Space");
+    await expect(autoLink).toBeChecked();
+    await expect(autoLink).toHaveAccessibleDescription(/email_verified.*企业邮箱.*允许的邮箱域名/);
+    await warning.scrollIntoViewIfNeeded();
+    await expect(warning).toBeInViewport({ ratio: 1 });
     await a11y(page, "[role=dialog]");
-    await tabTo(page, drawer.getByRole("checkbox", { name: "按已验证邮箱自动绑定现有账号" }));
-    await expect(drawer.getByRole("button", { name: "保存提供商" })).toBeInViewport();
-    await page.screenshot({ path: join(evidence, `admin-drawer-${size.width}-${theme}.png`) });
+    const save = drawer.getByRole("button", { name: "保存提供商" });
+    await expect(save).toBeInViewport();
+    if (size.width === 1440 || size.width === 390) {
+      await page.screenshot({ path: join(evidence, `feishu-drawer-${size.width}x${size.height}-${theme}.png`) });
+    }
+    await page.keyboard.press("Tab");
+    await expect(drawer.getByRole("button", { name: "取消" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(save).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect.poll(() => drawer.evaluate((element) => element.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("Escape");
+    const discard = page.getByRole("dialog", { name: "放弃修改？" });
+    await expect(discard.getByRole("button", { name: "继续编辑" })).toBeFocused();
+    await enter(page, discard.getByRole("button", { name: "放弃修改" }));
     await expect(edit).toBeFocused();
   }
+  await page.setViewportSize(sizes[0]);
 
   await member.goto(connectionsPath);
   await expect(member).toHaveURL(/\/login$/);

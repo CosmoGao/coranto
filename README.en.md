@@ -52,6 +52,8 @@ Complete initial setup with a local account. In **System administration → Sing
 
 You can also manage providers through the environment variables below. Their callback slugs are `feishu` and `oidc`. Environment-managed providers appear read-only in the admin UI, and client secrets are write-only. With no provider configured, the external sign-in option is disabled and local password sign-in is available. Automatic registration and verified-email linking are off by default. Existing users can link an identity from **Personal settings → External accounts**.
 
+Feishu user info can include a user email (`email`) and an enterprise email (`enterprise_email`). The endpoint omits the `email_verified` flag. Enable automatic linking for Feishu apps whose email data you trust, and configure **Allowed email domains** as needed. Coranto checks both addresses for a match and applies the domain allowlist to the matching account's email. If the addresses match two different accounts, link manually. Automatic registration and manual linking prefer a valid enterprise email. Generic OIDC still requires the boolean `email_verified: true`. [Feishu user info API](https://open.feishu.cn/document/server-docs/authentication-management/login-state-management/get)
+
 ### Team source packs and templates
 
 - In **Sources → Team source packs**, publish a pack from your eligible public subscriptions. Team members can read recommendations and subscribe to several sources in an existing or new group. The new subscriptions reuse the sources and existing articles, while existing subscriptions keep their settings. Authors and admins can edit or delete packs. Admins can mark a pack as official.
@@ -113,7 +115,7 @@ Set an optional embedding model on the default provider to enable related covera
 | `CORANTO_PUBLIC_BASE_URL`, `CORANTO_OAUTH_HOST_ALLOWLIST` | Empty by default. Set the public OAuth origin with scheme, hostname and nondefault port, or specify a comma-separated list of exact hosts for private identity providers, respectively. |
 | `CORANTO_FEISHU_CLIENT_ID`, `CORANTO_FEISHU_CLIENT_SECRET`, `CORANTO_FEISHU_DISPLAY_NAME` | Empty by default. The ID and secret enable an environment-managed Feishu provider. Its default display name is “飞书”. |
 | `CORANTO_FEISHU_AUTHORIZE_URL`, `CORANTO_FEISHU_TOKEN_URL`, `CORANTO_FEISHU_USERINFO_URL` | Empty values use the official Feishu endpoints. |
-| `CORANTO_FEISHU_AUTO_REGISTER`, `CORANTO_FEISHU_DEFAULT_ROLE`, `CORANTO_FEISHU_ALLOWED_DOMAINS` | Defaults to `false`, `member`, and an empty allowlist. Set comma-separated domains to require a matching verified email. |
+| `CORANTO_FEISHU_AUTO_REGISTER`, `CORANTO_FEISHU_DEFAULT_ROLE`, `CORANTO_FEISHU_ALLOWED_DOMAINS` | Defaults to `false`, `member`, and an empty allowlist. Set comma-separated domains to restrict the Feishu email used for automatic registration. |
 | `CORANTO_OIDC_CLIENT_ID`, `CORANTO_OIDC_CLIENT_SECRET`, `CORANTO_OIDC_ISSUER_URL` | Empty by default. Set all three to enable an environment-managed OIDC provider. |
 | `CORANTO_OIDC_DISPLAY_NAME`, `CORANTO_OIDC_SCOPES` | Empty values use “OIDC 单点登录” and `openid email profile`. Separate scopes with spaces. |
 | `CORANTO_OIDC_AUTO_REGISTER`, `CORANTO_OIDC_DEFAULT_ROLE`, `CORANTO_OIDC_ALLOWED_DOMAINS` | Defaults to `false`, `member`, and an empty allowlist. Set comma-separated domains to require a matching verified email. |
