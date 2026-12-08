@@ -16,6 +16,7 @@ class ArticleEnrichment(Base):
     article_id: Mapped[UUID] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
     target_lang: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    retry_id: Mapped[UUID | None]
     title_translated: Mapped[str | None] = mapped_column(String(1024))
     one_liner: Mapped[str | None] = mapped_column(Text)
     key_points: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'"))

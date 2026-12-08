@@ -32,7 +32,14 @@ async def main():
                 role="admin",
                 password_hash=await hash_password(PASSWORD),
             )
-            db.add(user)
+            subscriber = User(
+                email="subscriber@example.test",
+                username="fixture-subscriber",
+                display_name="验收订阅者",
+                role="member",
+                password_hash=user.password_hash,
+            )
+            db.add_all([user, subscriber])
             await db.flush()
             source = Source(
                 source_type="rss",
@@ -45,6 +52,7 @@ async def main():
             db.add_all([source, group])
             await db.flush()
             db.add(Subscription(user_id=user.id, source_id=source.id, group_id=group.id))
+            db.add(Subscription(user_id=subscriber.id, source_id=source.id))
             now = datetime.now(UTC)
             articles = []
             for index in range(25):
@@ -83,7 +91,17 @@ async def main():
                     suggested_tags=["天文", "观测记录"],
                     importance_score=4,
                 )
-                for index, article in enumerate(articles)
+                for index, article in enumerate(articles[:23])
+            )
+            db.add_all(
+                ArticleEnrichment(
+                    article_id=article.id,
+                    target_lang="zh-CN",
+                    status="failed",
+                    error_code="QUOTA_EXCEEDED",
+                    error_message="上次共享加工 Token 预算不足。",
+                )
+                for article in articles[23:]
             )
             await db.commit()
     finally:

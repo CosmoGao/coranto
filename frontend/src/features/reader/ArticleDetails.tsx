@@ -1,10 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Layers2, Tags } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
-import { relatedQuery, tagOptions, type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation } from "../../api/reader";
+import {
+  articleKey, relatedQuery, retryArticleEnrichment, tagOptions,
+  type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation,
+} from "../../api/reader";
 import { formatTime } from "../../api/sources";
 import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Button } from "../../components/ui/Button";
@@ -58,6 +61,46 @@ function RelatedCoverage({ user, id, onFollow }: { user: User; id: string; onFol
       })}
     </ul>}
     {related?.cluster && <Link className="reader-external" to={`/wall?cluster=${related.cluster.id}`}>查看事件全部报道</Link>}
+  </section>;
+}
+
+function ArticleSummary({ article, user }: { article: ArticleDetail; user: User }) {
+  const client = useQueryClient();
+  const queryKey = articleKey(user, article.id);
+  const retry = useMutation({
+    mutationFn: (version: string) => retryArticleEnrichment(article.id, version),
+    onSuccess: async (enrichment) => {
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData<ArticleDetail>(queryKey, (current) => current && { ...current, enrichment });
+    },
+    onError: () => { void client.invalidateQueries({ queryKey, exact: true }); },
+  });
+  const { enrichment } = article;
+  const failureVersion = enrichment?.can_retry ? enrichment.failure_version : null;
+  const inQueue = enrichment?.status === "pending" || enrichment?.status === "processing";
+
+  return <section className="reader-summary" aria-labelledby="reader-summary-title">
+    <div className="reader-section-heading">
+      <h3 id="reader-summary-title">AI 摘要</h3>
+      {article.importance_score !== null && <Badge tone={article.importance_score >= 4 ? "warning" : "neutral"}>
+        重要度 {article.importance_score} / 5
+      </Badge>}
+    </div>
+    {!enrichment && <p className="muted">这篇文章暂无 AI 摘要。</p>}
+    {enrichment && <p className="muted">计费归属：{enrichment.billed_scope === "user" ? "个人配额" : "共享预算"}</p>}
+    {enrichment?.status === "failed" && <p className="field-error" role="status">
+      {enrichment.retry_id ? "本次重试失败：" : "上次失败："}{enrichment.error_message ?? "摘要加工失败。"}
+    </p>}
+    {inQueue && <Skeleton label={enrichment.status === "pending" ? "摘要已排队…" : "正在加工摘要…"} rows={2} />}
+    {enrichment?.previous_error_message && <p className="muted">上次失败：{enrichment.previous_error_message}</p>}
+    {enrichment?.status === "completed" && enrichment.retry_id && <p className="muted" role="status">摘要已更新</p>}
+    {failureVersion && <div className="reader-actions">
+      <Button variant="secondary" size="compact" loading={retry.isPending}
+        loadingLabel="正在提交…" onClick={() => retry.mutate(failureVersion)}>重试摘要</Button>
+    </div>}
+    {retry.error && <FormError message={errorMessage(retry.error)} />}
+    {article.one_liner && <p>{article.one_liner}</p>}
+    {!!enrichment?.key_points.length && <ul>{enrichment.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>}
   </section>;
 }
 
@@ -135,19 +178,7 @@ export function ReaderArticleDetail({
         </div>
       </header>
 
-      <section className="reader-summary" aria-labelledby="reader-summary-title">
-        <div className="reader-section-heading">
-          <h3 id="reader-summary-title">AI 摘要</h3>
-          {article.importance_score !== null && <Badge tone={article.importance_score >= 4 ? "warning" : "neutral"}>
-            重要度 {article.importance_score} / 5
-          </Badge>}
-        </div>
-        {enrichment?.status === "failed" && <p className="field-error" role="status">{enrichment.error_message ?? "摘要加工失败。"}</p>}
-        {(enrichment?.status === "pending" || enrichment?.status === "processing") && <Skeleton label={enrichment.status === "pending" ? "摘要已排队…" : "正在加工摘要…"} rows={2} />}
-        {!enrichment && <p className="muted">这篇文章暂无 AI 摘要。</p>}
-        {article.one_liner && <p>{article.one_liner}</p>}
-        {!!enrichment?.key_points.length && <ul>{enrichment.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>}
-      </section>
+      <ArticleSummary article={article} user={user} />
 
       <section className="reader-article-tags" aria-labelledby="reader-article-tags-title">
         <div className="reader-section-heading">

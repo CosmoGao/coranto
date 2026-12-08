@@ -35,6 +35,18 @@ export type Article = {
   cluster?: ClusterSummary | null;
 };
 export type WorkStatus = "pending" | "processing" | "completed" | "failed";
+export type Enrichment = {
+  status: WorkStatus;
+  target_lang: string;
+  key_points: string[];
+  suggested_tags: string[];
+  error_message: string | null;
+  previous_error_message: string | null;
+  billed_scope: "user" | "system_shared";
+  failure_version: string | null;
+  retry_id: string | null;
+  can_retry: boolean;
+};
 export type Translation = {
   status: WorkStatus | "not_requested" | "already_target_language";
   target_lang: string;
@@ -49,12 +61,7 @@ export type ArticleDetail = Article & {
   language: string | null;
   original_url: string;
   content_markdown: string;
-  enrichment: {
-    status: WorkStatus;
-    key_points: string[];
-    suggested_tags: string[];
-    error_message: string | null;
-  } | null;
+  enrichment: Enrichment | null;
   translation: Translation;
 };
 export type ArticleSort = "published_desc" | "fetched_desc" | "importance_desc";
@@ -118,6 +125,12 @@ export const detailQuery = (user: User, id: string) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => api<ArticleDetail>(`/articles/${id}`, { signal }),
   retry: false,
 });
+
+export function retryArticleEnrichment(id: string, failureVersion: string) {
+  return api<Enrichment>(`/articles/${id}/enrichment/retry`, {
+    method: "POST", body: { failure_version: failureVersion },
+  });
+}
 
 export const relatedQuery = (user: User, id: string) => ({
   queryKey: [...clustersKey(user.id), "related", user.preferred_lang, id],

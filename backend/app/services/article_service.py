@@ -1,11 +1,23 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, Text, and_, func, literal, literal_column, or_, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Text,
+    and_,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.sql import ColumnElement
+from uuid6 import uuid7
 
 from app.core.errors import AppError
 from app.models.accounts import User
@@ -18,6 +30,7 @@ from app.schemas.reader import (
     ArticleSort,
     ArticleState,
     ArticleStatePatch,
+    EnrichmentView,
     date_boundary,
 )
 from app.schemas.sources import Page
@@ -196,6 +209,77 @@ async def article_row(db: AsyncSession, user: User, article_id: UUID):
     if row is None:
         raise _not_found()
     return row
+
+
+def _can_retry_enrichment(owner_user_id: UUID | None, user: User) -> bool:
+    if owner_user_id is not None:
+        return owner_user_id == user.id
+    return user.role == "admin"
+
+
+def enrichment_view(
+    row: ArticleEnrichment, owner_user_id: UUID | None, user: User, *, can_write: bool = True
+) -> EnrichmentView:
+    failed = row.status == "failed"
+    retry_in_progress = row.retry_id is not None and row.status in {"pending", "processing"}
+    message = row.error_message or "摘要加工失败。"
+    return EnrichmentView(
+        target_lang=row.target_lang,
+        status=row.status,
+        title_translated=row.title_translated,
+        one_liner=row.one_liner,
+        key_points=row.key_points,
+        suggested_tags=row.suggested_tags,
+        importance_score=row.importance_score,
+        error_code=row.error_code if failed else None,
+        error_message=message if failed else None,
+        previous_error_message=message if retry_in_progress else None,
+        billed_scope="user" if owner_user_id is not None else "system_shared",
+        failure_version=(row.retry_id or row.id) if failed else None,
+        retry_id=row.retry_id,
+        can_retry=failed and can_write and _can_retry_enrichment(owner_user_id, user),
+    )
+
+
+async def request_enrichment_retry(
+    db: AsyncSession, user: User, article_id: UUID, failure_version: UUID
+) -> EnrichmentView:
+    # 写入时仍需满足当前可见性与归属。失败版本沿用行 ID，直至首次显式重试。
+    allowed = Article.owner_user_id == user.id
+    if user.role == "admin":
+        allowed = or_(allowed, Article.owner_user_id.is_(None))
+    visible = (
+        visible_articles(user.id)
+        .where(Article.id == article_id, allowed)
+        .with_only_columns(Article.id, Article.owner_user_id)
+        .subquery()
+    )
+    accepted = (
+        await db.execute(
+            update(ArticleEnrichment)
+            .where(
+                ArticleEnrichment.article_id == visible.c.id,
+                ArticleEnrichment.target_lang == locale_key(user.preferred_lang),
+                ArticleEnrichment.status == "failed",
+                func.coalesce(ArticleEnrichment.retry_id, ArticleEnrichment.id) == failure_version,
+            )
+            .values(status="pending", retry_id=uuid7())
+            .returning(ArticleEnrichment, visible.c.owner_user_id)
+            .execution_options(populate_existing=True)
+        )
+    ).one_or_none()
+    if accepted is not None:
+        row, owner_user_id = accepted
+        return enrichment_view(row, owner_user_id, user)
+    article, _, current, _ = await article_row(db, user, article_id)
+    if not _can_retry_enrichment(article.owner_user_id, user):
+        raise AppError(403, "ENRICHMENT_RETRY_FORBIDDEN", "你没有重试这篇文章摘要的权限。")
+    raise AppError(
+        409,
+        "ENRICHMENT_STATE_CHANGED",
+        "摘要状态已变化，请查看当前状态后再试。",
+        details={"status": current.status if current else "not_requested"},
+    )
 
 
 def item_view(row, tags) -> ArticleListItem:

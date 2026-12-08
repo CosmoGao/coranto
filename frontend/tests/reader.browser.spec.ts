@@ -91,6 +91,13 @@ async function selectOption(page: Page, label: string, value: string) {
   await page.getByRole("option", { name: value, exact: true }).click();
 }
 
+async function loginReader(page: Page, username = "fixture-reader") {
+  await page.goto("/login");
+  await page.getByLabel("邮箱或用户名").fill(username);
+  await page.getByLabel(/^密码/).fill("fixture-reader-password");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "阅读器", exact: true })).toBeVisible();
+}
 
 async function nativeZoom(page: Page, baseURL: string, articlePath: string, info: TestInfo) {
   const extension = info.outputPath("zoom-extension");
@@ -145,11 +152,7 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   test.skip(process.env.CORANTO_READER_FIXTURES !== "1", "需启动独立数据库、Worker 和本地模型夹具。");
   const origin = { Origin: baseURL! };
   page.setDefaultTimeout(8000);
-  await page.goto("/login");
-  await page.getByLabel("邮箱或用户名").fill("fixture-reader");
-  await page.getByLabel(/^密码/).fill("fixture-reader-password");
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "阅读器", exact: true })).toBeVisible();
+  await loginReader(page);
 
   await page.getByRole("link", { name: "系统管理" }).click();
   await page.getByRole("tab", { name: "LLM Provider 配置" }).click();
@@ -361,4 +364,117 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   expect(desktop).toHaveLength(8);
   await writeFile(info.outputPath("reader-desktop-geometry.json"), JSON.stringify(desktop, null, 2));
   await nativeZoom(page, baseURL!, articlePath, info);
+});
+
+test("在阅读器重试历史失败摘要并核对共享计费", async ({ page, browser, baseURL }, info) => {
+  test.skip(process.env.CORANTO_READER_FIXTURES !== "1", "需启动独立数据库、Worker 和本地模型夹具。");
+  const headers = { Origin: baseURL! };
+  const providers = "/api/v1/admin/llm-providers";
+  await loginReader(page);
+
+  const configured: { id: string; is_default: boolean }[] = await (await page.request.get(providers)).json();
+  let provider = configured.find((item) => item.is_default);
+  if (!provider) {
+    const created = await page.request.post(providers, { headers, data: {
+      name: "本地模型验收", base_url: process.env.CORANTO_E2E_LLM_URL!, api_key: FIXTURE,
+      light_model: "fixture-light", reasoning_model: "fixture-reasoning", is_default: true,
+    } });
+    expect(created.ok()).toBe(true);
+    provider = await created.json() as { id: string; is_default: boolean };
+  }
+
+  async function findArticle(number: number) {
+    const title = "Observatory field notes " + number;
+    const response = await page.request.get("/api/v1/articles", { params: { q: title } });
+    expect(response.ok()).toBe(true);
+    const { items } = await response.json() as { items: { id: string; title: string }[] };
+    const article = items.find((item) => item.title === title);
+    expect(article).toBeDefined();
+    return article!.id;
+  }
+
+  const [successId, failureId] = await Promise.all([findArticle(25), findArticle(24)]);
+  const path = "/reader?article=" + successId;
+  const previous = "上次失败：上次共享加工 Token 预算不足。";
+  const summary = page.getByRole("region", { name: "AI 摘要" });
+  const retry = summary.getByRole("button", { name: "重试摘要", exact: true });
+  for (const theme of ["light", "dark"]) {
+    const settings = await page.request.patch("/api/v1/auth/me/preferences", {
+      headers, data: { theme_preference: theme },
+    });
+    expect(settings.ok()).toBe(true);
+    for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 800]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(path);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(summary.getByText(previous, { exact: true })).toBeVisible();
+      await expect(summary.getByText("计费归属：共享预算")).toBeVisible();
+      await retry.scrollIntoViewIfNeeded();
+      const bounds = (await retry.boundingBox())!;
+      expect(bounds.height).toBeGreaterThanOrEqual(width < 768 ? 44 : 32);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+      if (width === 1440 || width === 390) {
+        await retry.focus();
+        await expect(retry).toBeFocused();
+        await photo(page, info, `summary-retry-${theme}-${width}`);
+        await scan(page);
+      }
+    }
+  }
+
+  const subscription = await browser.newContext({ baseURL });
+  try {
+    const reader = await subscription.newPage();
+    await loginReader(reader, "fixture-subscriber");
+    await reader.goto(path);
+    const readOnlySummary = reader.getByRole("region", { name: "AI 摘要" });
+    await expect(readOnlySummary.getByText(previous, { exact: true })).toBeVisible();
+    await expect(readOnlySummary.getByText("计费归属：共享预算")).toBeVisible();
+    await expect(readOnlySummary.getByRole("button", { name: "重试摘要" })).toHaveCount(0);
+  } finally {
+    await subscription.close();
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(path);
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(summary.getByText("摘要已排队…", { exact: true })).toBeVisible();
+  await expect(summary.getByText(previous, { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(summary.getByText("正在加工摘要…", { exact: true })).toBeVisible();
+  await expect(summary.getByText(previous, { exact: true })).toBeVisible();
+  await photo(page, info, "summary-retry-processing");
+  await expect(summary.getByText("摘要已更新", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(summary.getByText("观测台发布了独立团队首批夜间记录。", { exact: true })).toBeVisible();
+  await expect(summary.getByText("计费归属：共享预算")).toBeVisible();
+  await expect(summary.getByText(previous, { exact: true })).toHaveCount(0);
+
+  const providerPath = providers + "/" + provider.id;
+  const disabled = await page.request.patch(providerPath, {
+    headers, data: { is_default: false, is_enabled: false },
+  });
+  expect(disabled.ok()).toBe(true);
+  try {
+    await page.goto("/reader?article=" + failureId);
+    await retry.click();
+    await expect(summary.getByText("本次重试失败：请管理员先配置并启用默认模型服务。")).toBeVisible();
+    await expect(summary.getByText("计费归属：共享预算")).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await photo(page, info, "summary-retry-failed");
+  } finally {
+    const restored = await page.request.patch(providerPath, {
+      headers, data: { is_default: true, is_enabled: true },
+    });
+    expect(restored.ok()).toBe(true);
+  }
+
+  const usage = await page.request.get("/api/v1/admin/llm-usage", { params: { task_type: "enrich" } });
+  const { items } = await usage.json() as {
+    items: { article_id: string; billed_scope: string; user_id: string | null; status: string; total_tokens: number }[];
+  };
+  const entries = items.filter((item) => [successId, failureId].includes(item.article_id));
+  expect(entries).toEqual([expect.objectContaining({
+    article_id: successId, billed_scope: "system_shared", user_id: null, status: "ok", total_tokens: 23,
+  })]);
 });

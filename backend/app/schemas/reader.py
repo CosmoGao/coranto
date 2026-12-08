@@ -140,6 +140,15 @@ class EnrichmentView(BaseModel):
     importance_score: int | None
     error_code: str | None
     error_message: str | None
+    previous_error_message: str | None
+    billed_scope: Literal["user", "system_shared"]
+    failure_version: UUID | None
+    retry_id: UUID | None
+    can_retry: bool
+
+
+class EnrichmentRetry(InputModel):
+    failure_version: UUID
 
 
 class Segment(BaseModel):
