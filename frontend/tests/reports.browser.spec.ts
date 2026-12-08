@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { chromium, expect, test, type Page, type TestInfo } from "@playwright/test";
+import { chromium, expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 const LOGIN = "fixture-reports";
@@ -10,6 +10,7 @@ const THIRD = "海湾样本追踪";
 const TITLE = "港湾证据日报";
 const VIEWPORTS = [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 720]] as const;
 const MODES = ["light", "dark"] as const;
+const modelControls = process.env.CORANTO_REPORT_MODEL_URL;
 
 test.use({ actionTimeout: 10_000, navigationTimeout: 20_000 });
 
@@ -372,7 +373,9 @@ test("个人模板复制、编辑、删除，空态、加载和筛选失败重�
   await expect(page.getByRole("link", { name: "返回历史报告" })).toBeVisible();
 });
 
-test("大样本显示 Map-Reduce 进度，取消保留选材并显示归档状态", async ({ page, baseURL }, info) => {
+test("大样本显示 Map-Reduce 进度，取消保留选材并显示归档状态", async ({ page, request, baseURL }, info) => {
+  const model = modelControls ? controlModel(request) : undefined;
+  const before = await model?.stats();
   await login(page, "/reports");
   await expect(page.getByRole("heading", { name: "选材与报告", exact: true })).toBeVisible();
   const response = await page.request.get("/api/v1/articles?page_size=50");
@@ -393,7 +396,145 @@ test("大样本显示 Map-Reduce 进度，取消保留选材并显示归档状�
   await screenshot(page, info, "map-reduce-progress-light");
   await page.getByRole("button", { name: "取消生成", exact: true }).click();
   await expect(preview.getByText("报告生成已取消。")).toBeVisible();
+  if (model && before) await expect.poll(async () => (await model.stats()).cancelled).toBe(before.cancelled + 1);
   await expect(basketButton(page)).toHaveAccessibleName("报告选材篮 21 篇");
   await tab(page, "历史报告归档").click();
   await expect(page.getByRole("row", { name: /取消演练报告/ }).first().getByText("已取消", { exact: true })).toBeVisible();
 });
+
+const livePreview = (page: Page) => page.getByRole("region", { name: "报告生成预览" });
+const firstFragment = (page: Page) => livePreview(page).getByText("观测记录已公开", { exact: true });
+
+function controlModel(request: APIRequestContext) {
+  const url = new URL("/fixture/reports", modelControls!).href;
+  return {
+    async set(hold: boolean, failNext = false) {
+      const response = await request.post(url, { params: { hold, fail_next: failNext } });
+      expect(response.ok()).toBeTruthy();
+    },
+    async stats(): Promise<{ reasoning: number; cancelled: number }> {
+      const response = await request.get(url);
+      expect(response.ok()).toBeTruthy();
+      return response.json();
+    },
+  };
+}
+
+async function beginDirectReport(page: Page, baseURL: string, title: string) {
+  await expect(page.getByRole("heading", { name: "选材与报告", exact: true })).toBeVisible();
+  const headers = { Origin: baseURL };
+  const articles = await page.request.get("/api/v1/articles?page_size=20");
+  expect(articles.ok()).toBeTruthy();
+  const { items } = await articles.json();
+  expect((await page.request.delete("/api/v1/basket", { headers })).ok()).toBeTruthy();
+  expect((await page.request.post("/api/v1/basket/items", { data: { article_id: items[0].id }, headers })).ok()).toBeTruthy();
+  await page.reload();
+  await expect(basketButton(page)).toHaveAccessibleName("报告选材篮 1 篇");
+  await page.getByLabel("报告标题（选填）").fill(title);
+  const response = page.waitForResponse((result) =>
+    new URL(result.url()).pathname === "/api/v1/reports" && result.request().method() === "POST");
+  await page.getByRole("button", { name: "生成报告", exact: true }).click();
+  const created = await response;
+  expect(created.status()).toBe(201);
+  const { id, synthesis_strategy } = await created.json();
+  expect(synthesis_strategy).toBe("direct");
+  await expect(firstFragment(page)).toBeVisible();
+  return "/reports/" + id;
+}
+
+async function expectArchived(page: Page, reportPath: string, attempt: number) {
+  await expect.poll(async () => (await (await page.request.get("/api/v1" + reportPath)).json()).status).toBe("completed");
+  const report = await (await page.request.get("/api/v1" + reportPath)).json();
+  expect(report.generation_attempt).toBe(attempt);
+  expect(report.content_markdown).toContain("[1]，样本来源可核验。");
+  expect(report.content_markdown.match(/观测记录已公开/g)).toHaveLength(1);
+  expect(report.content_markdown).not.toContain("[9999]");
+  await expect(page.getByRole("button", { name: "查看引用 [1]", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "核心进展", exact: true })).toHaveCount(1);
+}
+
+for (const action of ["打开详情", "刷新工作台", "离线后上线"] as const) {
+  test(`首段后${action}，原报告继续成稿且模型只调用一次`, async ({ page, request, baseURL }) => {
+    test.skip(!modelControls, "需配置报告模型夹具的控制地址 CORANTO_REPORT_MODEL_URL");
+    const model = controlModel(request);
+    const before = await model.stats();
+    await login(page, "/reports");
+    await model.set(true);
+    try {
+      const title = "断线续看 · " + action;
+      const reportPath = await beginDirectReport(page, baseURL!, title);
+      if (action === "打开详情") {
+        await tab(page, "历史报告归档").click();
+        await page.getByRole("link", { name: "查看 " + title, exact: true }).first().click();
+        await expect(page).toHaveURL(baseURL! + reportPath);
+      } else if (action === "刷新工作台") {
+        await page.reload();
+      } else {
+        await page.context().setOffline(true);
+        await expect(livePreview(page).getByRole("button", { name: "重新连接报告" })).toBeVisible();
+        await expect(livePreview(page).getByRole("button", { name: "重试生成" })).toHaveCount(0);
+        await page.context().setOffline(false);
+        await expect(livePreview(page).getByRole("button", { name: "重新连接报告" })).toHaveCount(0);
+      }
+      await expect(firstFragment(page)).toBeVisible();
+      await expect(livePreview(page).getByRole("heading", { name: "核心进展" })).toHaveCount(1);
+      if (action !== "打开详情") {
+        await expect(livePreview(page).getByRole("link", { name: "查看报告详情" })).toHaveAttribute("href", reportPath);
+      }
+      await model.set(false);
+      await expectArchived(page, reportPath, 1);
+      expect(await model.stats()).toEqual({ reasoning: before.reasoning + 1, cancelled: before.cancelled });
+    } finally {
+      await page.context().setOffline(false);
+      await model.set(false);
+    }
+  });
+}
+
+for (const ending of ["失败", "取消"] as const) {
+  for (const entry of ["预览", "详情", "历史"] as const) {
+    test(`${ending}后从${entry}重试生成，仍使用原报告`, async ({ page, request, baseURL }) => {
+      test.skip(!modelControls, "需配置报告模型夹具的控制地址 CORANTO_REPORT_MODEL_URL");
+      const model = controlModel(request);
+      const before = await model.stats();
+      await login(page, "/reports");
+      await model.set(true, ending === "失败");
+      try {
+        const title = `重试 · ${ending} / ${entry}`;
+        const reportPath = await beginDirectReport(page, baseURL!, title);
+        if (ending === "失败") await model.set(false);
+        else await page.getByRole("button", { name: "取消生成", exact: true }).click();
+        await expect(livePreview(page).getByRole("button", { name: "重试生成" })).toBeVisible();
+        await model.set(true);
+
+        let retryEntry = livePreview(page);
+        if (entry === "详情") {
+          await retryEntry.getByRole("link", { name: "查看报告详情" }).click();
+          await expect(page.getByRole("heading", { name: title, exact: true, level: 1 })).toBeVisible();
+          retryEntry = page.locator(".report-detail");
+        } else if (entry === "历史") {
+          await tab(page, "历史报告归档").click();
+          retryEntry = page.getByRole("row").filter({ has: page.getByRole("link", { name: title, exact: true }) }).first();
+          await expect(retryEntry.getByText(ending === "失败" ? "生成失败" : "已取消", { exact: true })).toBeVisible();
+        }
+        const retry = retryEntry.getByRole("button", { name: "重试生成" });
+        const accepted = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === "/api/v1" + reportPath + "/retry" && response.status() === 202);
+        if (entry === "预览") await retry.dblclick();
+        else await retry.click();
+        expect((await (await accepted).json()).generation_attempt).toBe(2);
+        if (entry !== "预览") await expect(page).toHaveURL(baseURL! + reportPath);
+        await expect(firstFragment(page)).toBeVisible();
+        await expect.poll(async () => (await model.stats()).reasoning).toBe(before.reasoning + 2);
+        if (ending === "取消") {
+          await expect.poll(async () => (await model.stats()).cancelled).toBe(before.cancelled + 1);
+        }
+        await model.set(false);
+        await expectArchived(page, reportPath, 2);
+        expect(await model.stats()).toEqual({ reasoning: before.reasoning + 2, cancelled: before.cancelled + (ending === "取消" ? 1 : 0) });
+      } finally {
+        await model.set(false);
+      }
+    });
+  }
+}

@@ -237,9 +237,13 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 .usage-groups summary { width: fit-content; }
 
 @media (min-width: 1200px) {
+  .reader-page { max-width: none; }
   .reader-grid { grid-template-columns: 220px minmax(380px, 35%) minmax(0, 1fr); }
   .reader-sidebar, .reader-list { border-inline-end: 1px solid var(--color-border); }
   .reader-detail:not(.overlay-body) { padding: var(--space-5); }
+  .reader-detail:not(.overlay-body) .reader-article:has(.reader-alignment) {
+    max-width: calc(2 * var(--form-max) + var(--space-3));
+  }
 }
 @media (min-width: 1376px) {
   .reader-grid { grid-template-columns: 220px min(440px, 35%) minmax(0, 1fr); }

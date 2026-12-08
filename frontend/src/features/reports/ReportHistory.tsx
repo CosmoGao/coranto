@@ -1,19 +1,20 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive } from "lucide-react";
 import { useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { api } from "../../api/client";
-import { historyQuery, reportOrigin, reportsKey, type ReportSummary } from "../../api/reports";
+import { canRetryReport, historyQuery, isReportActive, reportOrigin, reportsKey, type ReportSummary } from "../../api/reports";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
 import {
-  DeleteConfirm, ExportReport, ReportPagination, ReportReadError, ReportStatusBadge, strategyLabel,
+  DeleteConfirm, ExportReport, ReportPagination, ReportReadError, ReportStatusBadge, RetryReport, strategyLabel,
 } from "./ReportControls";
 
 export function ReportHistory({ userId }: { userId: string }) {
   const cache = useQueryClient();
+  const navigate = useNavigate();
   const toast = useToast();
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
@@ -24,7 +25,7 @@ export function ReportHistory({ userId }: { userId: string }) {
     ...historyQuery(userId, page, size),
     placeholderData: keepPreviousData,
     refetchInterval: ({ state }) => state.data?.items.some(({ status }) =>
-      status === "streaming" || status === "pending") ? 4000 : false,
+      isReportActive(status)) ? 4000 : false,
   });
   const remove = useMutation({
     mutationFn: (id: string) => api<void>("/reports/" + id, { method: "DELETE" }),
@@ -60,6 +61,8 @@ export function ReportHistory({ userId }: { userId: string }) {
                   <span className="button-content">查看</span>
                 </Link>
                 {report.status === "completed" && <ExportReport id={report.id} compact />}
+                {canRetryReport(report.status) && <RetryReport userId={userId} report={report} compact
+                  onRetried={(id) => { void navigate("/reports/" + id); }} />}
                 {report.status !== "streaming" && <Button variant="ghost" size="compact" aria-label={"删除 " + report.title}
                   onClick={(event) => { opener.current = event.currentTarget; remove.reset(); setDeleting(report); }}>删除</Button>}
               </div></td>

@@ -45,6 +45,7 @@ export type ReportSummary = {
   title: string;
   template_name: string;
   status: ReportStatus;
+  generation_attempt: number;
   synthesis_strategy: Strategy;
   article_count: number;
   created_at: string;
@@ -73,7 +74,8 @@ export type CreateReport = {
   filter_snapshot?: ArticleFilters;
   clear_basket_after: boolean;
 };
-export type ReportCreated = Pick<Report, "id" | "status" | "synthesis_strategy" | "citations">;
+export type ReportAttempt = Pick<Report, "id" | "generation_attempt">;
+export type ReportCreated = Pick<Report, "id" | "status" | "generation_attempt" | "synthesis_strategy" | "citations">;
 export type Progress = {
   stage: "map" | "reduce";
   message: string;
@@ -81,10 +83,10 @@ export type Progress = {
   total_batches?: number;
 };
 type Events = {
-  meta: { report_id: string; article_count: number; synthesis_strategy: Strategy; citations: Citations };
+  meta: { report_id: string; generation_attempt: number; status: ReportStatus; article_count: number; synthesis_strategy: Strategy; citations: Citations };
   progress: Progress;
   delta: { text: string };
-  done: Pick<Report, "prompt_tokens" | "completion_tokens" | "invalid_citations_stripped">;
+  done: Pick<Report, "prompt_tokens" | "completion_tokens" | "invalid_citations_stripped" | "content_markdown">;
   error: { code: string; message: string };
 };
 export type ReportEvent = { [K in keyof Events]: { type: K; data: Events[K] } }[keyof Events];
@@ -119,6 +121,15 @@ export const historyQuery = (userId: string, page: number, size: number) => ({
 });
 
 export const downloadHref = (id: string) => "/api/v1/reports/" + id + "/export?format=markdown";
+
+export const retryReport = ({ id, generation_attempt }: ReportAttempt) =>
+  api<ReportCreated>("/reports/" + id + "/retry", { method: "POST", body: { generation_attempt } });
+
+export const cancelReport = ({ id, generation_attempt }: ReportAttempt) =>
+  api("/reports/" + id + "/cancel?generation_attempt=" + generation_attempt, { method: "POST" });
+
+export const canRetryReport = (status: string) => status === "failed" || status === "cancelled";
+export const isReportActive = (status?: ReportStatus) => status === "pending" || status === "streaming";
 
 function parseEvent(frame: string): ReportEvent | undefined {
   let type = "";

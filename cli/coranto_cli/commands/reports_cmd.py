@@ -50,7 +50,10 @@ def _wait_for_report(client, report_id: str) -> dict:
             elif event == "done":
                 if data.get("status") != "completed":
                     raise CliError("The server did not complete the report.")
-                return {**metadata, **data, "content_markdown": "".join(deltas)}
+                markdown = data.get("content_markdown")
+                if not isinstance(markdown, str):
+                    markdown = "".join(deltas)
+                return {**metadata, **data, "content_markdown": markdown}
     raise CliError("The report stream closed before completion.")
 
 

@@ -53,7 +53,7 @@ CANCELLED = "报告生成已取消。"
 INTERRUPTED = "报告生成已中断，请重新生成。"
 TIMED_OUT = "报告生成已超时，请缩短素材或稍后重试。"
 FINAL_STATES = {"completed", "failed", "cancelled"}
-WORKER_REPORT_TRIGGERS = ("api", "mcp")
+WORKER_REPORT_TRIGGERS = ("manual", "api", "mcp")
 
 
 def _visible_template(template, user_id: UUID):
@@ -334,14 +334,21 @@ async def filtered_material_rows(
     return (await db.execute(query)).all()
 
 
-def report_job_id(report_id: UUID) -> str:
-    return f"generate_report:{report_id}"
+def worker_report():
+    return or_(Report.trigger_mode.in_(WORKER_REPORT_TRIGGERS), Report.generation_attempt > 1)
 
 
-async def enqueue_report_generation(redis: ArqRedis, report_id: UUID) -> None:
+def report_job_id(report_id: UUID, attempt: int = 1) -> str:
+    # 第一轮沿用升级前的任务键和参数，避免补投递时重复入队。
+    key = f"generate_report:{report_id}"
+    return key if attempt == 1 else f"{key}:{attempt}"
+
+
+async def enqueue_report_generation(redis: ArqRedis, report_id: UUID, attempt: int = 1) -> None:
     try:
+        args = (str(report_id),) if attempt == 1 else (str(report_id), attempt)
         await redis.enqueue_job(
-            "generate_report_job", str(report_id), _job_id=report_job_id(report_id)
+            "generate_report_job", *args, _job_id=report_job_id(report_id, attempt)
         )
     except RedisError:
         # 报告已持久化，Worker 会补投递尚未开始生成的报告。
@@ -373,13 +380,7 @@ async def prepare_report(
             materials_from(snapshots),
         )
         strategy = plan.strategy
-        is_direct = strategy == "direct"
-        charge = llm.charge(
-            "report_direct" if is_direct else "report_map",
-            user.id,
-            tier="reasoning" if is_direct else "light",
-        )
-        await quota.check(charge, estimate=plan.initial_estimate)
+        await check_initial_quota(quota, user.id, llm, plan)
 
     articles = [row[0].id for row in rows]
     citations = {
@@ -426,7 +427,11 @@ async def prepare_report(
         for index, (article_id, frozen) in enumerate(zip(articles, snapshots, strict=True), start=1)
     )
     return ReportCreated(
-        id=report.id, status=report.status, synthesis_strategy=strategy, citations=citations
+        id=report.id,
+        status=report.status,
+        generation_attempt=report.generation_attempt,
+        synthesis_strategy=strategy,
+        citations=citations,
     )
 
 
@@ -444,12 +449,15 @@ def _missing() -> AppError:
     return AppError(404, "NOT_FOUND", "找不到指定报告。")
 
 
-async def expire_reports(db: AsyncSession, user_id: UUID, report_id: UUID | None = None) -> None:
+async def expire_reports(
+    db: AsyncSession, user_id: UUID | None = None, report_id: UUID | None = None
+) -> None:
     query = update(Report).where(
-        Report.user_id == user_id,
         Report.status == "streaming",
         or_(Report.generation_deadline <= func.now(), Report.generation_deadline.is_(None)),
     )
+    if user_id is not None:
+        query = query.where(Report.user_id == user_id)
     if report_id is not None:
         query = query.where(Report.id == report_id)
     await db.execute(
@@ -464,12 +472,13 @@ async def expire_reports(db: AsyncSession, user_id: UUID, report_id: UUID | None
 
 
 async def get_report(
-    db: AsyncSession, user_id: UUID, report_id: UUID, *, lock: bool = False
+    db: AsyncSession, user_id: UUID, report_id: UUID, *, lock: bool = False, expire: bool = True
 ) -> Report:
-    await expire_reports(db, user_id, report_id)
+    if expire:
+        await expire_reports(db, user_id, report_id)
     query = report_query(user_id, report_id)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     report = await db.scalar(query)
     if report is None:
         raise _missing()
@@ -502,6 +511,7 @@ def _summary(report: Report) -> ReportListItem:
         title=report.title,
         template_name=report.template_snapshot["name"],
         status=report.status,
+        generation_attempt=report.generation_attempt,
         synthesis_strategy=report.synthesis_strategy,
         article_count=len(report.citations_json),
         created_at=report.created_at,
@@ -566,8 +576,10 @@ def error_report(report: Report, code: str, message: str, status: str = "failed"
     report.generation_deadline = None
 
 
-async def cancel_report(db: AsyncSession, user_id: UUID, report_id: UUID) -> Report:
+async def cancel_report(db: AsyncSession, user_id: UUID, report_id: UUID, attempt: int) -> Report:
     report = await get_report(db, user_id, report_id, lock=True)
+    if report.generation_attempt != attempt:
+        raise AppError(409, "REPORT_ATTEMPT_CHANGED", "报告生成轮次已变更，请刷新后再操作。")
     if report.status not in {"pending", "streaming", "cancelled"}:
         raise AppError(409, "CONFLICT", "该报告已结束生成。")
     if report.status != "cancelled":
@@ -584,54 +596,124 @@ async def remove_report(db: AsyncSession, user_id: UUID, report_id: UUID) -> Non
     await db.commit()
 
 
+async def check_initial_quota(
+    quota: Quota, user_id: UUID, llm: LLMClient, plan: ReportPlan
+) -> None:
+    is_direct = plan.strategy == "direct"
+    charge = llm.charge(
+        "report_direct" if is_direct else "report_map",
+        user_id,
+        tier="reasoning" if is_direct else "light",
+    )
+    await quota.check(charge, estimate=plan.initial_estimate)
+
+
+async def _plan_generation(
+    db: AsyncSession,
+    report: Report,
+    settings: Settings,
+    quota: Quota,
+    snapshots: list[dict],
+) -> Generation:
+    if not snapshots:
+        raise AppError(422, "BASKET_EMPTY", "报告没有可生成的文章快照。")
+    llm = LLMClient(await default_provider(db), settings, quota)
+    materials = materials_from(snapshots)
+    plan = await asyncio.to_thread(
+        plan_report,
+        llm.provider.max_context_tokens,
+        report.template_snapshot,
+        report.extra_instructions,
+        materials,
+        force_map=report.synthesis_strategy == "map_reduce",
+    )
+    return llm, plan, materials
+
+
+async def retry_report(
+    db: AsyncSession,
+    user: User,
+    report_id: UUID,
+    attempt: int,
+    settings: Settings,
+    quota: Quota,
+) -> ReportCreated:
+    report = await get_report(db, user.id, report_id, lock=True)
+    if report.generation_attempt != attempt or report.status not in {"failed", "cancelled"}:
+        raise AppError(409, "CONFLICT", "报告状态已变更，请查看当前轮次。")
+    citations, snapshots = await snapshots_for_report(db, report)
+    llm, plan, _ = await _plan_generation(db, report, settings, quota, snapshots)
+    await check_initial_quota(quota, user.id, llm, plan)
+    report.generation_attempt += 1
+    report.status = "pending"
+    report.synthesis_strategy = plan.strategy
+    report.completed_at = None
+    report.error_code = None
+    report.error_message = None
+    report.content_markdown = ""
+    report.model_used = None
+    report.prompt_tokens = 0
+    report.completion_tokens = 0
+    report.invalid_citations_stripped = 0
+    await db.commit()
+    return ReportCreated(
+        id=report.id,
+        status=report.status,
+        generation_attempt=report.generation_attempt,
+        synthesis_strategy=report.synthesis_strategy,
+        citations=citations,
+    )
+
+
 async def claim_report(
     db: AsyncSession,
     user: User,
     report_id: UUID,
     settings: Settings,
     quota: Quota,
-    *,
-    allow_automated: bool = False,
-):
-    report = await get_report(db, user.id, report_id, lock=True)
-    citations, snapshots = await snapshots_for_report(db, report)
+    attempt: int = 1,
+) -> tuple[Report, Generation | None] | None:
+    report = await db.scalar(
+        report_query(user.id, report_id)
+        .where(Report.generation_attempt == attempt, Report.status == "pending")
+        .with_for_update()
+    )
+    if report is None:
+        return None
     generation = None
-    if report.status == "pending" and (allow_automated or report.trigger_mode == "manual"):
+    if user.is_active:
         try:
-            llm = LLMClient(await default_provider(db), settings, quota)
-            materials = materials_from(snapshots)
-            if not materials:
-                raise AppError(422, "BASKET_EMPTY", "报告没有可生成的文章快照。")
-            plan = await asyncio.to_thread(
-                plan_report,
-                llm.provider.max_context_tokens,
-                report.template_snapshot,
-                report.extra_instructions,
-                materials,
-                force_map=report.synthesis_strategy == "map_reduce",
-            )
+            _, snapshots = await snapshots_for_report(db, report)
+            generation = await _plan_generation(db, report, settings, quota, snapshots)
+            llm, plan, _ = generation
             report.synthesis_strategy = plan.strategy
             report.model_used = llm.provider.reasoning_model
             report.status = "streaming"
             report.generation_deadline = datetime.now(UTC) + timedelta(
                 seconds=GENERATION_TIMEOUT + 20
             )
-            generation = llm, plan, materials
         except AppError as error:
             error_report(report, error.code, error.message)
+    else:
+        error_report(report, "USER_INACTIVE", "报告所属账号已停用。")
     await db.commit()
-    return report, citations, generation
+    return report, generation
 
 
 async def settle_report(
     db: AsyncSession,
     user_id: UUID,
     report_id: UUID,
+    attempt: int,
     *,
     result: tuple[str, int] | None = None,
     error: AppError | None = None,
 ) -> Report | None:
-    report = await db.scalar(report_query(user_id, report_id).with_for_update())
+    report = await db.scalar(
+        report_query(user_id, report_id)
+        .where(Report.generation_attempt == attempt)
+        .with_for_update()
+    )
     if report is None:
         return None
     if report.status not in {"streaming", "cancelled"}:
@@ -641,7 +723,11 @@ async def settle_report(
             select(
                 func.coalesce(func.sum(LLMUsageLog.prompt_tokens), 0),
                 func.coalesce(func.sum(LLMUsageLog.completion_tokens), 0),
-            ).where(LLMUsageLog.report_id == report.id, LLMUsageLog.user_id == user_id)
+            ).where(
+                LLMUsageLog.report_id == report.id,
+                LLMUsageLog.user_id == user_id,
+                func.coalesce(LLMUsageLog.report_attempt, 1) == attempt,
+            )
         )
     ).one()
     report.prompt_tokens, report.completion_tokens = usage
@@ -701,7 +787,15 @@ async def generate_report(
     result, error = None, None
     try:
         async with asyncio.timeout(GENERATION_TIMEOUT):
-            result = await synthesize(llm, report.id, report.user_id, plan, materials, emit)
+            result = await synthesize(
+                llm,
+                report.id,
+                report.user_id,
+                plan,
+                materials,
+                emit,
+                report_attempt=report.generation_attempt,
+            )
     except AppError as exc:
         error = exc
     except TimeoutError:
@@ -710,4 +804,6 @@ async def generate_report(
         logger.error("报告生成失败", extra={"exception_type": type(exc).__name__})
         error = AppError(500, "REPORT_FAILED", "报告生成失败，请稍后重试。")
     async with sessions() as db:
-        return await settle_report(db, report.user_id, report.id, result=result, error=error)
+        return await settle_report(
+            db, report.user_id, report.id, report.generation_attempt, result=result, error=error
+        )

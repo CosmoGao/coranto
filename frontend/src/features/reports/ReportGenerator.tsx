@@ -1,20 +1,23 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Square } from "lucide-react";
 import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import { api, errorMessage } from "../../api/client";
 import type { ArticleFilters } from "../../api/reader";
-import { templateQuery } from "../../api/reports";
+import { canRetryReport, reportsKey, templateQuery, type CreateReport, type ReportCreated } from "../../api/reports";
 import { Button } from "../../components/ui/Button";
 import { Checkbox, Field, Input, Select, Textarea } from "../../components/ui/Fields";
 import { Card, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { BasketContents, useBasket } from "./Basket";
-import { ExportReport, ReportReadError, strategyLabel } from "./ReportControls";
+import { ExportReport, ReportReadError, RetryReport, strategyLabel } from "./ReportControls";
 import { ReportMarkdown } from "./ReportMarkdown";
 import { useReportGeneration } from "./useReportGeneration";
 
 const TEMPORARY = "temporary";
 
-export function LivePreview({ generation }: { generation: ReturnType<typeof useReportGeneration> }) {
+export function LivePreview({ generation, userId, workbench = false }: {
+  generation: ReturnType<typeof useReportGeneration>; userId: string; workbench?: boolean;
+}) {
   const { live, busy } = generation;
   const preview = useDeferredValue(live.markdown);
   if (live.status === "idle") return null;
@@ -24,20 +27,20 @@ export function LivePreview({ generation }: { generation: ReturnType<typeof useR
       {live.strategy && <span className="muted">{strategyLabel(live.strategy)}</span>}
     </div>
     {busy && <div role="status" className="report-progress">
-      <p>{live.progress?.message ?? (live.status === "connecting" ? "正在准备选材与模板…" : "正在生成报告…")}</p>
+      <p>{live.progress?.message ?? (live.status === "pending" ? "报告已排队…" : "正在生成报告…")}</p>
       {live.progress?.stage === "map" && !!live.progress.total_batches && <progress aria-label="分批提炼进度"
         value={live.progress.completed_batches ?? 0} max={live.progress.total_batches} />}
     </div>}
     {live.status === "cancelled" && <p className="muted" role="status">{live.message}</p>}
     {(live.status === "failed" || live.status === "interrupted") && <FormError message={live.message} />}
     {preview && <ReportMarkdown markdown={busy ? preview : live.markdown} citations={live.citations} />}
-    {live.status === "interrupted" && live.id && <Button variant="secondary" onClick={() => void generation.connect(live.id!)}>
-      重新连接报告
-    </Button>}
-    {live.status === "completed" && live.id && <div className="report-actions">
-      <span role="status">报告已归档。</span>
-      <Link to={"/reports/" + live.id}>查看报告详情</Link>
-      <ExportReport id={live.id} />
+    {live.id && <div className="report-actions">
+      {live.status === "interrupted" && <Button variant="secondary" onClick={generation.reconnect}>重新连接报告</Button>}
+      {workbench && live.attempt && canRetryReport(live.status) &&
+        <RetryReport userId={userId} report={{ id: live.id, generation_attempt: live.attempt }} onRetried={generation.reconnect} />}
+      {live.status === "completed" && <span role="status">报告已归档。</span>}
+      {workbench && <Link to={"/reports/" + live.id}>查看报告详情</Link>}
+      {live.status === "completed" && <ExportReport id={live.id} />}
     </div>}
   </section>;
 }
@@ -51,12 +54,28 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
   const [clearAfter, setClearAfter] = useState(false);
   const [extraError, setExtraError] = useState("");
   const generatorHeading = useRef<HTMLHeadingElement>(null);
-  const generation = useReportGeneration(userId);
+  const cache = useQueryClient();
+  const storageKey = "coranto:report-preview:" + userId;
+  const [reportId, setReportId] = useState(() => {
+    try { return window.sessionStorage.getItem(storageKey) ?? undefined; }
+    catch { return undefined; }
+  });
+  const generation = useReportGeneration(userId, reportId);
+  const create = useMutation({
+    mutationFn: (body: CreateReport) => api<ReportCreated>("/reports", { method: "POST", body }),
+    networkMode: "always",
+    onSuccess: (created) => {
+      setReportId(created.id);
+      try { window.sessionStorage.setItem(storageKey, created.id); } catch { /* 当前页面仍可查看进度。 */ }
+      void cache.invalidateQueries({ queryKey: [...reportsKey(userId), "history"] });
+    },
+  });
   const count = basket.ids.size;
   const selectable = templates.data ?? [];
   const selectedTemplate = selection === TEMPORARY || selectable.some(({ id }) => id === selection)
     ? selection! : selectable[0]?.id ?? TEMPORARY;
-  const { busy, live } = generation;
+  const { live } = generation;
+  const busy = create.isPending || generation.busy;
 
   useEffect(() => {
     if (!focus) return;
@@ -69,12 +88,13 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     if (selectedTemplate === TEMPORARY && !extra.trim()) {
       setExtraError("使用临时要求生成报告时，请填写具体要求。");
       return;
     }
     setExtraError("");
-    void generation.connect({
+    create.mutate({
       title: title.trim() || undefined,
       template_id: selectedTemplate === TEMPORARY ? undefined : selectedTemplate,
       extra_instructions: extra.trim() || undefined,
@@ -111,15 +131,16 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
         <Checkbox label="生成成功后移出本次所用选材" checked={clearAfter} disabled={busy}
           onCheckedChange={(checked) => setClearAfter(checked === true)} />
         {basket.query.data && count === 0 && <p className="muted">选材篮为空，请先加入要生成报告的文章。</p>}
-        <FormError message={generation.cancelError || undefined} />
+        <FormError message={create.isError ? errorMessage(create.error) : generation.cancelError} />
         <div className="report-actions">
           <Button type="submit" disabled={!count || !basket.available || templates.isPending || generation.cancelling}
             loading={busy} loadingLabel="正在生成…"><FileText aria-hidden="true" />生成报告</Button>
-          {busy && live.id && <Button variant="secondary" loading={generation.cancelling} loadingLabel="正在取消…"
-            onClick={() => void generation.cancel()}><Square aria-hidden="true" />取消生成</Button>}
+          {!create.isPending && live.attempt && (generation.busy || live.status === "interrupted") &&
+            <Button variant="secondary" loading={generation.cancelling} loadingLabel="正在取消…"
+              onClick={generation.cancel}><Square aria-hidden="true" />取消生成</Button>}
         </div>
       </form>
     </Card>
-    {live.status !== "idle" && <Card className="report-block"><LivePreview generation={generation} /></Card>}
+    {live.status !== "idle" && <Card className="report-block"><LivePreview generation={generation} userId={userId} workbench /></Card>}
   </div>;
 }

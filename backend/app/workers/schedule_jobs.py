@@ -26,11 +26,11 @@ from app.services.report_service import (
     GENERATION_TIMEOUT,
     claim_report,
     filtered_material_rows,
-    generate_report,
     get_template,
     prepare_report,
     snapshots_for_report,
 )
+from app.services.report_stream import run_report_generation
 from app.services.schedule_service import (
     channel_query,
     deliveries_for,
@@ -213,7 +213,11 @@ async def _archive_run(ctx, run_id: UUID, report_id: UUID) -> None:
             return
         report = await db.scalar(
             select(Report)
-            .where(Report.id == report_id, Report.user_id == run.user_id)
+            .where(
+                Report.id == report_id,
+                Report.user_id == run.user_id,
+                Report.generation_attempt == 1,
+            )
             .with_for_update(read=True, key_share=True)
         )
         deliveries = []
@@ -252,10 +256,6 @@ async def _archive_run(ctx, run_id: UUID, report_id: UUID) -> None:
         await enqueue_delivery(ctx["redis"], delivery.id, delivery.attempt, delivery.next_retry_at)
 
 
-async def _discard_event(_event: str, _payload: dict) -> None:
-    pass
-
-
 async def run_scheduled_report_job(ctx, run_id: str) -> None:
     run_uuid = UUID(run_id)
     quota = Quota(ctx["sessions"], ctx["settings"])
@@ -264,16 +264,11 @@ async def run_scheduled_report_job(ctx, run_id: str) -> None:
         return
     user, report_id = claimed
     async with ctx["sessions"]() as db:
-        try:
-            report, _, generation = await claim_report(
-                db, user, report_id, ctx["settings"], quota, allow_automated=True
-            )
-        except AppError as error:
-            if error.status != 404:
-                raise
-            generation = None
-    if generation:
-        await generate_report(ctx["sessions"], report, generation, _discard_event)
+        generation_claim = await claim_report(db, user, report_id, ctx["settings"], quota)
+    if generation_claim is not None:
+        report, generation = generation_claim
+        if generation:
+            await run_report_generation(ctx["sessions"], ctx["redis"], report, generation)
     await _archive_run(ctx, run_uuid, report_id)
 
 

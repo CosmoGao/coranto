@@ -36,6 +36,7 @@ class Charge:
     article_id: UUID | None = None
     report_id: UUID | None = None
     source_id: UUID | None = None
+    report_attempt: int | None = None
 
     @property
     def scope(self) -> str:
@@ -108,6 +109,7 @@ class Quota:
                 model_name=charge.model_name,
                 article_id=charge.article_id,
                 report_id=charge.report_id,
+                report_attempt=charge.report_attempt,
                 source_id=charge.source_id,
                 status=status,
                 prompt_tokens=tokens.prompt,
