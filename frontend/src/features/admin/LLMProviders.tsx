@@ -1,17 +1,31 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
-import { useRef, useState, type FormEvent, type MouseEvent } from "react";
-import type { EmbeddingStatus, LLMProvider, LLMProviderProbe } from "../../api/ai";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import type {
+  EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, ThinkingMode,
+} from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
-import { Checkbox, Field, Input } from "../../components/ui/Fields";
+import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { LLMModelInput } from "./LLMModelInput";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
 type Probe = { busy?: boolean; error?: string; result?: LLMProviderProbe };
+type Catalog = { pending?: boolean; error?: string; models?: string[] };
+const PROVIDERS = "/admin/llm-providers";
+const CUSTOM = { id: "custom", name: "自定义（OpenAI 兼容）", base_url: "" };
+const THINKING_LABELS: Record<ThinkingMode, string> = {
+  default: "默认", off: "关闭思考", on: "开启思考",
+};
+const EFFORT_LABELS: Record<ReasoningEffort, string> = { low: "低", medium: "中", high: "高" };
+const THINKING_OPTIONS = Object.entries(THINKING_LABELS).map(([value, label]) => ({ value, label }));
+const EFFORT_OPTIONS = Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label }));
+const EMBEDDING_MODEL = /embed|bge/i;
+const EMPTY_MODELS: string[] = [];
 const EMBEDDING_LABEL: Record<EmbeddingStatus, string> = {
   not_configured: "向量模型未配置",
   ok: "向量模型可用",
@@ -20,39 +34,158 @@ const EMBEDDING_LABEL: Record<EmbeddingStatus, string> = {
   error: "向量模型测试失败",
 };
 
-function ProviderEditor({ provider, close, saved, focusOnClose }: {
-  provider?: LLMProvider; close: () => void; saved: () => void; focusOnClose: () => HTMLElement | null;
+function normalizedURL(value: string) {
+  try {
+    return new URL(value.trim()).href.replace(/\/+$/, "");
+  } catch {
+    return value.trim();
+  }
+}
+
+function thinkingSummary(mode: ThinkingMode = "default", effort?: ReasoningEffort | null) {
+  if (mode === "on") return `开启思考 · ${EFFORT_LABELS[effort ?? "medium"]}`;
+  return mode === "off" ? THINKING_LABELS.off : "思考 · 默认";
+}
+
+function ThinkingFields({ label, mode, effort, modeError, effortError, setMode, setEffort }: {
+  label: string; mode: ThinkingMode; effort: ReasoningEffort | null;
+  modeError?: string; effortError?: string;
+  setMode: (mode: ThinkingMode) => void; setEffort: (effort: ReasoningEffort) => void;
 }) {
-  // 凭据字段每次打开都从空值开始。
-  const [draft, setDraft] = useState({
+  return <div className="llm-thinking-fields">
+    <Field label={`${label}思考模式`} error={modeError}>
+      {(props) => <Select {...props} options={THINKING_OPTIONS} value={mode}
+        onValueChange={(value) => setMode(value as ThinkingMode)} />}
+    </Field>
+    {mode === "on" && <Field label={`${label}思考深度`} error={effortError}>
+      {(props) => <Select {...props} options={EFFORT_OPTIONS} value={effort ?? "medium"}
+        onValueChange={(value) => setEffort(value as ReasoningEffort)} />}
+    </Field>}
+  </div>;
+}
+
+function ProviderEditor({ provider, userId, close, saved, focusOnClose }: {
+  provider?: LLMProvider; userId: string; close: () => void; saved: () => void;
+  focusOnClose: () => HTMLElement | null;
+}) {
+  const [initial] = useState(() => ({
     name: provider?.name ?? "", base_url: provider?.base_url ?? "",
     light_model: provider?.light_model ?? "", reasoning_model: provider?.reasoning_model ?? "",
     embedding_model: provider?.embedding_model ?? "",
+    light_thinking_mode: provider?.light_thinking_mode ?? "default",
+    light_reasoning_effort: provider?.light_reasoning_effort ?? null,
+    reasoning_thinking_mode: provider?.reasoning_thinking_mode ?? "default",
+    reasoning_reasoning_effort: provider?.reasoning_reasoning_effort ?? null,
     max_context_tokens: String(provider?.max_context_tokens ?? 128000),
     is_enabled: provider?.is_enabled ?? true, is_default: provider?.is_default ?? false,
     api_key: "", clear_credentials: false,
+  }));
+  const [draft, setDraft] = useState(initial);
+  const presets = useQuery({
+    queryKey: ["admin", "llm-provider-presets", userId],
+    queryFn: ({ signal }) => api<LLMProviderPreset[]>(PROVIDERS + "/presets", { signal }),
+    retry: false,
+    staleTime: Infinity,
   });
+  const presetOptions = presets.data ?? [CUSTOM];
+  const currentURL = normalizedURL(draft.base_url);
+  const matched = presetOptions.find(({ base_url }) => base_url && currentURL === normalizedURL(base_url));
+  const addressChanged = provider && currentURL !== normalizedURL(provider.base_url);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [catalog, setCatalog] = useState<Catalog>({});
+  const [lastPresetName, setLastPresetName] = useState("");
+  const [discard, setDiscard] = useState(false);
+  const keep = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const baseURL = useRef<HTMLInputElement>(null);
+  const discovery = useRef<AbortController | null>(null);
+  const models = catalog.models ?? EMPTY_MODELS;
+  const embeddings = [...models].sort((first, second) =>
+    Number(EMBEDDING_MODEL.test(second)) - Number(EMBEDDING_MODEL.test(first)));
+
+  useEffect(() => () => discovery.current?.abort(), []);
+
+  function resetCatalog() {
+    discovery.current?.abort();
+    discovery.current = null;
+    setCatalog({});
+  }
 
   function edit<K extends keyof typeof draft>(key: K, value: typeof draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     setFields((current) => ({ ...current, [key]: "" }));
+    if (key === "base_url" || key === "api_key" || key === "clear_credentials") resetCatalog();
   }
+
+  function choosePreset(id: string) {
+    const preset = presetOptions.find((option) => option.id === id);
+    if (!preset) return;
+    const previousName = matched?.name ?? lastPresetName;
+    setDraft((current) => ({
+      ...current,
+      base_url: preset.base_url,
+      name: preset.base_url && (!current.name.trim() || current.name === previousName)
+        ? preset.name : current.name,
+    }));
+    setLastPresetName(preset.base_url ? preset.name : previousName);
+    setFields((current) => ({ ...current, base_url: "", name: "" }));
+    resetCatalog();
+  }
+
+  async function fetchModels() {
+    if (discovery.current || busy || !baseURL.current?.reportValidity()) return;
+    const controller = new AbortController();
+    discovery.current = controller;
+    setCatalog({ pending: true });
+    try {
+      const data = await api<{ models: string[] }>(PROVIDERS + "/models", {
+        method: "POST",
+        signal: controller.signal,
+        body: {
+          base_url: draft.base_url,
+          api_key: draft.api_key || null,
+          provider_id: draft.clear_credentials ? null : provider?.id ?? null,
+        },
+      });
+      if (!controller.signal.aborted) setCatalog({ models: data.models });
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setCatalog({ error: errorMessage(failure) });
+        if (failure instanceof ApiError) setFields((current) => ({ ...current, ...failure.fields }));
+      }
+    } finally {
+      if (discovery.current === controller) discovery.current = null;
+    }
+  }
+
+  function requestClose() {
+    if (busy) return;
+    if (Object.entries(initial).some(([key, value]) => draft[key as keyof typeof draft] !== value)) {
+      setDiscard(true);
+    } else {
+      close();
+    }
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || discard) return;
     setBusy(true);
     setError("");
     setFields({});
     const { api_key, clear_credentials, ...settings } = draft;
     try {
-      await api(provider ? `/admin/llm-providers/${provider.id}` : "/admin/llm-providers", {
+      await api(provider ? `${PROVIDERS}/${provider.id}` : PROVIDERS, {
         method: provider ? "PATCH" : "POST",
         body: {
           ...settings, max_context_tokens: Number(settings.max_context_tokens),
           embedding_model: settings.embedding_model.trim() || null,
+          light_reasoning_effort: settings.light_thinking_mode === "on"
+            ? settings.light_reasoning_effort ?? "medium" : null,
+          reasoning_reasoning_effort: settings.reasoning_thinking_mode === "on"
+            ? settings.reasoning_reasoning_effort ?? "medium" : null,
           ...(api_key ? { api_key } : {}), ...(clear_credentials ? { clear_credentials } : {}),
         },
       });
@@ -65,47 +198,100 @@ function ProviderEditor({ provider, close, saved, focusOnClose }: {
     }
   }
 
-  return <Drawer open onOpenChange={(open) => { if (!open && !busy) close(); }} focusOnClose={focusOnClose}
-    title={provider ? "编辑模型服务" : "新建模型服务"} description="配置 OpenAI 兼容接口及任务使用的模型。">
-    <form id="llm-provider-form" className="overlay-body form-fields" onSubmit={(event) => void save(event)}>
-      <FormError message={error} />
-      <Field label="名称" required error={fields.name}>
-        {(props) => <Input {...props} required value={draft.name} maxLength={128} onChange={(event) => edit("name", event.target.value)} />}
-      </Field>
-      <Field label="API Base URL" help="填写 OpenAI 兼容接口前缀，例如 https://example.com/v1。" required error={fields.base_url}>
-        {(props) => <Input {...props} required type="url" value={draft.base_url} maxLength={512} onChange={(event) => edit("base_url", event.target.value)} />}
-      </Field>
-      <Field label="轻量模型" help="用于结构化加工和全文翻译。" required error={fields.light_model}>
-        {(props) => <Input {...props} required value={draft.light_model} maxLength={128} onChange={(event) => edit("light_model", event.target.value)} />}
-      </Field>
-      <Field label="推理模型" required error={fields.reasoning_model}>
-        {(props) => <Input {...props} required value={draft.reasoning_model} maxLength={128} onChange={(event) => edit("reasoning_model", event.target.value)} />}
-      </Field>
-      <Field label="向量模型（Embedding）" help="可选。默认服务的向量模型须支持 1536 维，用于关联报道和近重合并。" error={fields.embedding_model}>
-        {(props) => <Input {...props} value={draft.embedding_model} maxLength={128}
-          onChange={(event) => edit("embedding_model", event.target.value)} />}
-      </Field>
-      <Field label="上下文窗口（Token）" required error={fields.max_context_tokens}>
-        {(props) => <Input {...props} required type="number" min={4096} max={2147483647} step={1} value={draft.max_context_tokens}
-          onChange={(event) => edit("max_context_tokens", event.target.value)} />}
-      </Field>
-      <Field label="API Key" help={provider?.credential_configured ? "已配置。留空会保留原凭据。" : "可选。凭据会加密保存。"} error={fields.api_key}>
-        {(props) => <Input {...props} value={draft.api_key} autoComplete="new-password" type="password" maxLength={4096}
-          disabled={draft.clear_credentials} onChange={(event) => edit("api_key", event.target.value)} />}
-      </Field>
-      {provider?.credential_configured && <Checkbox label="清空已保存的凭据" checked={draft.clear_credentials}
-        disabled={!!draft.api_key} onCheckedChange={(value) => edit("clear_credentials", value === true)} />}
-      <Checkbox label="启用模型服务" checked={draft.is_enabled} onCheckedChange={(value) => {
-        setDraft({ ...draft, is_enabled: value === true, is_default: value === true && draft.is_default });
-      }} />
-      <Checkbox label="设为全局默认" checked={draft.is_default} disabled={!draft.is_enabled}
-        onCheckedChange={(value) => edit("is_default", value === true)} />
-    </form>
-    <div className="form-actions">
-      <Button variant="secondary" disabled={busy} onClick={close}>取消</Button>
-      <Button form="llm-provider-form" type="submit" loading={busy} loadingLabel="正在保存…">保存模型服务</Button>
-    </div>
-  </Drawer>;
+  return <>
+    <Drawer open className="llm-provider-editor"
+      onOpenChange={(open) => { if (!open && !discard) requestClose(); }} focusOnClose={focusOnClose}
+      onEscapeKeyDown={(event) => {
+        if (event.target instanceof HTMLElement && event.target.hasAttribute("data-model-menu-open")) {
+          event.preventDefault();
+        }
+      }}
+      title={provider ? "编辑模型服务" : "新建模型服务"} description="配置 OpenAI 兼容接口及任务使用的模型。">
+      <form className="overlay-form" onSubmit={(event) => void save(event)}>
+        <div className="overlay-body form-fields">
+          <FormError message={error} />
+          <Field label="提供商预设">
+            {(props) => <Select {...props} value={matched?.id ?? CUSTOM.id} onValueChange={choosePreset}
+              options={presetOptions.map(({ id, name }) => ({ value: id, label: name }))} />}
+          </Field>
+          {presets.isPending && <p role="status" className="muted">正在加载提供商预设…</p>}
+          {presets.isError && <div className="llm-catalog-actions">
+            <p className="field-error" role="status">无法加载提供商预设，可手工填写地址。</p>
+            <Button variant="secondary" onClick={() => void presets.refetch()} loading={presets.isFetching}
+              loadingLabel="正在重试…">重试加载预设</Button>
+          </div>}
+          <Field label="名称" required error={fields.name}>
+            {(props) => <Input {...props} required value={draft.name} maxLength={128}
+              onChange={(event) => edit("name", event.target.value)} />}
+          </Field>
+          <Field label="API Base URL" required error={fields.base_url}
+            help={matched ? undefined : "填写 OpenAI 兼容接口前缀。自托管内网地址需由运维配置 CORANTO_PROVIDER_HOST_ALLOWLIST。"}>
+            {(props) => <Input {...props} ref={baseURL} required type="url" value={draft.base_url} maxLength={512}
+              onChange={(event) => {
+                if (matched) setLastPresetName(matched.name);
+                edit("base_url", event.target.value);
+              }} />}
+          </Field>
+          <Field label="API Key" error={fields.api_key}
+            help={provider?.credential_configured
+              ? addressChanged
+                ? "地址已更改，请填写新地址的 API Key，或清空已保存的凭据。"
+                : "已配置。留空会保留原凭据。"
+              : "可选。凭据会加密保存。"}>
+            {(props) => <Input {...props} value={draft.api_key} autoComplete="new-password" type="password" maxLength={4096}
+              disabled={draft.clear_credentials} onChange={(event) => edit("api_key", event.target.value)} />}
+          </Field>
+          {provider?.credential_configured && <Checkbox label="清空已保存的凭据" checked={draft.clear_credentials}
+            disabled={!!draft.api_key} onCheckedChange={(value) => edit("clear_credentials", value === true)} />}
+          <div className="llm-catalog-actions">
+            <Button variant="secondary" loading={catalog.pending} loadingLabel="正在获取模型…"
+              disabled={busy || !draft.base_url.trim()} onClick={() => void fetchModels()}>获取模型列表</Button>
+            <div role="status">
+              {catalog.error && <p className="field-error">{catalog.error}</p>}
+              {catalog.models && <p className="llm-probe-ok">{catalog.models.length
+                ? `已获取 ${catalog.models.length} 个模型。` : "列表为空，可以手工输入模型 ID。"}</p>}
+            </div>
+          </div>
+          <LLMModelInput label="轻量模型" help="用于结构化加工和全文翻译。" required error={fields.light_model}
+            value={draft.light_model} models={models} onChange={(value) => edit("light_model", value)} />
+          <ThinkingFields label="轻量模型" mode={draft.light_thinking_mode} effort={draft.light_reasoning_effort}
+            modeError={fields.light_thinking_mode} effortError={fields.light_reasoning_effort}
+            setMode={(value) => edit("light_thinking_mode", value)}
+            setEffort={(value) => edit("light_reasoning_effort", value)} />
+          <LLMModelInput label="推理模型" required error={fields.reasoning_model}
+            value={draft.reasoning_model} models={models} onChange={(value) => edit("reasoning_model", value)} />
+          <ThinkingFields label="推理模型" mode={draft.reasoning_thinking_mode} effort={draft.reasoning_reasoning_effort}
+            modeError={fields.reasoning_thinking_mode} effortError={fields.reasoning_reasoning_effort}
+            setMode={(value) => edit("reasoning_thinking_mode", value)}
+            setEffort={(value) => edit("reasoning_reasoning_effort", value)} />
+          <LLMModelInput label="向量模型（Embedding）"
+            help="可选。默认服务的向量模型须支持 1536 维，用于关联报道和近重合并。"
+            error={fields.embedding_model} value={draft.embedding_model} models={embeddings}
+            onChange={(value) => edit("embedding_model", value)} />
+          <Field label="上下文窗口（Token）" required error={fields.max_context_tokens}>
+            {(props) => <Input {...props} required type="number" min={4096} max={2147483647} step={1}
+              value={draft.max_context_tokens} onChange={(event) => edit("max_context_tokens", event.target.value)} />}
+          </Field>
+          <Checkbox label="启用模型服务" checked={draft.is_enabled} onCheckedChange={(value) => {
+            setDraft((current) => ({ ...current, is_enabled: value === true, is_default: value === true && current.is_default }));
+          }} />
+          <Checkbox label="设为全局默认" checked={draft.is_default} disabled={!draft.is_enabled}
+            onCheckedChange={(value) => edit("is_default", value === true)} />
+        </div>
+        <div className="form-actions">
+          <Button variant="secondary" ref={cancel} disabled={busy} onClick={requestClose}>取消</Button>
+          <Button type="submit" loading={busy} loadingLabel="正在保存…">保存模型服务</Button>
+        </div>
+      </form>
+    </Drawer>
+    {discard && <Dialog open title="放弃修改？" description="关闭后需重新填写尚未保存的模型服务配置。"
+      onOpenChange={setDiscard} focusOnOpen={() => keep.current} focusOnClose={() => cancel.current}>
+      <div className="form-actions">
+        <Button variant="secondary" ref={keep} onClick={() => setDiscard(false)}>继续编辑</Button>
+        <Button variant="danger" onClick={close}>放弃修改</Button>
+      </div>
+    </Dialog>}
+  </>;
 }
 
 export function LLMProviders({ userId }: { userId: string }) {
@@ -113,7 +299,7 @@ export function LLMProviders({ userId }: { userId: string }) {
   const notify = useToast();
   const queryKey = ["admin", "llm-providers", userId] as const;
   const list = useQuery({
-    queryKey, queryFn: ({ signal }) => api<LLMProvider[]>("/admin/llm-providers", { signal }), retry: false,
+    queryKey, queryFn: ({ signal }) => api<LLMProvider[]>(PROVIDERS, { signal }), retry: false,
   });
   const [operation, setOperation] = useState<Operation | null>(null);
   const [probes, setProbes] = useState<Record<string, Probe>>({});
@@ -138,7 +324,7 @@ export function LLMProviders({ userId }: { userId: string }) {
   async function testProvider(provider: LLMProvider) {
     setProbes((current) => ({ ...current, [provider.id]: { busy: true } }));
     try {
-      const result = await api<LLMProviderProbe>(`/admin/llm-providers/${provider.id}/test`, { method: "POST" });
+      const result = await api<LLMProviderProbe>(`${PROVIDERS}/${provider.id}/test`, { method: "POST" });
       setProbes((current) => ({ ...current, [provider.id]: { result } }));
     } catch (failure) {
       setProbes((current) => ({ ...current, [provider.id]: { error: errorMessage(failure) } }));
@@ -150,7 +336,7 @@ export function LLMProviders({ userId }: { userId: string }) {
     setRemoving(true);
     setError("");
     try {
-      await api(`/admin/llm-providers/${provider.id}`, { method: "DELETE" });
+      await api(`${PROVIDERS}/${provider.id}`, { method: "DELETE" });
       saved("模型服务已删除");
     } catch (failure) {
       setError(errorMessage(failure));
@@ -179,8 +365,13 @@ export function LLMProviders({ userId }: { userId: string }) {
             <div className="llm-actions"><Badge>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
               {provider.is_default && <Badge tone="info">全局默认</Badge>}</div>
           </div>
-          <div><p>轻量 · {provider.light_model}</p><p>推理 · {provider.reasoning_model}</p>
-            <p>向量 · {provider.embedding_model ?? "未配置"}</p></div>
+          <div className="llm-model-summary">
+            <div><p>轻量 · {provider.light_model}</p>
+              <p className="muted">{thinkingSummary(provider.light_thinking_mode, provider.light_reasoning_effort)}</p></div>
+            <div><p>推理 · {provider.reasoning_model}</p>
+              <p className="muted">{thinkingSummary(provider.reasoning_thinking_mode, provider.reasoning_reasoning_effort)}</p></div>
+            <p>向量 · {provider.embedding_model ?? "未配置"}</p>
+          </div>
           <div><p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
             {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
           </div>
@@ -206,7 +397,7 @@ export function LLMProviders({ userId }: { userId: string }) {
         })}
       </ul>}
     </Card>
-    {operation?.kind === "edit" && <ProviderEditor provider={operation.provider} close={() => setOperation(null)}
+    {operation?.kind === "edit" && <ProviderEditor provider={operation.provider} userId={userId} close={() => setOperation(null)}
       saved={() => saved("模型服务已保存")} focusOnClose={() => opener.current} />}
     {operation?.kind === "delete" && <Dialog open onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
       title="删除模型服务" description={`删除「${operation.provider.name}」后将无法调用它，已有的用量记录会保留。`}

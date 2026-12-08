@@ -198,6 +198,35 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, .65fr) minmax(0, 1fr);
 }
 .llm-provider-list li > :first-child .llm-actions { margin-block-start: var(--space-1); }
+.llm-provider-editor { overflow: clip; }
+body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) - 1); }
+.llm-model-summary { display: grid; gap: var(--space-2); }
+.llm-catalog-actions { display: grid; justify-items: start; gap: var(--space-2); min-width: 0; }
+.llm-model-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+.llm-model-options {
+  max-height: min(180px, 35dvh);
+  overflow: auto;
+  margin: 0;
+  list-style: none;
+  padding: var(--space-1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+}
+.llm-model-options .select-option { display: block; overflow-wrap: anywhere; cursor: pointer; }
+.llm-model-options .select-option:hover { background: var(--color-surface-hover); }
+.llm-model-options .select-option[aria-selected="true"] {
+  background: var(--color-selected-bg);
+  color: var(--color-selected-fg);
+  font-weight: var(--font-weight-label);
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-offset));
+}
+.llm-thinking-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+  gap: var(--space-4);
+}
 .usage-overflow-hint { display: none; color: var(--color-text-muted); }
 .usage-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr)); gap: var(--space-3); align-items: end; }
 .usage-filters .control { min-width: 0; }
@@ -221,6 +250,7 @@
 }
 @media (max-width: 767px) {
   .llm-provider-list li { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .llm-thinking-fields { grid-template-columns: minmax(0, 1fr); }
   .usage-overflow-hint { display: block; }
   .reader-header { padding-inline: var(--space-4); }
   .reader-detail-drawer.drawer[data-side="right"] { width: 100%; border-radius: 0; }
@@ -230,6 +260,10 @@
   .reader-segment > :nth-child(2) { padding: var(--space-2) 0 0; border-inline-start: 0; border-block-start: 1px solid var(--color-border); }
   .reader-segment > :nth-child(2)::before { display: block; color: var(--color-text-muted); font-weight: var(--font-weight-heading); }
   .reader-segment:not(:first-child) > :nth-child(2)::before { content: "译文"; }
+}
+
+@media (forced-colors: active) {
+  .llm-model-options .select-option[aria-selected="true"] { outline-color: Highlight; }
 }
 @media (max-width: 767px), (pointer: coarse) {
   .reader-row .checkbox-field { min-width: var(--control-h-touch); }

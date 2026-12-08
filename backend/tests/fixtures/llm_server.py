@@ -30,8 +30,20 @@ class MockLLM:
         self.formats = Counter()
         self.authorized = 0
         self.embedding_requests = []
+        self.app.get("/v1/models")(self.catalog)
         self.app.post("/v1/chat/completions")(self.chat)
         self.app.post("/v1/embeddings")(self.embed)
+
+    async def catalog(self, request: Request):
+        await asyncio.sleep(0.2)
+        if request.headers.get("authorization") != f"Bearer {KEY}":
+            return JSONResponse({"error": {"message": "fixture rejection"}}, status_code=401)
+        return {
+            "data": [
+                {"id": model}
+                for model in ("fixture-think", "fixture-chat", "bge-fixture", "fixture-embedding")
+            ]
+        }
 
     async def embed(self, request: Request):
         body = await request.json()

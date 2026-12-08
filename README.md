@@ -86,7 +86,11 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 `healthz` 和 `readyz` 均应返回 `{"status":"ok"}`。`readyz` 同时检查 PostgreSQL 和 Redis。免登录的 `GET /api/v1/version` 返回镜像内的构建 `version` 和 `commit`。CI 镜像的 `commit` 为 7 位短 SHA，默认源码构建为 `{"version":"dev","commit":""}`。
 
-打开 `http://127.0.0.1:8080` 创建首位管理员，新密码至少需要 10 个字符。团队部署应在受控入口完成初始化后再开放访问。在「系统管理」中配置默认 OpenAI 兼容模型服务的基础 URL、轻量模型和推理模型，再按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在同一页面配置一个搜索 Provider。
+打开 `http://127.0.0.1:8080` 创建首位管理员，新密码至少需要 10 个字符。团队部署应在受控入口完成初始化后再开放访问。在「系统管理 → LLM Provider 配置」选择提供商预设（含小米 MiMo 按量计费和国内 Token Plan）或手工填写 OpenAI 兼容接口前缀。填写 API Key 后点击「获取模型列表」，即可为轻量、推理和向量模型筛选并选择 ID。服务未开放模型列表时，可直接填写模型或 Endpoint ID。更换地址时填写新凭据，或清空已保存的凭据。内网自托管服务由运维在 `CORANTO_PROVIDER_HOST_ALLOWLIST` 中配置精确主机名。
+
+分别为轻量和推理模型选择默认、关闭或开启思考。开启后可选低、中、高三档。实际效果取决于模型和端点支持的参数，小米 MiMo 接口使用思考开关。上游拒绝思考参数时，Coranto 会去掉这些参数重试。由 `v0.2.0` 升级时，后端自动执行 `0014_llm_provider_thinking_config`，已有模型服务继续使用服务商的默认思考设置。 [小米 MiMo 思考模式](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
+
+按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，`0` 表示不限。使用网页搜索源前，在系统管理配置一个搜索 Provider。
 
 在默认模型服务中填写「向量模型（Embedding）」可启用关联报道和热点事件。模型须通过 OpenAI 兼容的向量接口返回 1536 维向量，可用「测试连接」核对。向量调用计入 Token 用量和日配额。阅读器可合并跨源近似重复，情报大屏可比较同一事件的多源报道。两处都只显示当前订阅可见的内容。
 
@@ -109,7 +113,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
 | `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | 默认每个 API Key 每分钟 `120` 次，`0` 表示不限频。 |
 | `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算和新用户默认日预算，分别为 `2000000`、`200000`，`0` 表示不限。 |
-| `CORANTO_PROVIDER_HOST_ALLOWLIST` | 默认留空。填写逗号分隔的精确主机名，用于通过标准 HTTP(S) 端口访问自托管模型与搜索 Provider。 |
+| `CORANTO_PROVIDER_HOST_ALLOWLIST` | 默认留空。填写逗号分隔的精确主机名，允许访问匹配的自托管模型和搜索服务的内网地址及自定义端口。链路本地和云元数据地址始终封禁。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | 默认留空，SMTP 仅可访问公网。需使用内网邮件中继时，由运维填写以逗号分隔的精确主机名。允许端口为 `25`、`465`、`587`、`2525`，云元数据和链路本地地址始终封禁。 |
 | `CORANTO_PUBLIC_BASE_URL`、`CORANTO_OAUTH_HOST_ALLOWLIST` | 默认留空。前者可固定 OAuth 回调的公开来源，填写协议、主机与非默认端口。后者是逗号分隔的内网 IdP 精确主机名。 |

@@ -14,10 +14,12 @@ type OverlayProps = {
   className?: string;
   focusOnClose?: () => HTMLElement | null;
   focusOnOpen?: () => HTMLElement | null;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
 };
 
 function Overlay({
-  open, onOpenChange, title, description, trigger, side, focusOnClose, focusOnOpen, children, className = "",
+  open, onOpenChange, title, description, trigger, side, focusOnClose, focusOnOpen,
+  onEscapeKeyDown, children, className = "",
 }: OverlayProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -27,6 +29,7 @@ function Overlay({
         <DialogPrimitive.Content
           className={`overlay-panel ${side ? "drawer" : "dialog"} ${className}`}
           data-side={side}
+          onEscapeKeyDown={onEscapeKeyDown}
           onOpenAutoFocus={(event) => {
             const target = focusOnOpen?.();
             if (target) {

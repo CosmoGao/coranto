@@ -15,8 +15,11 @@ from app.models.providers import LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
 from app.schemas.ai import (
     EmbeddingStatus,
+    LLMModelList,
+    LLMModelListRequest,
     LLMProviderCreate,
     LLMProviderPatch,
+    LLMProviderPreset,
     LLMProviderTestResult,
     LLMProviderView,
     ModelTier,
@@ -34,6 +37,7 @@ from app.schemas.wechat import WechatBridgeCreate, WechatBridgePatch, WechatBrid
 from app.services import oauth_provider_service as oauth_providers
 from app.services import oauth_service
 from app.services import wechat_bridge_service as bridges
+from app.services.ai import model_catalog
 from app.services.ai import provider as llm
 from app.services.ai.quota import Quota, usage_page
 from app.services.auth_service import (
@@ -346,6 +350,20 @@ async def list_llm_providers(_identity: Admin, db: DB) -> list[LLMProviderView]:
         select(LLMProvider).order_by(LLMProvider.is_default.desc(), LLMProvider.name)
     )
     return [llm.provider_view(provider) for provider in providers]
+
+
+@router.get("/llm-providers/presets")
+async def list_llm_provider_presets(_identity: Admin) -> tuple[LLMProviderPreset, ...]:
+    return model_catalog.PRESETS
+
+
+@router.post("/llm-providers/models")
+async def list_llm_provider_models(
+    data: LLMModelListRequest, request: Request, _identity: Admin, db: DB
+) -> LLMModelList:
+    return LLMModelList(
+        models=await model_catalog.discover_models(db, request.app.state.settings, data)
+    )
 
 
 @router.post("/llm-providers", status_code=201)
