@@ -30,6 +30,8 @@ from app.schemas.reader import (
     ArticleSort,
     ArticleState,
     ArticleStatePatch,
+    EnrichmentBilledScope,
+    EnrichmentSummary,
     EnrichmentView,
     date_boundary,
 )
@@ -39,10 +41,11 @@ from app.services.source_service import article_scope, source_scope
 from app.services.tag_service import article_tags
 
 S = UserArticleState
+ARTICLE_UNAVAILABLE = "找不到指定文章，请确认信息源仍在订阅中。"
 
 
 def _not_found() -> AppError:
-    return AppError(404, "NOT_FOUND", "找不到指定文章，请确认信息源仍在订阅中。")
+    return AppError(404, "NOT_FOUND", ARTICLE_UNAVAILABLE)
 
 
 def visible_articles(user_id: UUID):
@@ -164,6 +167,8 @@ def _filtered(
         )
     if filters.min_importance is not None:
         query = query.where(ArticleEnrichment.importance_score >= filters.min_importance)
+    if filters.enrichment_status is not None:
+        query = query.where(ArticleEnrichment.status == filters.enrichment_status)
     if filters.in_basket is not None:
         in_basket = (
             select(BasketItem.id)
@@ -217,6 +222,22 @@ def _can_retry_enrichment(owner_user_id: UUID | None, user: User) -> bool:
     return user.role == "admin"
 
 
+def enrichment_billed_scope(owner_user_id: UUID | None) -> EnrichmentBilledScope:
+    return "user" if owner_user_id is not None else "system_shared"
+
+
+def _enrichment_summary(
+    row: ArticleEnrichment, owner_user_id: UUID | None, user: User, *, can_write: bool
+) -> EnrichmentSummary:
+    failed = row.status == "failed"
+    return EnrichmentSummary(
+        status=row.status,
+        billed_scope=enrichment_billed_scope(owner_user_id),
+        failure_version=(row.retry_id or row.id) if failed else None,
+        can_retry=failed and can_write and _can_retry_enrichment(owner_user_id, user),
+    )
+
+
 def enrichment_view(
     row: ArticleEnrichment, owner_user_id: UUID | None, user: User, *, can_write: bool = True
 ) -> EnrichmentView:
@@ -224,8 +245,8 @@ def enrichment_view(
     retry_in_progress = row.retry_id is not None and row.status in {"pending", "processing"}
     message = row.error_message or "摘要加工失败。"
     return EnrichmentView(
+        **_enrichment_summary(row, owner_user_id, user, can_write=can_write).model_dump(),
         target_lang=row.target_lang,
-        status=row.status,
         title_translated=row.title_translated,
         one_liner=row.one_liner,
         key_points=row.key_points,
@@ -234,10 +255,7 @@ def enrichment_view(
         error_code=row.error_code if failed else None,
         error_message=message if failed else None,
         previous_error_message=message if retry_in_progress else None,
-        billed_scope="user" if owner_user_id is not None else "system_shared",
-        failure_version=(row.retry_id or row.id) if failed else None,
         retry_id=row.retry_id,
-        can_retry=failed and can_write and _can_retry_enrichment(owner_user_id, user),
     )
 
 
@@ -271,14 +289,23 @@ async def request_enrichment_retry(
     if accepted is not None:
         row, owner_user_id = accepted
         return enrichment_view(row, owner_user_id, user)
-    article, _, current, _ = await article_row(db, user, article_id)
-    if not _can_retry_enrichment(article.owner_user_id, user):
+    current = (
+        await db.execute(
+            article_rows(user)
+            .where(Article.id == article_id)
+            .with_only_columns(Article.owner_user_id, ArticleEnrichment.status)
+        )
+    ).one_or_none()
+    if current is None:
+        raise _not_found()
+    owner_user_id, status = current
+    if not _can_retry_enrichment(owner_user_id, user):
         raise AppError(403, "ENRICHMENT_RETRY_FORBIDDEN", "你没有重试这篇文章摘要的权限。")
     raise AppError(
         409,
         "ENRICHMENT_STATE_CHANGED",
         "摘要状态已变化，请查看当前状态后再试。",
-        details={"status": current.status if current else "not_requested"},
+        details={"status": status or "not_requested"},
     )
 
 
@@ -306,6 +333,8 @@ async def list_articles(
     sort: ArticleSort,
     page: int,
     page_size: int,
+    *,
+    can_write: bool = False,
 ) -> Page[ArticleListItem]:
     query = _filtered(user, filters)
     published = func.coalesce(Article.published_at, Article.fetched_at).desc()
@@ -318,14 +347,24 @@ async def list_articles(
     rows = (
         await db.execute(
             list_item_fields(query)
+            .options(load_only(Article.owner_user_id))
             .order_by(*orders[sort], Article.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
     ).all()
     tags = await article_tags(db, user.id, [article.id for article, *_ in rows])
+    items = []
+    for row in rows:
+        article, _, enriched, _ = row
+        item = item_view(row, tags.get(article.id, []))
+        if enriched is not None:
+            item.enrichment_summary = _enrichment_summary(
+                enriched, article.owner_user_id, user, can_write=can_write
+            )
+        items.append(item)
     return Page(
-        items=[item_view(row, tags.get(row[0].id, [])) for row in rows],
+        items=items,
         total=total,
         page=page,
         page_size=page_size,

@@ -33,19 +33,40 @@ export type Article = {
   tags: ArticleTag[];
   state: ArticleState;
   cluster?: ClusterSummary | null;
+  enrichment_summary?: EnrichmentSummary | null;
 };
 export type WorkStatus = "pending" | "processing" | "completed" | "failed";
-export type Enrichment = {
+type EnrichmentBilledScope = "user" | "system_shared";
+export type EnrichmentSummary = {
   status: WorkStatus;
+  billed_scope: EnrichmentBilledScope;
+  failure_version: string | null;
+  can_retry: boolean;
+};
+export type Enrichment = EnrichmentSummary & {
   target_lang: string;
   key_points: string[];
   suggested_tags: string[];
   error_message: string | null;
   previous_error_message: string | null;
-  billed_scope: "user" | "system_shared";
-  failure_version: string | null;
   retry_id: string | null;
-  can_retry: boolean;
+};
+export type EnrichmentBatchSelection = { article_id: string; failure_version: string };
+export type EnrichmentBatchReceipt = { batch_id: string; queued: number; skipped: number };
+type EnrichmentBatchProgress = EnrichmentBatchReceipt & {
+  target_lang: string;
+  remaining: number;
+  succeeded: number;
+  failed: number;
+  entries: {
+    position: number;
+    status: "pending" | "processing" | "succeeded" | "failed" | "skipped" | null;
+    article_id: string | null;
+    title: string | null;
+    billed_scope: EnrichmentBilledScope | null;
+    reason_code: string | null;
+    reason_message: string | null;
+  }[];
 };
 export type Translation = {
   status: WorkStatus | "not_requested" | "already_target_language";
@@ -72,6 +93,7 @@ export type ReaderFilters = {
   tag_ids: string;
   is_read: string;
   is_starred: string;
+  enrichment_status: "failed" | "";
   dedupe_clusters: boolean;
 };
 export type ArticleFilters = {
@@ -86,6 +108,7 @@ export type ArticleFilters = {
   date_field?: "published_at" | "fetched_at";
   is_read?: boolean | string;
   is_starred?: boolean | string;
+  enrichment_status?: "failed" | "";
   min_importance?: number;
   in_basket?: boolean;
   dedupe_clusters?: boolean;
@@ -94,7 +117,8 @@ export type ArticleFilters = {
 export const tagsKey = (userId: string) => ["tags", userId] as const;
 export const readerKey = (userId: string) => ["reader", userId] as const;
 export const readerLists = (userId: string) => [...readerKey(userId), "list"] as const;
-export const articleKey = (user: User, id: string) => [...readerKey(user.id), "article", user.preferred_lang, id] as const;
+export const readerDetails = (userId: string) => [...readerKey(userId), "article"] as const;
+export const articleKey = (user: User, id: string) => [...readerDetails(user.id), user.preferred_lang, id] as const;
 
 export const tagQuery = (userId: string) => ({
   queryKey: tagsKey(userId),
@@ -131,6 +155,18 @@ export function retryArticleEnrichment(id: string, failureVersion: string) {
     method: "POST", body: { failure_version: failureVersion },
   });
 }
+
+const enrichmentBatchesPath = "/articles/enrichment/retry-batches";
+
+export function retryEnrichmentBatch(articles: EnrichmentBatchSelection[]) {
+  return api<EnrichmentBatchReceipt>(enrichmentBatchesPath, { method: "POST", body: { articles } });
+}
+
+export const enrichmentBatchQuery = (userId: string, id: string) => ({
+  queryKey: [...readerKey(userId), "enrichment-batch", id],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<EnrichmentBatchProgress>(`${enrichmentBatchesPath}/${id}`, { signal }),
+  retry: false as const,
+});
 
 export const relatedQuery = (user: User, id: string) => ({
   queryKey: [...clustersKey(user.id), "related", user.preferred_lang, id],

@@ -28,6 +28,7 @@ from app.services.ai.queue import (
 from app.services.ai.quota import Quota
 from app.services.ai.translator import translate, translation_allowed
 from app.services.clustering_service import cluster_for_subscribers
+from app.services.enrichment_batch_service import finish_enrichment_batch_item
 from app.services.source_service import article_scope, live_subscription
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,9 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             row.status = "failed"
             row.error_code = "NOT_FOUND"
             row.error_message = "任务关联的文章或订阅已不可用。"
+            await finish_enrichment_batch_item(
+                db, retry_id, "failed", reason_code=row.error_code, reason_message=row.error_message
+            )
             await db.commit()
             return None
         provider = await db.scalar(default_provider_query())
@@ -196,6 +200,13 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
                 row.status = "failed"
                 row.error_code = "PROVIDER_UNAVAILABLE"
                 row.error_message = "请管理员先配置并启用默认模型服务。"
+                await finish_enrichment_batch_item(
+                    db,
+                    retry_id,
+                    "failed",
+                    reason_code=row.error_code,
+                    reason_message=row.error_message,
+                )
                 await db.commit()
             return None
         await db.execute(
@@ -288,6 +299,9 @@ async def _process(
                 record.status = "pending" if retry is not None else "failed"
                 if retry is None:
                     record.error_code, record.error_message = error.code, error.message
+                    await finish_enrichment_batch_item(
+                        db, retry_id, "failed", reason_code=error.code, reason_message=error.message
+                    )
         await db.commit()
     if retry is not None:
         raise Retry(defer=retry)

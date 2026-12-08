@@ -4,6 +4,7 @@ import { errorMessage } from "../../api/client";
 import { tagBranches, type ReaderFilters as Filters, type Tag } from "../../api/reader";
 import type { Group, Source } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
+import { Checkbox } from "../../components/ui/Fields";
 import { Skeleton } from "../../components/ui/Surfaces";
 
 function TagFilters({ tags, parent = null, selected, onSelect }: {
@@ -59,6 +60,8 @@ export function ReaderFilterPane({
       <Button variant="ghost" aria-pressed={filters.is_starred === "true"}
         onClick={() => change({ ...all, is_starred: filters.is_starred ? "" : "true" })}><Bookmark aria-hidden="true" />收藏</Button>
     </div>
+    <Checkbox label="仅看摘要失败" checked={filters.enrichment_status === "failed"}
+      onCheckedChange={(checked) => change({ enrichment_status: checked === true ? "failed" : "" })} />
     <section className="reader-nav-section" aria-label="来源分组">
       <h2>来源分组</h2>
       {sourcePending && <Skeleton label="正在加载来源…" rows={2} />}

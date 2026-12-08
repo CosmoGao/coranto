@@ -11,6 +11,8 @@ TagName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 TagColor = Literal["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6"]
 TagOrder = Annotated[int, Field(ge=-(2**31), le=2**31 - 1)]
 ArticleSort = Literal["published_desc", "fetched_desc", "importance_desc"]
+EnrichmentStatus = Literal["pending", "processing", "completed", "failed"]
+EnrichmentBilledScope = Literal["user", "system_shared"]
 SearchMode = Literal["hybrid", "keyword", "semantic"]
 DateBoundary = AwareDatetime | date
 FilterIDs = Annotated[list[UUID], Field(max_length=100)]
@@ -99,6 +101,7 @@ class ArticleFilter(InputModel):
     is_read: bool | None = None
     is_starred: bool | None = None
     min_importance: Annotated[int, Field(ge=1, le=5)] | None = None
+    enrichment_status: Literal["failed"] | None = None
     in_basket: bool | None = None
     dedupe_clusters: bool = False
 
@@ -128,11 +131,17 @@ class ArticleSearchQuery(ArticleFilter):
     min_similarity: Annotated[float, Field(ge=0, le=1)] = 0.55
 
 
-class EnrichmentView(BaseModel):
+class EnrichmentSummary(BaseModel):
+    status: EnrichmentStatus
+    billed_scope: EnrichmentBilledScope
+    failure_version: UUID | None
+    can_retry: bool
+
+
+class EnrichmentView(EnrichmentSummary):
     model_config = ConfigDict(from_attributes=True)
 
     target_lang: str
-    status: Literal["pending", "processing", "completed", "failed"]
     title_translated: str | None
     one_liner: str | None
     key_points: list[str]
@@ -141,14 +150,43 @@ class EnrichmentView(BaseModel):
     error_code: str | None
     error_message: str | None
     previous_error_message: str | None
-    billed_scope: Literal["user", "system_shared"]
-    failure_version: UUID | None
     retry_id: UUID | None
-    can_retry: bool
 
 
 class EnrichmentRetry(InputModel):
     failure_version: UUID
+
+
+class EnrichmentBatchSelection(EnrichmentRetry):
+    article_id: UUID
+
+
+class EnrichmentBatchRequest(InputModel):
+    articles: Annotated[list[EnrichmentBatchSelection], Field(min_length=1, max_length=100)]
+
+
+class EnrichmentBatchReceipt(BaseModel):
+    batch_id: UUID
+    queued: int
+    skipped: int
+
+
+class EnrichmentBatchEntry(BaseModel):
+    position: int
+    status: Literal["pending", "processing", "succeeded", "failed", "skipped"] | None = None
+    article_id: UUID | None = None
+    title: str | None = None
+    billed_scope: EnrichmentBilledScope | None = None
+    reason_code: str | None = None
+    reason_message: str | None = None
+
+
+class EnrichmentBatchProgress(EnrichmentBatchReceipt):
+    target_lang: str
+    remaining: int
+    succeeded: int
+    failed: int
+    entries: list[EnrichmentBatchEntry]
 
 
 class Segment(BaseModel):
@@ -185,6 +223,7 @@ class ArticleCard(BaseModel):
 class ArticleListItem(ArticleCard):
     state: ArticleState
     cluster: ClusterSummary | None = None
+    enrichment_summary: EnrichmentSummary | None = None
 
 
 class ArticleDetail(ArticleListItem):

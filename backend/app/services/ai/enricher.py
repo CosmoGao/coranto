@@ -14,6 +14,7 @@ from app.services.ai.provider import LLMClient, json_text
 from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.ai.translator import prepare_translation
+from app.services.enrichment_batch_service import finish_enrichment_batch_item
 from app.services.source_service import article_scope
 from app.services.tag_service import apply_suggestions
 
@@ -185,6 +186,7 @@ async def enrich(
                 )
                 .values(embedding_status="skipped", embedding_model=None)
             )
+        await finish_enrichment_batch_item(db, row.retry_id, "succeeded")
         await db.commit()
     if dispatch_embedding:
         await enqueue_embeddings(redis, [article.id])
