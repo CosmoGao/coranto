@@ -4,6 +4,33 @@
 
 ## 未发布
 
+## [v0.2.3](https://github.com/CosmoGao/coranto/releases/tag/v0.2.3) - 2026-12-08
+
+附注标签 `v0.2.3` 指向提交 `bf0a68eaaae8cbf2d8a6d4126e6938b5bc29a1f1`。标签 CI 的 7 项检查均通过。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48027888704)
+
+三个公开镜像均提供 `linux/amd64` 和 `linux/arm64`，以下引用固定到各镜像的 OCI index digest。
+
+- Backend 和 Worker 使用 `ghcr.io/cosmogao/coranto-backend:v0.2.3@sha256:54b9256e6887d7f1e1c28ee306faf385e474eb8e6520f7d9eba6855744807715`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.3@sha256:219e1eefc6e0f17b4410ccf6ecf2a12666a7a036a53d4d0ed26ea21756daaa5b`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.3@sha256:e8fabb2b33411f4e38495ad0e6b44db79eb5c4843301993c049fd2b0d52ecab9`。
+
+本节发布证据在正式发布后补入主干。
+
+### 新增
+
+- 失败或已取消的报告可在生成预览、详情和历史列表选择「重试生成」。重试沿用原报告 ID、选材、模板快照和附加要求，并重新校验权限与配额。连续点击同一轮的重试只会启动一次。[报告 API](./docs/api.md)
+
+### 修复
+
+- 手动报告由 Worker 在后台成稿。切页、刷新或短暂断网后，可打开原报告续看进度和最终正文。重连不会重复调用模型，显式取消仍会停止本轮生成。
+- 桌面阅读器右侧面板铺满可用宽度，消除宽屏外侧黑边。单栏正文保留阅读行宽，双语视图继续并排显示。
+
+### 从 v0.2.2 升级
+
+- 暂停入口写入并等待在途任务结束。备份并校验 PostgreSQL 逻辑导出及 PostgreSQL、Redis 数据卷，加密保管原 Stack 配置、环境、`CORANTO_SECRET_KEY` 和三张 v0.2.2 镜像的固定摘要。
+- Backend 启动时从 `0014_llm_provider_thinking_config` 迁移至 `0015_report_generation_attempt`。已有报告的 `reports.generation_attempt` 初始为 1，历史用量记录的 `llm_usage_logs.report_attempt` 保持为空。用 `docker compose exec backend alembic current` 核对版本，并验证既有报告、用量记录、Worker 和就绪探针。
+- 如需回退，停止新版 Stack，保留升级后的卷，将同一恢复点的 PostgreSQL 和 Redis 恢复到空卷，再以原配置、密钥和 v0.2.2 固定镜像启动。恢复后的数据截至备份时点。[备份与回退步骤](./README.md#升级前备份与回退)
+
 ## [v0.2.2](https://github.com/CosmoGao/coranto/releases/tag/v0.2.2) - 2026-12-08
 
 附注标签 `v0.2.2` 指向提交 `89bfe4fa2e0644e7ceac91d48c8ebe1223f5ce09`。以下 GHCR 镜像引用固定到多架构 OCI index digest，支持 `linux/amd64` 与 `linux/arm64`。
