@@ -4,6 +4,16 @@
 
 ## 未发布
 
+## [v0.2.1](https://github.com/CosmoGao/coranto/releases/tag/v0.2.1) - 2026-12-08
+
+Git tag `v0.2.1` 指向提交 `c7ca365314103f06992f30ca4e032577367ebff7`。以下 GHCR 镜像引用固定到多架构 OCI index digest，支持 `linux/amd64` 与 `linux/arm64`。
+
+- Backend 与 Worker 共用 `ghcr.io/cosmogao/coranto-backend:v0.2.1@sha256:8e353f84053a6a604be1a3e69a90e11babf1a89206072ccf4e1b8953f22185c9`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.1@sha256:973e7daf4418c6acee240580bfcaf8540157adfa693b98f5d1c67ace19cf9436`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.1@sha256:fbae5b5b8021a2838ca8b6e2c7100b5d480525125c9520cb2371869daa429706`。
+
+本段发版证据在正式发布后补入 `main`。不可变的 `v0.2.1` tag 保留发布时的更新记录。
+
 ### 新增
 
 - 系统管理新增国内外 OpenAI 兼容提供商预设，含小米 MiMo 按量计费和国内 Token Plan。管理员可编辑预设地址，获取并筛选轻量、推理和向量模型列表，也可手工填写模型 ID。
@@ -17,6 +27,10 @@
 ### 安全
 
 - 模型发现要求管理员浏览器会话，请求校验 DNS 并禁止跳转。更换 API 地址时须更换或清空凭据，模型列表和兼容性诊断会过滤凭据。
+
+### 从 v0.2.0 升级
+
+- 升级前暂停写入并校验 PostgreSQL、Redis 与应用配置的备份，保管原加密密钥和固定镜像引用。Backend 启动时从 `0013_phase4_team_sharing` 自动迁移至 `0014_llm_provider_thinking_config`。使用 `docker compose exec backend alembic current` 核对迁移版本。回退时先恢复迁移前的 PostgreSQL 和 Redis 数据，再用原配置和固定镜像启动。
 
 ## [v0.2.0](https://github.com/CosmoGao/coranto/releases/tag/v0.2.0) - 2026-12-07
 
