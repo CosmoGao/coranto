@@ -4,6 +4,30 @@
 
 ## 未发布
 
+## [v0.2.4](https://github.com/CosmoGao/coranto/releases/tag/v0.2.4) - 2026-12-09
+
+附注标签 `v0.2.4` 指向提交 `4a18bd1d9e4786231e8d4306b516474a3851fda9`。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48219323758) 七项检查全部通过。
+
+以下固定引用均支持 `linux/amd64` 和 `linux/arm64`。本次核验时，各镜像的 `v0.2.4`、`0.2` 和 `latest` 指向同一 index digest。
+
+- Backend 和 Worker 使用 `ghcr.io/cosmogao/coranto-backend:v0.2.4@sha256:f74f6edaff3db49549efe7580a564663f5ddb2576255b74816d06d0854124363`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.4@sha256:202b45e85879eed20da17287b837398ddb5398b7477751fec1dcbd9a4c19e123`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.4@sha256:278a822ddb11d1fa61d18cff2f0f12542d80c689362bbe81d0b39caa408da98e`。
+
+本节发布记录和镜像核验结果由单独的文档 PR 归档，正式标签保持在上述提交。
+
+### 新增
+
+- 文章详情保留上次摘要失败原因，可点「重试摘要」查看本次进度和结果。私有文章由所有者重试。共享文章由能查看该文的管理员重试，普通订阅者可查看状态。[单篇重试 #34](https://github.com/CosmoGao/coranto/pull/34)
+- 阅读器支持「仅看摘要失败」。勾选本页文章后点「补跑所选摘要」，确认框列出计入个人配额和共享预算的篇数。提交后可查看成功、失败和跳过的逐篇结果。同一失败版本重复提交只会认领一次。[批量补跑 #35](https://github.com/CosmoGao/coranto/pull/35)
+- 重试按执行时的 UTC 日配额计费。个人日上限 `0` 表示不限，共享日上限 `0` 会拦截共享加工。
+
+### 从 v0.2.3 升级
+
+1. 暂停入口写入，等待在途任务结束。在同一停写窗口校验 PostgreSQL 逻辑导出与 PostgreSQL、Redis 卷备份。加密保管原 Stack 配置、环境及仍在使用的密钥，记录 v0.2.3 的固定镜像引用。
+2. Backend 启动时从 `0015_report_generation_attempt` 迁到 `0016_article_enrichment_retry`，为 `article_enrichments` 增加可空的 `retry_id`。随后 `0017_enrichment_retry_batches` 创建 `enrichment_retry_batches` 和 `enrichment_retry_batch_items`。迁移保留历史摘要与配额，历史失败项不会自动入队。用 `docker compose exec backend alembic current` 核对 head，再验证就绪探针、Worker 和既有数据。
+3. 如需回退，停止新版 Stack 并保留新版卷，将同一恢复点的 PostgreSQL、Redis 恢复到空卷，再以原配置、密钥和 v0.2.3 固定镜像启动。恢复后的数据截至备份时点。[备份与回退步骤](./README.md#升级前备份与回退)
+
 ## [v0.2.3](https://github.com/CosmoGao/coranto/releases/tag/v0.2.3) - 2026-12-08
 
 附注标签 `v0.2.3` 指向提交 `bf0a68eaaae8cbf2d8a6d4126e6938b5bc29a1f1`。标签 CI 的 7 项检查均通过。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48027888704)
