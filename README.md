@@ -219,7 +219,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 )
 ```
 
-将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的同版本镜像（Backend/Worker、Web 和 Sandbox），执行 `docker compose up -d --wait`，再核对三个探针、登录、既有订阅/报告和新功能。后端启动时自动执行 `alembic upgrade head`，从 `v0.1.1` 的 `0003_reports` 顺序执行迁移。由 `v0.2.2` 升级时，数据库从 `0014_llm_provider_thinking_config` 升至 `0015_report_generation_attempt`。可用 `docker compose exec backend alembic current` 核对迁移版本。 [逐步迁移记录](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的同版本镜像（Backend/Worker、Web 和 Sandbox），执行 `docker compose up -d --wait`，再核对三个探针、登录、既有订阅/报告和新功能。后端启动时自动执行 `alembic upgrade head`，从 `v0.1.1` 的 `0003_reports` 顺序执行迁移。由 `v0.2.2` 升级时，先经过 `0015_report_generation_attempt`。由 `v0.2.3` 升至 `v0.2.4` 时，再依次执行 `0016_article_enrichment_retry` 和 `0017_enrichment_retry_batches`。原有失败摘要保留，升级不会自动补跑。可用 `docker compose exec backend alembic current` 核对迁移版本。 [逐步迁移记录](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### 回退
 
