@@ -4,7 +4,17 @@
 
 ## 未发布
 
-## v0.2.4
+## [v0.2.4](https://github.com/CosmoGao/coranto/releases/tag/v0.2.4) - 2026-12-09
+
+附注标签 `v0.2.4` 指向提交 `4a18bd1d9e4786231e8d4306b516474a3851fda9`。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48219323758) 七项检查全部通过。
+
+以下固定引用均支持 `linux/amd64` 和 `linux/arm64`。本次核验时，各镜像的 `v0.2.4`、`0.2` 和 `latest` 指向同一 index digest。
+
+- Backend 和 Worker 使用 `ghcr.io/cosmogao/coranto-backend:v0.2.4@sha256:f74f6edaff3db49549efe7580a564663f5ddb2576255b74816d06d0854124363`。
+- Web 使用 `ghcr.io/cosmogao/coranto-web:v0.2.4@sha256:202b45e85879eed20da17287b837398ddb5398b7477751fec1dcbd9a4c19e123`。
+- Sandbox 使用 `ghcr.io/cosmogao/coranto-sandbox:v0.2.4@sha256:278a822ddb11d1fa61d18cff2f0f12542d80c689362bbe81d0b39caa408da98e`。
+
+本节发布记录和镜像核验结果由单独的文档 PR 归档，正式标签保持在上述提交。
 
 ### 新增
 
