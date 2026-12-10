@@ -245,6 +245,18 @@ async def resolve_embedding_provider(
     return provider if provider.embedding_model else None
 
 
+async def reserve_provider_name(db: AsyncSession, provider_id: UUID, name: str) -> None:
+    # 新建和改名共用目标名称锁，防止检查通过后、Runner 清理期间被并发请求占用。
+    await db.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"llm-provider-name:{name}", 0)))
+    )
+    existing = await db.scalar(
+        select(LLMProvider.id).where(LLMProvider.name == name, LLMProvider.id != provider_id)
+    )
+    if existing is not None:
+        raise AppError(409, "CONFLICT", "模型服务名称已存在。")
+
+
 async def save_provider(
     db: AsyncSession,
     settings: Settings,
@@ -278,6 +290,7 @@ async def save_provider(
             if not clear and key is None:
                 raise
 
+    previous_name = provider.name
     values = data.model_dump(
         exclude_unset=True,
         exclude={"api_key", "clear_credentials", "is_default", "embedding_provider_id"},
@@ -354,10 +367,13 @@ async def save_provider(
     if data.is_default is True and not provider.is_enabled:
         raise AppError(422, "VALIDATION_ERROR", "默认模型服务必须处于启用状态。")
 
+    if provider.name != previous_name:
+        with db.no_autoflush:
+            await reserve_provider_name(db, provider.id, provider.name)
     if previous_engine and provider.provider_type == "openai_compatible":
         await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
 
-    # 仅在写入阶段串行处理跨服务的默认项和向量绑定。等待 Runner 时只持有目标配置锁。
+    # 仅在写入阶段串行处理跨服务的默认项和向量绑定。
     with db.no_autoflush:
         await db.execute(PROVIDER_LOCK)
         if provider_id is not None:
@@ -379,6 +395,7 @@ async def save_provider(
             update(LLMProvider)
             .where(LLMProvider.id != provider.id, LLMProvider.is_default)
             .values(is_default=False)
+            .execution_options(autoflush=False)
         )
         provider.is_default = True
     elif data.is_default is False or not provider.is_enabled:
