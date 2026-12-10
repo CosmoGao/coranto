@@ -289,3 +289,16 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
   .reader-related-list a { min-height: var(--control-h-touch); }
   .reader-nav-section a { display: inline-flex; align-items: center; min-height: var(--control-h-touch); }
 }
+
+.cli-terminal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+  padding: var(--space-3);
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+.cli-device-code { font-family: var(--font-mono); font-size: 1.25rem; }

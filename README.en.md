@@ -95,6 +95,15 @@ You can also add members and set daily token quotas. Quotas follow UTC days. An 
 
 Set an optional embedding model on the default provider to enable related coverage and event clusters. The OpenAI-compatible endpoint must return 1536-dimensional vectors. Use the provider connection test to verify compatibility. Embedding calls count toward token usage and daily quotas. The reader can fold near duplicates across sources, and the intelligence wall can compare coverage of the same event. Both use the reader's current subscriptions.
 
+## Process articles with a CLI subscription
+
+Before upgrading from v0.2.4, follow the backup procedure below. The backend applies migrations 0018 and 0019 at startup. Existing HTTP providers, default models and automatic summaries keep their settings. HTTP-only installations can use their existing startup command.
+
+1. Use a runner image matching the backend, worker and web versions. Set `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` and a randomly generated shared `CORANTO_CLI_RUNNER_TOKEN` in the deployment environment, then run `docker compose --profile cli up -d`. Allow outbound access to the vendors’ authentication and inference endpoints. Include the persistent `cli_homes` volume in encrypted backups. Each provider UUID has a separate credential directory.
+2. In Admin → LLM providers, create a native CLI provider. Choose Codex, agy (Gemini subscription), CodeBuddy or Grok Build, enter the model names and save. For semantic search, optionally bind a separate HTTP embedding provider with 1536-dimensional output.
+3. Open the web sign-in drawer and start a session. Codex and Grok display a device code. For agy, select the login method and paste the authorization code. For CodeBuddy, select the site and paste the complete localhost callback URL from your browser. Grok also offers callback mode. The drawer updates the login status and offers a native inference probe. Use the sign-out confirmation on the provider card to clear local credentials, including invalid credentials when the card shows you are signed out. The browser uses SSE and POST through the HTTPS proxy. SSH access is unnecessary.
+4. To generate summaries on demand, turn off automatic AI enrichment on the same admin page. Enable individual sources to keep them on the automatic list. Readers can open other new articles immediately and generate a summary from the article detail using their own quota.
+
 ## Deploy a Portainer Stack
 
 1. In a Docker Standalone environment, open **Stacks → Add stack → Web editor** and paste [`docker-compose.yml`](./docker-compose.yml) as-is. The production Compose file references images directly and injects container settings via `environment:`, so it can be deployed independently of a local `.env` file and source `build:` definitions.

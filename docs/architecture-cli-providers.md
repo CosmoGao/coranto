@@ -36,7 +36,7 @@
 | --- | --- | --- | --- |
 | codex · 0.175.0 | `npm install -g @openai/codex`，包选择平台 musl 二进制 | 先创建专属 CODEX_HOME 并在 config.toml 写入 `cli_auth_credentials_store = "file"`，落盘 auth.json。目录缺失会导致状态命令加载失败。 | `codex login status` 的 0/1 表示已登录/未登录。`codex login --device-auth` 显示 auth.openai.com/codex/device 和设备码并轮询。`codex logout` 注销。 |
 | agy · 1.5.27（Gemini 订阅） | 官方 `https://antigravity.google/cli/install.sh` 安装器使用 `--dir /usr/local/bin`，按架构选择原生包 | 缺 org.freedesktop.secrets 时自动回退至专属 HOME 下的 .gemini 文件存储。`agy models` 或 `agy usage --json` 配合 CI=true、stdin=DEVNULL，未登录约 1 秒内退出 1。 | 500×32 PTY 注入 `SSH_CONNECTION=127.0.0.1 12345 127.0.0.1 22` 及 `SSH_TTY=/dev/pts/0` 触发 Remote SSH OAuth。支持 Google OAuth 或 Cloud 项目，解析 OSC 8 链接，浏览器完成授权后回填授权码。注销清理该 HOME 的凭据。 |
-| codebuddy · 2.190.0（WorkBuddy） | Node.js 22，`npm install -g @tencent-ai/codebuddy-code` | 专属 HOME 下的 .codebuddy/，CLI 自动刷新 token。目录状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 执行 `codebuddy login`，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
+| codebuddy · 2.190.0（WorkBuddy） | Node.js 22，`npm install -g @tencent-ai/codebuddy-code` | Linux 专属 HOME 下的 .local/share/CodeBuddyExtension/Data/Public/auth/ 保存订阅凭据。文件状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 启动 `codebuddy --permission-mode dontAsk --tools "" --strict-mcp-config`，首次仅确认当次临时目录，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
 | grok_build · 1.0.106 | 安装 `https://x.ai/cli/grok-<ver>-linux-<arch>.gz` 到 /usr/local/bin/grok，或用 `@xai-official/grok` 包 | 专属 HOME 下的 .grok/auth.json。`grok models` 未登录也可能退出 0，须识别首行 `You are not authenticated.`。 | `grok login --device-auth` 输出 accounts.x.ai/oauth2/device 链接与 8 位设备码并轮询，也支持 `--oauth` 回调。`grok logout` 注销。 |
 
 ```text
@@ -64,13 +64,17 @@ runner 使用全局并发信号量（默认 2）和每配置上限（1–8，默
 
 浏览器通过同源 Admin 会话和写请求来源校验调用 `/api/v1/admin/llm-providers/{provider_id}/cli-auth`，拒绝 Bearer API Key。backend 校验 Provider 类型、会话与 Provider 的绑定，再向 runner 转发。每配置最多一个活动登录会话，全局最多四个，15 分钟到期或手动关闭时回收进程组与 PTY。
 
-1. POST sessions 启动适配器写死的登录命令。浏览器从 events 读取 SSE 的 output、auth_prompt、status 和 heartbeat。终端字符解析成文本，授权入口与设备码单独呈现。64 KiB 有界缓冲配合 Last-Event-ID 短时续传。反向代理沿用 HTTP，关闭该路由的缓冲、缓存与压缩，读超时覆盖会话 TTL，响应带 no-store、X-Accel-Buffering: no。
-2. POST input 仅接受当前登录步骤的单行授权码、菜单输入或枚举控制键，有长度限制。登录完成后即关闭交互输入，避免进入交互推理界面。关闭回显，清除输入框，对输出和错误先脱敏。日志禁止记录输入、原始认证输出和回调查询串。
-3. POST callback 仅接受属于当前活动登录会话的 HTTP 环回回调。解析 URL 后仅允许 localhost、127.0.0.1、::1 和显式非特权端口，拒绝用户信息及 runner 自身端口 8095。在 Linux 上从该登录进程组的存活 PID 读取 /proc/<pid>/fd 的 socket inode，与 /proc/net/tcp、tcp6 中状态 0A 的监听项匹配，核对环回地址、地址族和端口。无法确认归属即拒绝。转发前重新核对会话与监听，使用固定环回 IP 单次 GET、禁代理和跳转、限制超时，只返回状态并重新探测登录态。
-4. 管理员可查看版本、认证状态、执行一次原生推理探针，或确认注销。凭据仅保存在对应 Provider 的持久卷中。SSE 中仅向活动管理员展示完成当前授权所必需的一次性设备码和厂商链接。
+1. POST sessions 启动适配器写死的登录命令。浏览器从 events 读取 SSE 的 output、auth_prompt、status 和 heartbeat。终端仅投影识别到的登录菜单与选项，授权入口与设备码单独呈现。64 KiB 有界缓冲配合 Last-Event-ID 短时续传。反向代理沿用 HTTP，关闭该路由的缓冲、缓存与压缩，读超时覆盖会话 TTL，响应带 no-store、X-Accel-Buffering: no。
+2. POST input 仅接受当前登录步骤的单行授权码、菜单输入或枚举控制键，有长度限制。agy 根据 PTY 屏幕重绘同步当前选中项，输入数字会选中对应编号，确认光标位置后提交。登录完成后即关闭交互输入，避免进入交互推理界面。关闭回显，清除输入框，对输出和错误先脱敏。日志禁止记录输入、原始认证输出和回调查询串。
+3. POST callback 仅接受属于当前活动登录会话的 HTTP 环回回调。解析 URL 后仅允许 localhost、127.0.0.1、::1 和显式非特权端口，拒绝用户信息及 runner 自身端口 8095。在 Linux 上从该登录进程组的存活 PID 读取 /proc/<pid>/fd 的 socket inode，与 /proc/net/tcp、tcp6 中状态 0A 的监听项匹配，核对环回地址、地址族和端口，连接建立后核对已接受连接的对端套接字。无法确认归属即拒绝。转发前重新核对会话与监听，使用固定环回 IP 单次 GET、禁代理和跳转、限制超时，只返回状态并重新探测登录态。
+4. 管理员可查看版本、认证状态、执行一次原生推理探针，或确认注销。「未登录」也允许清除本地残留凭据。凭据仅保存在对应 Provider 的持久卷中。SSE 中仅向活动管理员展示完成当前授权所必需的一次性设备码和厂商链接。
 
 ## 升级与验收顺序
 
 先备份数据库，升级 0018 并验证默认策略、显式覆盖、手动计费与向量降级。第二阶段升级 0019 后启用 CLI profile、配置内部共享 Token 和可选的 HTTP 向量绑定；原纯 HTTP 部署可继续使用原默认模型。第三阶段更新 Nginx 并逐一验证授权、断线重连、注销与卷持久化。回退 CLI 模式前切回可用 HTTP 默认服务并备份 Provider 配置及凭据卷。
 
-第一阶段自动化验证使用 PostgreSQL、Redis 和本地模型夹具。后续 runner 的持续集成应使用 stub 二进制校验 argv、隔离、取消和输出解析，登录测试使用有归属的临时监听器。真实订阅授权、运行真实推理与容器重建后复用凭据属于上线前单独验收，本矩阵记录的安装、参数和无头状态探测不能替代这些验收。
+第一阶段自动化验证使用 PostgreSQL、Redis 和本地模型夹具。Runner 持续集成使用 stub 二进制校验 argv、隔离、取消和输出解析，登录测试使用有归属的临时监听器。真实订阅授权、运行真实推理与容器重建后复用凭据属于上线前单独验收，本矩阵记录的安装、参数和无头状态探测不能替代这些验收。
+
+固定镜像实测：Codex 和 Grok 的设备码命令可提取授权链接与设备码；agy 的个人 OAuth 与 Cloud 项目菜单可进入授权链接；CodeBuddy 需先确认本次空目录，然后选择站点，企业站点还会提示输入服务地址。Linux 下 CodeBuddy 2.190.0 的文件凭据位于该 HOME 的 `.local/share/CodeBuddyExtension/Data/Public/auth/*.info`，同名 `.info.logged-out` 标记表示已注销。Grok 的 `GROK_SANDBOX` 仅为推理设置，登录、状态探测和注销使用原生认证子命令的默认环境。
+
+网页登录要求两端配置相同的内部共享密钥。事件缓冲最多 500 条、64 KiB。关闭抽屉会终止会话；临时断线时浏览器自动携带事件序号续传。完成或过期后短时保留终态供浏览器读取。回调路径只返回一次 HTTP 状态码，CLI 的重定向响应不会触发第二次请求。Stub 测试覆盖四款引擎、真实 PTY、环回监听器、跨会话拒绝与注销。实机认证入口的检查使用空 HOME，真实订阅登录、付费模型推理和容器重建后的凭据复用需由持有测试账号的运维人员验证。

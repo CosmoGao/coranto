@@ -3,7 +3,7 @@ import hmac
 import json
 import os
 import shutil
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager, suppress
 from typing import Annotated
 from uuid import UUID
 
@@ -12,17 +12,32 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute, model_names
+from app.auth_api import require_configured_token, sessions
+from app.auth_api import router as auth_router
 from app.executor import (
     STATUSES,
     capacity,
     capture,
     execute,
     inspect_binary,
+    is_authenticated,
     workspace,
 )
 from app.output import AUTH_ERROR, RunnerError, clean
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        pending = list(sessions.sessions.values())
+        for session in pending:
+            sessions.remove(session)
+        await asyncio.gather(*(s.task for s in pending), return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def authorize(x_cli_runner_token: Annotated[str, Header()] = ""):
@@ -74,18 +89,7 @@ async def status(provider_id: UUID, engine: Engine):
     if version:
         async with capacity.slot(provider_id, 1):
             with workspace(provider_id, adapter) as (run, home, env):
-                if adapter.status_args:
-                    rc, output = await capture(
-                        Command([adapter.binary, *adapter.status_args]), run, env
-                    )
-                    authenticated = rc == 0 and not AUTH_ERROR.search(output.encode())
-                    if engine == "grok_build":
-                        authenticated = authenticated and (home / ".grok/auth.json").is_file()
-                else:
-                    authenticated = any(
-                        (home / ".codebuddy" / name).is_file()
-                        for name in ("auth.json", "credentials.json", ".credentials.json")
-                    )
+                authenticated = await is_authenticated(engine, run, home, env)
     return dict(
         installed=bool(version),
         version=version,
@@ -113,14 +117,24 @@ async def models(provider_id: UUID, engine: Engine):
     return {"models": list(dict.fromkeys(names))}
 
 
-@router.post("/providers/{provider_id}/logout")
+@router.post(
+    "/providers/{provider_id}/logout", dependencies=[Depends(require_configured_token)]
+)
 async def logout(provider_id: UUID, engine: Engine):
+    async with sessions.lock:
+        sessions.close_provider(provider_id)
+        return await clear_credentials(provider_id, engine)
+
+
+async def clear_credentials(provider_id, engine):
     adapter = ADAPTER_REGISTRY[engine]
     async with capacity.slot(provider_id, 1):
         with workspace(provider_id, adapter) as (run, home, env):
             try:
                 if adapter.logout_args:
-                    await capture(Command([adapter.binary, *adapter.logout_args]), run, env)
+                    # 厂商命令失败时仍可完成本地注销。
+                    with suppress(RunnerError):
+                        await capture(Command([adapter.binary, *adapter.logout_args]), run, env)
             finally:
                 shutil.rmtree(home)
     return {"authenticated": False}
@@ -165,4 +179,5 @@ async def stream(provider_id: UUID, body: Execute):
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
+router.include_router(auth_router)
 app.include_router(router)

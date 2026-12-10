@@ -183,3 +183,16 @@ class UsagePage(BaseModel):
     page_size: int
     total: int
     has_next: bool
+
+
+class CLIAuthStart(InputModel):
+    mode: Literal["device", "oauth", "callback", "authorization_code"] | None = None
+
+
+class CLIAuthInput(InputModel):
+    key: Literal["enter", "up", "down", "tab", "escape", "ctrl_c"] | None = None
+    text: SecretStr | None = Field(None, max_length=2048)
+
+
+class CLIAuthCallback(InputModel):
+    callback_url: SecretStr = Field(max_length=8192)

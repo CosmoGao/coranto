@@ -11,12 +11,12 @@ RUNNER = Path(__file__).resolve().parents[2] / "cli-runner"
 
 
 @pytest.fixture
-async def cli_runner_url(tmp_path):
+async def cli_runner_url(tmp_path, request):
     homes = tmp_path / "homes"
     homes.mkdir()
     for binary in ("codex", "agy", "codebuddy", "grok"):
         path = tmp_path / binary
-        path.write_bytes((RUNNER / "tests/stub_cli.py").read_bytes())
+        path.write_bytes((RUNNER / "tests" / getattr(request, "param", "stub_cli.py")).read_bytes())
         path.chmod(0o755)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

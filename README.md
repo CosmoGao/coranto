@@ -95,6 +95,15 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在默认模型服务中填写「向量模型（Embedding）」可启用关联报道和热点事件。模型须通过 OpenAI 兼容的向量接口返回 1536 维向量，可用「测试连接」核对。向量调用计入 Token 用量和日配额。阅读器可合并跨源近似重复，情报大屏可比较同一事件的多源报道。两处都只显示当前订阅可见的内容。
 
+## 用 CLI 订阅加工文章
+
+从 v0.2.4 升级时先按下文备份。Backend 自动运行 0018、0019；原有 HTTP 服务、默认模型和自动摘要继续生效。仅使用 HTTP 的部署可沿用原启动命令。
+
+1. 在与 Backend、Worker 和 Web 匹配的版本中启用可选 Runner。在部署环境中设置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和随机生成的内部共享密钥 `CORANTO_CLI_RUNNER_TOKEN`，运行 `docker compose --profile cli up -d`。Runner 需要访问厂商认证和模型端点。将持久卷 `cli_homes` 纳入加密备份，每个 Provider UUID 有独立的登录凭据。
+2. 在「管理 → LLM Provider 配置」新建原生 CLI 服务，选择 Codex、agy（Gemini 订阅）、CodeBuddy 或 Grok Build，填写模型后保存。需要语义检索时可绑定另一个提供 1536 维向量的 HTTP 服务。
+3. 选择「网页连接登录 → 开始登录」。Codex、Grok 使用设备码；agy 在菜单中选择登录方式并回填授权码；CodeBuddy 选择站点后，将浏览器跳转到的完整 localhost 回调地址粘贴到抽屉。Grok 也支持回调模式。页面自动更新登录状态，可直接执行原生 CLI 探针。凭据失效或损坏时，即使卡片显示「未登录」，管理员仍可选择「注销凭据」并确认清理。整个过程通过 HTTPS 反代的 SSE 和 POST 完成，无需 SSH。
+4. 若希望按需使用 AI，可在同页关闭自动摘要，在需要持续加工的信息源上选择强制开启。其余新文章可直接阅读，详情页「生成 AI 摘要」按请求者配额执行。
+
 ## Portainer Stack 部署
 
 1. 在 Docker Standalone 环境进入 **Stacks → Add stack → Web editor**，将 [`docker-compose.yml`](./docker-compose.yml) 原样粘贴到编辑器。生产 Compose 直接引用镜像，通过 `environment:` 注入容器配置，可独立于本地 `.env` 文件和源码 `build:` 部署。

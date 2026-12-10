@@ -143,7 +143,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
-          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest
@@ -161,6 +161,13 @@ jobs:
 
           def directives(text):
               return set(re.findall(r"^\s*([^#\n]+?);\s*$", text, re.M))
+
+          login_path = "location ~ ^/api/v1/admin/llm-providers/[^/]+/cli-auth/sessions/[^/]+/events$"
+          login = directives(conf.split(login_path + " {", 1)[1].split("}", 1)[0])
+          assert {"proxy_pass $backend", "proxy_buffering off", "proxy_cache off",
+                  "proxy_pass_header X-Accel-Buffering", "gzip off", "chunked_transfer_encoding on",
+                  "proxy_read_timeout 960s"} <= login
+          assert not any(line.startswith("proxy_set_header ") for line in login)
 
           mcp = directives(block[1])
           assert {
