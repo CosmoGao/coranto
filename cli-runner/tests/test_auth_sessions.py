@@ -127,6 +127,32 @@ async def test_login_to_logout(client, engine, mode, caplog):
     assert not (await client.get(api + "/status", params=binding)).json()["authenticated"]
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "flow"),
+    [("1", None, "test"), ("2", "1", "cloud"), ("2", "2", "advanced")],
+)
+async def test_agy_arrows_then_absolute_number(client, first, second, flow):
+    binding, session = await start(client, "agy")
+    path = f"/v1/auth/sessions/{session.id}/input"
+
+    async def send(**payload):
+        assert (await client.post(path, params=binding, json=payload)).is_success
+
+    await until(lambda: session.selection == "1. Google OAuth")
+    await send(key="escape")
+    await send(key="down")
+    assert session.selection == "2. Use a Google Cloud project"
+    assert "› 2. Use a Google Cloud project" in session.buffer[-1][1].decode()
+    await send(text=first)
+    if second:
+        await until(lambda: session.selection == "1. Continue with Google Cloud")
+        await send(key="up")
+        assert session.selection == "2. Use advanced SSO config"
+        await send(text=second)
+    await until(lambda: session.prompt)
+    assert session.prompt["url"].endswith("?client_id=" + flow)
+
+
 async def test_lifetime_capacity_replacement_and_ownership(client, monkeypatch):
     binding, old = await start(client, "codex")
     _, new = await start(client, "codex", old.provider_id)

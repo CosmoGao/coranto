@@ -165,7 +165,7 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
     <div className="llm-actions">
       <Button variant="secondary" size="compact" disabled={!info?.installed || info.authenticated}
         onClick={(e) => { opener.current = e.currentTarget; setDialog("login"); }}>网页连接登录</Button>
-      <Button variant="text" size="compact" disabled={!info || (info.installed && !info.authenticated)}
+      <Button variant="text" size="compact" disabled={!info || status.isError}
         onClick={(e) => { opener.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
       {(status.isError || offline) && <Button variant="ghost" size="compact" onClick={() => offline ? refreshRunner() : void status.refetch()}>重新检测</Button>}
     </div>

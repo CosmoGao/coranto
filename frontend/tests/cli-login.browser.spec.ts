@@ -107,3 +107,33 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
     });
   }
 }
+
+test("未登录时可确认清理残留凭据", async ({ page }) => {
+  let cleanups = 0;
+  const status = { installed: true, authenticated: false, version: "1.2.3" };
+  await page.route("**/api/v1/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let json: unknown = [];
+    if (path.endsWith("/auth/me")) json = FIXTURE_USER;
+    if (path.endsWith("/llm-providers")) json = [{ id: "native", name: "本地订阅", provider_type: "cli_native",
+      cli_engine: "codex", is_enabled: true, light_model: "fixture", reasoning_model: "fixture" }];
+    if (path.endsWith("/status")) json = status;
+    if (path.endsWith("/cli-auth/logout") && route.request().method() === "POST") {
+      cleanups++;
+      json = status;
+    }
+    return route.fulfill({ json });
+  });
+  await page.goto("/admin?tab=llm-providers");
+  await expect(page.getByText("未登录", { exact: true })).toBeVisible();
+  const cleanup = page.getByRole("button", { name: "注销凭据" });
+  await cleanup.click();
+  const dialog = page.getByRole("dialog", { name: "注销凭据？" });
+  await dialog.getByRole("button", { name: "取消" }).click();
+  expect(cleanups).toBe(0);
+  await cleanup.click();
+  await dialog.getByRole("button", { name: "确认注销" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(cleanups).toBe(1);
+  await expect(page.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+});

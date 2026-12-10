@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import uuid4
 
+import pyte
+
 from app.adapters import ADAPTER_REGISTRY
 from app.executor import is_authenticated, workspace
 from app.output import RunnerError, clean
@@ -26,16 +28,18 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LINK = re.compile(r"""https://[^\s\x00-\x20\x7f"'<>│]+(?=[\s\x00-\x20\x7f"'<>│])""")
 DEVICE = re.compile(r"(?<![A-Za-z0-9-])([A-Z0-9]{4,5}-[A-Z0-9]{4,5})(?![A-Za-z0-9-])")
 DOMAIN = re.compile(r"(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}")
+AGY_LOGIN = ("1. Google OAuth", "2. Use a Google Cloud project")
+AGY_MENUS = {
+    AGY_LOGIN: "1. Google OAuth　2. Google Cloud 项目",
+    (
+        "1. Continue with Google Cloud",
+        "2. Use advanced SSO config",
+    ): "1. Continue with Google Cloud　2. 高级 SSO 配置",
+}
 PROMPTS = (
     ("Do you trust the files in this folder", "trust", "确认本次临时工作目录，按 Enter 继续。"),
-    (
-        "Google Cloud sign-in method",
-        "menu",
-        "选择 Continue with Google Cloud 或高级 SSO 配置。",
-    ),
     ("Enter your custom endpoint address", "domain", "请输入企业服务的 HTTPS 域名。"),
     ("Select login method", "menu", "请选择登录方式。"),
-    ("Google OAuth", "menu", "1. Google OAuth　2. Google Cloud 项目"),
     ("Log in via Chinese Site", "menu", "中国站 / 国际站 / 企业域，使用方向键选择并按 Enter。"),
     ("Enter your enterprise domain", "domain", "请输入企业域名。"),
 )
@@ -50,6 +54,8 @@ class Session:
         self.stack = stack
         self.run, self.home, self.env = run, home, env
         self.proc, self.master = proc, master
+        self.agy_terminal = pyte.Stream(pyte.Screen(500, 32)) if engine == "agy" else None
+        self.menu_changed = asyncio.Event()
         self.selection = None
         self.submitting = False
         self.stage = "starting"
@@ -92,6 +98,22 @@ class Session:
             self.seen.add(text)
             self.emit("output", {"text": text})
 
+    def read_agy_menu(self, chunk):
+        # agy 用光标定位增量重绘选中标记，选项文字通常只在首次绘制时出现。
+        self.agy_terminal.feed(chunk)
+        lines = self.agy_terminal.listener.display
+        selected = [row.strip()[1:].strip() for row in lines if row.lstrip().startswith(">")]
+        if len(selected) != 1 or selected[0] == self.selection:
+            return
+        for menu in AGY_MENUS:
+            if selected[0] in menu:
+                self.selection = selected[0]
+                self.stage = "menu"
+                self.report(AGY_MENUS[menu])
+                self.emit("output", {"text": "› " + self.selection})
+                self.menu_changed.set()
+                break
+
     def read(self):
         try:
             chunk = os.read(self.master, 16384)
@@ -104,19 +126,22 @@ class Session:
             self.eof = True
             self.check.set()
             return
-        self.page = (self.page + self.decoder.decode(chunk))[-32768:]
+        chunk = self.decoder.decode(chunk)
+        self.page = (self.page + chunk)[-32768:]
         screen = ANSI.sub("", self.page)
         # 仅投影可识别的菜单、链接和设备码。TUI 的任意原始文本及回显均不进入历史。
         if "Failed to login" in screen or "Login failed:" in screen:
             self.report("厂商登录失败，请检查网络并重新连接。")
             self.finish("failed")
             return
-        if self.stage not in {"waiting", "authorize"}:
+        if self.agy_terminal is not None:
+            self.read_agy_menu(chunk)
+        elif self.stage not in {"waiting", "authorize"}:
             for marker, stage, message in PROMPTS:
                 if marker.casefold() in screen.casefold():
                     self.stage = stage
                     self.report(message)
-            for selection in re.findall(r"[❯>]\s*(Log in via [\w ]+|[12]\. [\w ]+)", screen):
+            for selection in re.findall(r"[❯>]\s*(Log in via [\w ]+)", screen):
                 if (
                     selection.strip()
                     in {
@@ -124,8 +149,6 @@ class Session:
                         "Log in via International Site",
                         "Log in via Enterprise Domain",
                         "Log in via iOA",
-                        "1. Google OAuth",
-                        "2. Use a Google Cloud project",
                     }
                     and selection != self.selection
                 ):
@@ -139,6 +162,7 @@ class Session:
             if self.allowed_link(url):
                 prompt["url"] = url
                 self.stage = "authorize"
+                self.agy_terminal = None
         device_line = re.search(r"(?m)^\s*([A-Z0-9]{4,5}-[A-Z0-9]{4,5})[ \t]*\r?$", screen)
         if self.mode == "device" and prompt.get("url"):
             values = dict(parse_qsl(urlsplit(prompt["url"]).query))
@@ -189,6 +213,27 @@ class Session:
         except ValueError:
             return False
 
+    async def navigate_agy(self, key, number):
+        menu = next((options for options in AGY_MENUS if self.selection in options), None)
+        if menu is None:
+            raise RunnerError("CLI_INPUT_REJECTED")
+        target = menu[int(number) - 1] if number else menu[1 - menu.index(self.selection)]
+        if self.selection != target:
+            self.menu_changed.clear()
+            os.write(self.master, KEYS[key or ("up" if number == "1" else "down")])
+            # 等原生终端确认移动后再返回或提交，避免连续按键使用上次的选中项。
+            try:
+                await asyncio.wait_for(self.menu_changed.wait(), timeout=3)
+            except TimeoutError:
+                self.finish("failed")
+                raise RunnerError("CLI_INPUT_REJECTED") from None
+        if self.state != "active" or self.eof or self.selection != target:
+            raise RunnerError("CLI_INPUT_REJECTED")
+        if number:
+            self.stage = "starting"
+            self.page = ""
+            os.write(self.master, KEYS["enter"])
+
     async def input(self, key, text):
         denied = RunnerError("CLI_INPUT_REJECTED")
         if (
@@ -201,15 +246,32 @@ class Session:
         if key == "ctrl_c":
             self.finish("closed")
             return
+        self.submitting = True
+        try:
+            if (
+                self.agy_terminal
+                and self.stage == "menu"
+                and (key in {"up", "down"} or text in {"1", "2"})
+            ):
+                await self.navigate_agy(key, text)
+            else:
+                await self.send_input(key, text)
+        except OSError:
+            raise denied from None
+        finally:
+            self.submitting = False
+
+    async def send_input(self, key, text):
+        denied = RunnerError("CLI_INPUT_REJECTED")
         if key and self.stage in {"menu", "trust"} and key in KEYS:
             if self.stage == "trust" and key != "enter":
                 raise denied
+            if key == "escape" and self.selection in AGY_LOGIN:
+                # 根菜单没有上一级，避免 ESC 和下一次方向键合成一个转义序列。
+                return
             data = KEYS[key]
             if key in {"enter", "escape"}:
                 self.stage = "starting"
-        elif text and self.stage == "menu" and text in {"1", "2"} and self.engine == "agy":
-            data = b"" if text == "1" else KEYS["down"]
-            self.stage = "starting"
         elif (
             text
             and self.stage == "authorize"
@@ -226,21 +288,15 @@ class Session:
         else:
             raise denied
         self.page = ""
-        self.submitting = True
-        try:
-            if data and os.write(self.master, data) != len(data):
+        if data and os.write(self.master, data) != len(data):
+            raise denied
+        if text:
+            # TUI 会把同一批次的文本与回车作为一次粘贴，提交键需独立到达。
+            await asyncio.sleep(0.08)
+            if self.state != "active" or self.eof or self.proc.poll() is not None:
                 raise denied
-            if text:
-                # TUI 会把同一批次的文本与回车作为一次粘贴，提交键需独立到达。
-                await asyncio.sleep(0.08)
-                if self.state != "active" or self.eof or self.proc.poll() is not None:
-                    raise denied
-                self.page = ""
-                os.write(self.master, KEYS["enter"])
-        except OSError:
-            raise denied from None
-        finally:
-            self.submitting = False
+            self.page = ""
+            os.write(self.master, KEYS["enter"])
 
     async def callback(self, url):
         if (
@@ -258,6 +314,8 @@ class Session:
             return
         self.state = state
         self.stack.close()
+        self.agy_terminal = None
+        self.menu_changed.set()
         self.page = ""
         self.emit("status", {"status": state})
         self.check.set()

@@ -4,6 +4,7 @@ import socket
 import sys
 import termios
 import time
+import tty
 from pathlib import Path
 
 engine = Path(sys.argv[0]).name
@@ -44,10 +45,32 @@ if engine in {"codex", "grok"} and args == ["login", "--device-auth"]:
         time.sleep(0.01)
 elif engine == "agy":
     assert os.environ["SSH_CONNECTION"] and os.environ["SSH_TTY"]
-    print("Select login method: 1. Google OAuth", flush=True)
-    input()
+
+    def choose(title, options):
+        # 首屏绘制文字，方向键只在原来的行首重绘标记，与固定版本 agy 一致。
+        print(f"\x1b[H\x1b[2J{title}\n > {options[0]}\n   {options[1]}", flush=True)
+        index = 0
+        while True:
+            char = os.read(0, 1)
+            if char in {b"\n", b"\r"}:
+                return index
+            assert char == b"\x1b" and os.read(0, 1) == b"[" and os.read(0, 1) in {b"A", b"B"}
+            print(f"\x1b[{2 + index};2H ", end="", flush=True)
+            index = 1 - index
+            print(f"\x1b[{2 + index};2H>", end="", flush=True)
+
+    attrs = termios.tcgetattr(0)
+    tty.setcbreak(0)
+    login = "test"
+    if choose("Select login method:", ("1. Google OAuth", "2. Use a Google Cloud project")):
+        advanced = choose(
+            "Google Cloud sign-in method:",
+            ("1. Continue with Google Cloud", "2. Use advanced SSO config"),
+        )
+        login = "advanced" if advanced else "cloud"
+    termios.tcsetattr(0, termios.TCSANOW, attrs)
     print(
-        "\033]8;;https://accounts.google.com/o/oauth2/auth?client_id=test\007Google\033]8;;\007",
+        f"\033]8;;https://accounts.google.com/o/oauth2/auth?client_id={login}\007Google\033]8;;\007",
         flush=True,
     )
     assert input() == "private-fixture"

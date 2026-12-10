@@ -39,6 +39,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # 集成测试用后端测试解释器启动真实 Runner。
+    "pyte>=0.8.2,<0.9",
     "pytest>=8,<10",
     "pytest-asyncio>=1,<2",
     "ruff>=0.12,<1",
