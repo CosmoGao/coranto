@@ -21,7 +21,7 @@ TaskType = Literal[
     "scraper_repair",
     "embed",
 ]
-UsageStatus = Literal["ok", "error", "quota_blocked"]
+UsageStatus = Literal["running", "ok", "error", "quota_blocked"]
 EmbeddingStatus = Literal["not_configured", "ok", "unsupported", "dimension_mismatch", "error"]
 ProviderName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
@@ -35,10 +35,26 @@ class SystemSettings(InputModel):
     auto_enrich_enabled: Annotated[bool, Field(strict=True)]
 
 
-class LLMProviderCreate(InputModel):
+ProviderType = Literal["openai_compatible", "cli_native"]
+CLIEngine = Literal["codex", "agy", "codebuddy", "grok_build"]
+
+
+class CLIRuntimeConfig(InputModel):
+    max_concurrency: int = Field(1, ge=1, le=8)
+    timeout_seconds: int = Field(180, ge=30, le=600)
+    daily_call_limit: int | None = Field(None, ge=0, le=100000)
+
+
+class CLIFields(InputModel):
+    cli_engine: CLIEngine | None = None
+    cli_config: CLIRuntimeConfig | None = None
+    embedding_provider_id: UUID | None = None
+
+
+class LLMProviderCreate(CLIFields):
     name: ProviderName
-    provider_type: Literal["openai_compatible"] = "openai_compatible"
-    base_url: ProviderURL
+    provider_type: ProviderType = "openai_compatible"
+    base_url: ProviderURL | None = None
     api_key: APIKey | None = None
     light_model: ProviderName
     reasoning_model: ProviderName
@@ -52,7 +68,8 @@ class LLMProviderCreate(InputModel):
     is_enabled: bool = True
 
 
-class LLMProviderPatch(InputModel):
+class LLMProviderPatch(CLIFields):
+    provider_type: ProviderType | None = None
     name: ProviderName | None = None
     base_url: ProviderURL | None = None
     api_key: APIKey | None = None
@@ -74,7 +91,11 @@ class LLMProviderView(BaseModel):
 
     id: UUID
     name: str
-    provider_type: Literal["openai_compatible"]
+    provider_type: ProviderType
+    cli_engine: CLIEngine | None = None
+    cli_config: CLIRuntimeConfig | None = None
+    embedding_provider_id: UUID | None = None
+    embedding_provider_name: str | None = None
     base_url: str
     credential_configured: bool = False
     credential_updated_at: datetime | None
@@ -105,7 +126,9 @@ class LLMProviderPreset(BaseModel, frozen=True):
 
 
 class LLMModelListRequest(InputModel):
-    base_url: ProviderURL
+    provider_type: ProviderType = "openai_compatible"
+    cli_engine: CLIEngine | None = None
+    base_url: ProviderURL | None = None
     api_key: Annotated[SecretStr, Field(max_length=4096)] | None = None
     provider_id: UUID | None = None
 

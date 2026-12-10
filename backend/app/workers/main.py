@@ -9,9 +9,8 @@ from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
     ENRICH_RETRIES,
-    ENRICH_TIMEOUT,
+    MAX_CLI_JOB_TIMEOUT,
     TRANSLATE_RETRIES,
-    TRANSLATE_TIMEOUT,
 )
 from app.workers.ai_jobs import embed_article_job, recover_ai_queue_cron
 from app.workers.jobs import (
@@ -67,7 +66,7 @@ class WorkerSettings:
         ),
         func(
             enrich_article_job,
-            timeout=ENRICH_TIMEOUT,
+            timeout=MAX_CLI_JOB_TIMEOUT,
             max_tries=len(ENRICH_RETRIES) + 1,
             keep_result=0,
         ),
@@ -79,7 +78,7 @@ class WorkerSettings:
         ),
         func(
             translate_article_job,
-            timeout=TRANSLATE_TIMEOUT,
+            timeout=MAX_CLI_JOB_TIMEOUT,
             max_tries=len(TRANSLATE_RETRIES) + 1,
             keep_result=0,
         ),

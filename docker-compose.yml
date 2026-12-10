@@ -14,6 +14,9 @@ x-app: &app
     CORANTO_PROVIDER_HOST_ALLOWLIST: ${CORANTO_PROVIDER_HOST_ALLOWLIST:-}
     CORANTO_BRIDGE_HOST_ALLOWLIST: ${CORANTO_BRIDGE_HOST_ALLOWLIST:-}
     CORANTO_SMTP_HOST_ALLOWLIST: ${CORANTO_SMTP_HOST_ALLOWLIST:-}
+    CORANTO_CLI_RUNNER_URL: "${CORANTO_CLI_RUNNER_URL:-}"
+    CORANTO_CLI_RUNNER_TOKEN: "${CORANTO_CLI_RUNNER_TOKEN:-}"
+    CORANTO_CLI_RUNNER_TIMEOUT_SECONDS: "${CORANTO_CLI_RUNNER_TIMEOUT_SECONDS:-180}"
     CORANTO_SANDBOX_URL: "${CORANTO_SANDBOX_URL-http://sandbox:8090}"
     CORANTO_SANDBOX_TOKEN: "${CORANTO_SANDBOX_TOKEN:-}"
     CORANTO_SANDBOX_TIMEOUT_SECONDS: "${CORANTO_SANDBOX_TIMEOUT_SECONDS:-30}"
@@ -76,7 +79,7 @@ services:
       CORANTO_OIDC_AUTO_REGISTER: ${CORANTO_OIDC_AUTO_REGISTER:-}
       CORANTO_OIDC_DEFAULT_ROLE: ${CORANTO_OIDC_DEFAULT_ROLE:-}
       CORANTO_OIDC_ALLOWED_DOMAINS: ${CORANTO_OIDC_ALLOWED_DOMAINS:-}
-    networks: [internal, sandbox_net]
+    networks: [internal, sandbox_net, cli_runner_net]
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,7 +93,7 @@ services:
 
   worker:
     <<: *app
-    networks: [internal, sandbox_net]
+    networks: [internal, sandbox_net, cli_runner_net]
     command: ["arq", "app.workers.main.WorkerSettings"]
     depends_on:
       backend:
@@ -141,10 +144,38 @@ services:
       timeout: 3s
       retries: 12
 
+  cli-runner:
+    profiles: ["cli"]
+    image: ghcr.io/cosmogao/coranto-cli-runner:${CORANTO_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [cli_runner_net]
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"]
+    volumes: [cli_homes:/data/cli-homes]
+    cpus: 2.0
+    mem_limit: 2048m
+    pids_limit: 512
+    environment:
+      CORANTO_CLI_RUNNER_TOKEN: "${CORANTO_CLI_RUNNER_TOKEN:-}"
+      CORANTO_CLI_RUNNER_MAX_CONCURRENCY: "${CORANTO_CLI_RUNNER_MAX_CONCURRENCY:-2}"
+      CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS: "${CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS:-180}"
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8095/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
 networks:
+  cli_runner_net: {}
   internal: {}
   sandbox_net: {}
 
 volumes:
+  cli_homes:
   postgres:
   redis:

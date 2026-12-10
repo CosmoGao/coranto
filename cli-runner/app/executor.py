@@ -1,0 +1,252 @@
+import asyncio
+import json
+import os
+import re
+import shutil
+import signal
+import tempfile
+from collections import defaultdict
+from contextlib import aclosing, asynccontextmanager, contextmanager, suppress
+from pathlib import Path
+
+from uuid6 import uuid7
+
+from app.adapters import ADAPTER_REGISTRY, Command
+from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
+
+MAX_BYTES = 8 * 1024 * 1024
+HOMES = Path("/data/cli-homes")
+STATUSES = {
+    "CLI_AUTH_REQUIRED": 401,
+    "CLI_BINARY_MISSING": 503,
+    "CLI_RUNNER_BUSY": 503,
+    "CLI_RUNNER_TIMEOUT": 504,
+    "CLI_EXECUTION_FAILED": 502,
+}
+
+
+class Capacity:
+    def __init__(self):
+        self.active = defaultdict(list)
+        self.total = 0
+        self.condition = asyncio.Condition()
+
+    @asynccontextmanager
+    async def slot(self, provider, limit):
+        maximum = int(os.getenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "2"))
+        async with self.condition:
+            try:
+                async with asyncio.timeout(2):
+                    await self.condition.wait_for(
+                        lambda: (
+                            self.total < maximum
+                            and len(self.active.get(provider, ()))
+                            < min([limit, *self.active.get(provider, ())])
+                        )
+                    )
+            except TimeoutError:
+                raise RunnerError("CLI_RUNNER_BUSY") from None
+            self.active[provider].append(limit)
+            self.total += 1
+        try:
+            yield
+        finally:
+            async with self.condition:
+                self.active[provider].remove(limit)
+                self.total -= 1
+                if not self.active[provider]:
+                    del self.active[provider]
+                self.condition.notify_all()
+
+
+capacity = Capacity()
+
+
+@contextmanager
+def workspace(provider, adapter):
+    run = Path(tempfile.gettempdir()) / f"coranto-run-{uuid7()}"
+    run.mkdir(mode=0o700)
+    try:
+        home = HOMES / str(provider) if provider else run / "home"
+        home.mkdir(mode=0o700, exist_ok=True)
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(home),
+            "TMPDIR": str(run),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "TERM": "dumb",
+            "NO_COLOR": "1",
+            "CI": "true",
+            "TZ": os.getenv("TZ", "UTC"),
+            **adapter.prepare_home(home),
+        }
+        yield run, home, env
+    finally:
+        shutil.rmtree(run)
+
+
+async def process(command, run, env, timeout, *, check=True):
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *command.argv,
+            cwd=run,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            umask=0o077,
+        )
+    except FileNotFoundError:
+        raise RunnerError("CLI_BINARY_MISSING") from None
+    queue = asyncio.Queue(maxsize=8)
+
+    async def pump(pipe, channel):
+        while data := await pipe.read(65536):
+            await queue.put((channel, data))
+        await queue.put((channel, b""))
+
+    async def send():
+        try:
+            proc.stdin.write(command.stdin.encode())
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    tasks = [
+        asyncio.create_task(coro)
+        for coro in (pump(proc.stdout, "stdout"), pump(proc.stderr, "stderr"), send())
+    ]
+    size = ended = 0
+    tail = b""
+    deadline = asyncio.get_running_loop().time() + timeout
+    try:
+        while ended < 2:
+            async with asyncio.timeout_at(deadline):
+                channel, data = await queue.get()
+            if not data:
+                ended += 1
+                continue
+            size += len(data)
+            if size > MAX_BYTES:
+                raise RunnerError("CLI_EXECUTION_FAILED")
+            if channel == "stderr":
+                tail += data
+                if check and AUTH_ERROR.search(tail):
+                    raise RunnerError("CLI_AUTH_REQUIRED")
+                tail = tail[-128:]
+            else:
+                yield data
+        async with asyncio.timeout_at(deadline):
+            rc = await proc.wait()
+        if rc and check:
+            raise RunnerError("CLI_EXECUTION_FAILED")
+        yield rc
+    except TimeoutError:
+        raise RunnerError("CLI_RUNNER_TIMEOUT") from None
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())
+
+
+async def capture(command, run, env, timeout=8, *, check=False):
+    chunks = bytearray()
+    async with aclosing(process(command, run, env, timeout, check=check)) as results:
+        async for item in results:
+            if isinstance(item, int):
+                return item, chunks.decode(errors="replace")
+            chunks.extend(item)
+
+
+async def execute(provider, request, stream):
+    adapter = ADAPTER_REGISTRY[request.engine]
+    timeout = request.timeout_seconds or int(
+        os.getenv("CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS", "180")
+    )
+    async with capacity.slot(provider, request.max_concurrency):
+        with workspace(provider, adapter) as (run, _, env):
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            if request.engine == "codex":
+                # 未登录的 exec 也会重试网络连接，先用同一凭据目录检查本地登录态。
+                await capture(
+                    Command([adapter.binary, *adapter.status_args]), run, env, check=True
+                )
+            command = adapter.command(request, run, stream, timeout)
+            output = Output(request.engine)
+            redact = SecretRedactor()
+            buffer = bytearray()
+            deltas = []
+            json_lines = stream or request.engine in {"codex", "agy"}
+            try:
+                async with aclosing(
+                    process(command, run, env, deadline - loop.time())
+                ) as results:
+                    async for chunk in results:
+                        if isinstance(chunk, int):
+                            buffer.extend(b"\n")
+                        else:
+                            buffer.extend(chunk)
+                        if not json_lines and not isinstance(chunk, int):
+                            continue
+                        if json_lines:
+                            lines = buffer.split(b"\n")
+                            buffer = lines.pop()
+                        else:
+                            lines = [buffer]
+                        for line in lines:
+                            if not line.strip():
+                                continue
+                            try:
+                                frame = json.loads(line)
+                            except ValueError:
+                                if AUTH_ERROR.search(line[:256]):
+                                    raise RunnerError("CLI_AUTH_REQUIRED") from None
+                                raise
+                            fragment = output.parse(frame)
+                            if fragment:
+                                if stream:
+                                    if safe := redact.feed(fragment):
+                                        yield {"type": "delta", "text": safe}
+                                else:
+                                    deltas.append(fragment)
+                if command.final_file and command.final_file.is_file():
+                    if command.final_file.stat().st_size > MAX_BYTES:
+                        raise RunnerError("CLI_EXECUTION_FAILED")
+                    output.content = command.final_file.read_text()
+                if not (output.content or output.has_delta or output.structured is not None):
+                    raise RunnerError("CLI_EXECUTION_FAILED")
+                if stream:
+                    final = redact.feed("" if output.has_delta else output.content, final=True)
+                    if final:
+                        yield {"type": "delta", "text": final}
+                    yield {"type": "done", "usage": output.usage}
+                else:
+                    yield {
+                        "content": clean(output.content or "".join(deltas)),
+                        "structured_output": output.structured,
+                        "usage": output.usage,
+                        "raw_model": clean(request.model),
+                    }
+            except (ValueError, AttributeError, TypeError, OSError, RecursionError):
+                raise RunnerError("CLI_EXECUTION_FAILED") from None
+
+
+async def inspect_binary(adapter):
+    with workspace(None, adapter) as (run, _, env):
+        try:
+            rc, output = await capture(Command([adapter.binary, "--version"]), run, env)
+        except RunnerError:
+            return None
+        match = re.search(r"\b\d+\.\d+\.\d+(?:[.-][\w.-]+)?", output)
+        return match[0] if rc == 0 and match else None

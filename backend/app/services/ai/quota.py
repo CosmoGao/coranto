@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from uuid import UUID
 
-from sqlalchemy import Date, delete, func, select
+from sqlalchemy import Date, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from uuid6 import uuid7
 
@@ -37,6 +37,8 @@ class Charge:
     report_id: UUID | None = None
     source_id: UUID | None = None
     report_attempt: int | None = None
+
+    cli_native: bool = False
 
     @property
     def scope(self) -> str:
@@ -86,6 +88,7 @@ class Quota:
         status: UsageStatus,
         tokens: Tokens = Tokens(),
         latency_ms: int | None = None,
+        record_id: UUID | None = None,
     ) -> None:
         user_id = None
         if charge.user_id:
@@ -101,6 +104,7 @@ class Quota:
         )
         db.add(
             LLMUsageLog(
+                id=record_id or uuid7(),
                 user_id=user_id,
                 billed_scope=charge.scope,
                 provider_id=provider_id,
@@ -143,6 +147,37 @@ class Quota:
         async with self.sessions() as db:
             await self._check(db, charge, estimate)
 
+    async def _reserve_cli_call(self, db: AsyncSession, charge: Charge, reservation: UUID):
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(func.hashtextextended(f"cli:{charge.provider_id}", 0))
+            )
+        )
+        config = await db.scalar(
+            select(LLMProvider.cli_config_json).where(LLMProvider.id == charge.provider_id)
+        )
+        limit = (config or {}).get("daily_call_limit")
+        if limit:
+            start = datetime.combine(datetime.now(UTC).date(), time.min, UTC)
+            calls = await db.scalar(
+                select(func.count())
+                .select_from(LLMUsageLog)
+                .where(
+                    LLMUsageLog.provider_id == charge.provider_id,
+                    LLMUsageLog.created_at >= start,
+                    LLMUsageLog.created_at < start + timedelta(days=1),
+                    LLMUsageLog.status != "quota_blocked",
+                )
+            )
+            if calls >= limit:
+                await self._record(db, charge, "quota_blocked")
+                await db.commit()
+                raise AppError(
+                    429, "PROVIDER_CALL_LIMIT_EXCEEDED", "该 CLI 服务今日调用次数已用尽。"
+                )
+        # 预登记与限流检查共用事务锁，结算时更新同一行。
+        await self._record(db, charge, "running", record_id=reservation)
+
     async def reserve(
         self, charge: Charge, estimate: int, *, ttl: timedelta = RESERVATION_TTL
     ) -> UUID | None:
@@ -157,7 +192,12 @@ class Quota:
                 )
                 limit, used = await self._check(db, charge, estimate if strict else 0)
                 if limit is None:
-                    return None
+                    if not charge.cli_native:
+                        return None
+                    reservation = uuid7()
+                    await self._reserve_cli_call(db, charge, reservation)
+                    await db.commit()
+                    return reservation
                 now = datetime.now(UTC)
                 held = (
                     await db.scalar(
@@ -172,6 +212,8 @@ class Quota:
                 # 接近配额时让正在运行的调用先结算。单个请求可使用当日剩余预算。
                 if not held or estimate <= remaining - held:
                     reservation = uuid7()
+                    if charge.cli_native:
+                        await self._reserve_cli_call(db, charge, reservation)
                     db.add(
                         LLMQuotaReservation(
                             id=reservation,
@@ -200,7 +242,20 @@ class Quota:
                 await db.execute(
                     delete(LLMQuotaReservation).where(LLMQuotaReservation.id == reservation)
                 )
-            await self._record(db, charge, status, tokens, latency_ms)
+            if charge.cli_native and reservation is not None:
+                await db.execute(
+                    update(LLMUsageLog)
+                    .where(LLMUsageLog.id == reservation)
+                    .values(
+                        status=status,
+                        prompt_tokens=tokens.prompt,
+                        completion_tokens=tokens.completion,
+                        total_tokens=tokens.total,
+                        latency_ms=latency_ms,
+                    )
+                )
+            else:
+                await self._record(db, charge, status, tokens, latency_ms)
             await db.commit()
 
 

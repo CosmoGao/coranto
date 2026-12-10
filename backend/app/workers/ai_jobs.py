@@ -8,7 +8,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import undefer
 
 from app.core.errors import AppError
-from app.models.providers import LLMQuotaReservation
+from app.models.providers import LLMQuotaReservation, LLMUsageLog
 from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
 from app.services.ai.embedder import (
@@ -18,7 +18,7 @@ from app.services.ai.embedder import (
     in_flight_enrichments,
 )
 from app.services.ai.enricher import active_enrichment_claim, enrich
-from app.services.ai.provider import LLMClient, default_provider_query
+from app.services.ai.provider import LLMClient, default_provider_query, resolve_embedding_provider
 from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
@@ -43,7 +43,8 @@ from app.services.system_settings_service import (
 
 logger = logging.getLogger(__name__)
 RETRIES = {"enrich": ENRICH_RETRIES, "translate": TRANSLATE_RETRIES}
-TIMEOUTS = {"enrich": ENRICH_TIMEOUT, "translate": TRANSLATE_TIMEOUT}
+HTTP_TIMEOUTS = {"enrich": 90, "translate": 180}
+CLI_TIMEOUTS = {"enrich": ENRICH_TIMEOUT, "translate": TRANSLATE_TIMEOUT}
 MODELS = {"enrich": ArticleEnrichment, "translate": ArticleTranslation}
 EMBED_JOB = "embed_article"
 EMBED_CLAIM_TTL = timedelta(seconds=EMBED_TIMEOUT + 15)
@@ -88,13 +89,23 @@ async def recover_ai_queue_cron(ctx) -> None:
         await db.execute(
             delete(LLMQuotaReservation).where(LLMQuotaReservation.expires_at <= func.now())
         )
+        # 超出最长单次 CLI 调用（600 秒）和结算宽限仍未结束的记录来自中断的进程。
+        await db.execute(
+            update(LLMUsageLog)
+            .where(
+                LLMUsageLog.status == "running",
+                LLMUsageLog.created_at < datetime.now(UTC) - timedelta(minutes=12),
+            )
+            .values(status="error")
+        )
         enabled = await global_auto_enrich(db, lock=True)
         disabled_modes = ["disabled"] if enabled else ["disabled", "inherit"]
         await cancel_pending_auto(db, Source.auto_enrich_mode.in_(disabled_modes))
         await db.commit()
         provider = await db.scalar(default_provider_query())
         embeds = []
-        if provider is not None and provider.embedding_model:
+        embedding = await resolve_embedding_provider(db, provider)
+        if embedding:
             running = select(JobRun.id).where(
                 *_running_embeddings(Article.id),
                 JobRun.started_at > datetime.now(UTC) - EMBED_CLAIM_TTL,
@@ -114,7 +125,7 @@ async def recover_ai_queue_cron(ctx) -> None:
                             and_(Article.embedding_status == "processing", ~running.exists()),
                             and_(
                                 Article.embedding_status == "skipped",
-                                Article.embedding_model.is_distinct_from(provider.embedding_model),
+                                Article.embedding_model.is_distinct_from(embedding.embedding_model),
                             ),
                         ),
                     )
@@ -124,6 +135,16 @@ async def recover_ai_queue_cron(ctx) -> None:
             ).all()
         due = {}
         for kind, model in MODELS.items():
+            active_cli = (
+                select(JobRun.id)
+                .where(
+                    JobRun.article_id == model.article_id,
+                    JobRun.job_type == f"{kind}_article",
+                    JobRun.status == "running",
+                    JobRun.cli_deadline > func.now(),
+                )
+                .exists()
+            )
             if provider is None and model is ArticleTranslation:
                 continue
             query = select(model.article_id, model.target_lang)
@@ -133,14 +154,18 @@ async def recover_ai_queue_cron(ctx) -> None:
                     query = query.where(
                         or_(model.retry_id.is_not(None), model.status == "processing")
                     )
-            expired = datetime.now(UTC) - timedelta(seconds=TIMEOUTS[kind] + 15)
+            expired = datetime.now(UTC) - timedelta(seconds=HTTP_TIMEOUTS[kind] + 15)
             due[kind] = (
                 (
                     await db.execute(
                         query.where(
                             or_(
                                 model.status == "pending",
-                                and_(model.status == "processing", model.updated_at <= expired),
+                                and_(
+                                    model.status == "processing",
+                                    model.updated_at <= expired,
+                                    ~active_cli,
+                                ),
                             )
                         )
                         .order_by(model.updated_at, model.id)
@@ -179,10 +204,20 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             return None
         now = datetime.now(UTC)
         if row.status == "processing" and row.updated_at > now - timedelta(
-            seconds=TIMEOUTS[kind] + 15
+            seconds=HTTP_TIMEOUTS[kind] + 15
         ):
             return None
 
+        if row.status == "processing" and await db.scalar(
+            select(JobRun.id)
+            .where(
+                JobRun.idempotency_key == job_id,
+                JobRun.status == "running",
+                JobRun.cli_deadline > now,
+            )
+            .limit(1)
+        ):
+            return None
         await db.execute(
             update(JobRun)
             .where(JobRun.idempotency_key == job_id, JobRun.status == "running")
@@ -261,7 +296,14 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
         row.updated_at = now
         if retry_id is None:
             row.error_code = row.error_message = None
+        cli_deadline = None
+        if provider.cli_engine:
+            timeout = max(
+                CLI_TIMEOUTS[kind], provider.cli_config_json.get("timeout_seconds", 180) + 60
+            )
+            cli_deadline = now + timedelta(seconds=timeout + 15)
         run = JobRun(
+            cli_deadline=cli_deadline,
             job_type=job_type,
             idempotency_key=job_id,
             article_id=article_id,
@@ -292,7 +334,12 @@ async def _process(
     retry = None
     applied = True
     try:
-        async with asyncio.timeout(TIMEOUTS[kind] - 5):
+        timeout = (
+            (run.cli_deadline - run.started_at).total_seconds() - 15
+            if run.cli_deadline
+            else HTTP_TIMEOUTS[kind]
+        )
+        async with asyncio.timeout(timeout - 5):
             client = LLMClient(provider, ctx["settings"], quota)
             if kind == "enrich":
                 applied = await enrich(quota, article, row, client, ctx["redis"])
@@ -375,6 +422,7 @@ async def _start_embedding(ctx, article_id: UUID):
         ):
             return None
         provider = await db.scalar(default_provider_query())
+        provider = await resolve_embedding_provider(db, provider)
         model = provider.embedding_model if provider else None
         value = None
         if article.embedding is None:

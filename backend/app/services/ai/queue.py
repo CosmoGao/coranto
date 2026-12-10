@@ -5,8 +5,9 @@ from arq.connections import ArqRedis
 from redis.exceptions import RedisError
 
 AIQueueItem = tuple[UUID, str] | tuple[UUID, str, UUID | None]
-ENRICH_TIMEOUT = 90
-TRANSLATE_TIMEOUT = 180
+ENRICH_TIMEOUT = 240
+TRANSLATE_TIMEOUT = 240
+MAX_CLI_JOB_TIMEOUT = 660
 EMBED_TIMEOUT = 145
 ENRICH_RETRIES = (15, 60, 180)
 TRANSLATE_RETRIES = (30, 120)

@@ -194,11 +194,12 @@ async def translate(
             )
 
     batches = list(batches_for([block for block in blocks if block.index not in parts], limit))
-    for offset in range(0, len(batches), MAX_PARALLEL):
+    concurrency = client.concurrency(MAX_PARALLEL)
+    for offset in range(0, len(batches), concurrency):
         results = await asyncio.gather(
             *(
                 _translate_batch(client, job_row, batch)
-                for batch in batches[offset : offset + MAX_PARALLEL]
+                for batch in batches[offset : offset + concurrency]
             ),
             return_exceptions=True,
         )

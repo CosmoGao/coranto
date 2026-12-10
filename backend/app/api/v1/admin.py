@@ -358,12 +358,34 @@ async def probe_wechat_bridge(
     )
 
 
+@router.get("/cli-runner/capabilities")
+async def cli_capabilities(request: Request, _identity: Admin):
+    runner = request.app.state.cli_runner
+    if not runner.url:
+        return {"enabled": False, "healthy": False, "engines": []}
+    try:
+        return {"enabled": True, "healthy": True, **await runner.capabilities()}
+    except AppError as failure:
+        return {"enabled": True, "healthy": False, "engines": [], "code": failure.code}
+
+
+async def model_view(db: DB, provider: LLMProvider) -> LLMProviderView:
+    bound = (
+        await db.get(LLMProvider, provider.embedding_provider_id)
+        if provider.embedding_provider_id
+        else None
+    )
+    return llm.provider_view(provider, bound.name if bound else None)
+
+
 @router.get("/llm-providers")
 async def list_llm_providers(_identity: Admin, db: DB) -> list[LLMProviderView]:
     providers = await db.scalars(
         select(LLMProvider).order_by(LLMProvider.is_default.desc(), LLMProvider.name)
     )
-    return [llm.provider_view(provider) for provider in providers]
+    rows = providers.all()
+    names = {row.id: row.name for row in rows}
+    return [llm.provider_view(row, names.get(row.embedding_provider_id)) for row in rows]
 
 
 @router.get("/llm-providers/presets")
@@ -375,6 +397,25 @@ async def list_llm_provider_presets(_identity: Admin) -> tuple[LLMProviderPreset
 async def list_llm_provider_models(
     data: LLMModelListRequest, request: Request, _identity: Admin, db: DB
 ) -> LLMModelList:
+    if data.provider_type == "cli_native":
+        if not data.cli_engine:
+            raise AppError(422, "VALIDATION_ERROR", "请选择 CLI 引擎。")
+        runner = request.app.state.cli_runner
+        if data.provider_id:
+            provider = await llm.get_provider(db, data.provider_id)
+            if provider.cli_engine == data.cli_engine:
+                models = await runner.request(
+                    f"/v1/providers/{provider.id}/models?engine={data.cli_engine}"
+                )
+                return LLMModelList.model_validate(models)
+        engines = (await runner.capabilities())["engines"]
+        return LLMModelList(
+            models=next(
+                (e["suggested_models"] for e in engines if e["engine"] == data.cli_engine), []
+            )
+        )
+    if not data.base_url:
+        raise AppError(422, "VALIDATION_ERROR", "请填写 HTTP 服务地址。")
     return LLMModelList(
         models=await model_catalog.discover_models(db, request.app.state.settings, data)
     )
@@ -387,12 +428,12 @@ async def create_llm_provider(
     _identity: Admin,
     db: DB,
 ) -> LLMProviderView:
-    return llm.provider_view(await llm.save_provider(db, request.app.state.settings, data))
+    return await model_view(db, await llm.save_provider(db, request.app.state.settings, data))
 
 
 @router.get("/llm-providers/{provider_id}")
 async def read_llm_provider(provider_id: UUID, _identity: Admin, db: DB) -> LLMProviderView:
-    return llm.provider_view(await llm.get_provider(db, provider_id))
+    return await model_view(db, await llm.get_provider(db, provider_id))
 
 
 @router.patch("/llm-providers/{provider_id}")
@@ -403,8 +444,8 @@ async def update_llm_provider(
     _identity: Admin,
     db: DB,
 ) -> LLMProviderView:
-    return llm.provider_view(
-        await llm.save_provider(db, request.app.state.settings, data, provider_id)
+    return await model_view(
+        db, await llm.save_provider(db, request.app.state.settings, data, provider_id)
     )
 
 
@@ -422,6 +463,7 @@ async def probe_llm_provider(
 ) -> LLMProviderTestResult:
     state = request.app.state
     provider = await llm.get_provider(db, provider_id)
+    bound = await llm.resolve_embedding_provider(db, provider)
     await db.commit()
     client = llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings))
     start = perf_counter()
@@ -429,10 +471,15 @@ async def probe_llm_provider(
     latency_ms = round((perf_counter() - start) * 1000)
     status: EmbeddingStatus = "not_configured"
     embedding_latency_ms = None
-    if provider.embedding_model:
+    if bound:
         start = perf_counter()
         try:
-            await client.embed("Coranto 向量模型连通测试", identity.user.id)
+            embedding_client = (
+                client
+                if bound.id == provider.id
+                else llm.LLMClient(bound, state.settings, client.quota)
+            )
+            await embedding_client.embed("Coranto 向量模型连通测试", identity.user.id)
             status = "ok"
         except AppError as error:
             if error.code == "EMBEDDING_UNSUPPORTED":
