@@ -58,7 +58,9 @@ Grok 1.0.106 通过 `--prompt-file` 启动单轮推理。适配器设置 `GROK_S
 
 runner 使用全局并发信号量（默认 2）和每配置上限（1–8，默认 1），排队超时报告 CLI_RUNNER_BUSY。每次调用超时默认 180 秒，可配置 30–600 秒。报告 Map 的并发取应用上限与 CLI 上限的较小值，Worker 总超时须覆盖所允许的调用、回收与记账时间。两档模型的 thinking/effort 映射由对应适配器完成。
 
-调模型前按现有 Quota.reserve 预留预算，另按 Provider 加锁，按 UTC 日统计已用和在途调用，阻止并发超发。超出每日次数返回 429 PROVIDER_CALL_LIMIT_EXCEEDED。结束或中断时结算预留，LLMUsageLog 记录个人/共享归属、Provider、模型/档位、任务类型、耗时、状态及 token。优先采用厂商 usage，缺失时按输入输出估算并标识口径。认证状态和连通性探针分别展示。
+调模型前按现有 Quota.reserve 预留预算，另按 Provider 加锁，按 UTC 日统计已用和在途调用，阻止并发超发。超出每日次数返回 429 PROVIDER_CALL_LIMIT_EXCEEDED。结束或中断时结算预留，LLMUsageLog 记录个人/共享归属、Provider、模型/档位、任务类型、耗时、状态及 token。认证状态和连通性探针分别展示。
+
+CLI 推理优先采用厂商通过 `usage` 返回的 Token 计数。缺少可用的 `usage` 时，后端根据请求输入和已收到的输出估算用量。两种来源共用 `prompt_tokens`（输入）、`completion_tokens`（输出）和 `total_tokens`（总量）三个字段。审计日志只保存最终计数，因此管理员通过用量 API 或管理页查看单条历史记录时，无法判断该条用量来自厂商实报还是本地估算。
 
 ## 第三阶段 · 管理员网页登录
 
