@@ -180,6 +180,7 @@ async def execute(provider, request, stream):
             redact = SecretRedactor()
             buffer = bytearray()
             deltas = []
+            json_lines = stream or request.engine in {"codex", "agy"}
             try:
                 async with aclosing(process(command, run, env, timeout)) as results:
                     async for chunk in results:
@@ -187,13 +188,9 @@ async def execute(provider, request, stream):
                             buffer.extend(b"\n")
                         else:
                             buffer.extend(chunk)
-                        if (
-                            not stream
-                            and request.engine != "codex"
-                            and not isinstance(chunk, int)
-                        ):
+                        if not json_lines and not isinstance(chunk, int):
                             continue
-                        if stream or request.engine == "codex":
+                        if json_lines:
                             lines = buffer.split(b"\n")
                             buffer = lines.pop()
                         else:

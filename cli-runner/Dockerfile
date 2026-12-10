@@ -29,7 +29,8 @@ FROM python:3.12-slim
 WORKDIR /app
 ENV PATH=/app/.venv/bin:/opt/cli/bin:$PATH UV_PYTHON_DOWNLOADS=never \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
-RUN pip install --no-cache-dir uv==0.12.7
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap \
+    && rm -rf /var/lib/apt/lists/* && pip install --no-cache-dir uv==0.12.7
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev
 COPY --from=engines /opt/cli /opt/cli
@@ -37,6 +38,8 @@ COPY app app
 ARG CORANTO_VERSION=dev
 ARG CORANTO_COMMIT=
 RUN python -c 'import json,os;open("buildinfo.json","w").write(json.dumps({"version":os.environ["CORANTO_VERSION"],"commit":os.environ["CORANTO_COMMIT"]}))' \
+    && groupadd --gid 10001 coranto \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin coranto \
     && chmod 0444 buildinfo.json && install -d -m700 -o 10001 -g 10001 /data/cli-homes
 USER 10001:10001
 EXPOSE 8095

@@ -36,6 +36,8 @@ if engine == "codex":
     assert "shell_tool" in args and 'model_reasoning_effort="high"' in args
     assert Path(os.environ["CODEX_HOME"], "config.toml").is_file()
 elif engine == "agy":
+    assert args[args.index("--input-format") + 1] == "stream-json"
+    assert args[args.index("--output-format") + 1] == "stream-json"
     assert "--sandbox" in args and "--disable-slash-commands" in args
     settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
     assert "command(*)" in settings["permissions"]["deny"]
@@ -45,6 +47,7 @@ else:
     assert args[args.index("--tools") + 1] == ""
     assert args[args.index("--permission-mode") + 1] == "dontAsk"
     if engine == "grok":
+        assert "-p" not in args
         assert "--disable-web-search" in args and "--no-subagents" in args
         assert args[args.index("--reasoning-effort") + 1] == "high"
     else:
@@ -54,6 +57,10 @@ prompt = (
     if engine == "grok"
     else sys.stdin.read()
 )
+if engine == "agy":
+    message = json.loads(prompt)
+    assert message["event"] == "user"
+    prompt = message["message"]["content"]
 assert "fixture prompt" in prompt or (model == "probe" and "Reply with OK" in prompt)
 usage = {"input_tokens": 8, "output_tokens": 2}
 answer = {"answer": "ok"}
@@ -81,6 +88,11 @@ if model == "stream":
 elif engine == "codex":
     Path(args[args.index("-o") + 1]).write_text(json.dumps(answer))
     print(json.dumps({"type": "turn.completed", "usage": usage}))
+elif engine == "agy":
+    print(json.dumps({"event": "init"}))
+    print(
+        json.dumps({"event": "result", "result": {"structured_output": answer, "usage": usage}})
+    )
 elif engine == "grok":
     print(json.dumps({"text": json.dumps(answer), "stopReason": "end_turn", "usage": usage}))
 else:

@@ -235,7 +235,9 @@ jobs:
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true --network none \
             --tmpfs /tmp:rw,nosuid,nodev,size=512m coranto-cli-runner sh -ec '
               test "$(id -u):$(id -g)" = 10001:10001
+              test "$(id -un)" = coranto
               test "$(stat -c %a /app/buildinfo.json)" = 444
+              bwrap --version
               for cli in codex agy codebuddy grok; do "$cli" --version; done'
           docker run --rm --read-only --network none coranto-cli-runner python -c '
           import json, sys

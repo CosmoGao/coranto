@@ -118,13 +118,12 @@ class Agy(CLIAdapter):
         settings = {"permissions": {"deny": [f"{tool}(*)" for tool in deny]}}
         args = [
             self.binary,
-            "-p",
             "--input-format",
-            "text",
+            "stream-json",
             "--model",
             request.model,
             "--output-format",
-            "stream-json" if stream else "json",
+            "stream-json",
             "--disable-slash-commands",
             "--sandbox",
             "--print-timeout",
@@ -138,7 +137,8 @@ class Agy(CLIAdapter):
             )
         if request.effort:
             args.extend(["--effort", request.effort])
-        return Command(args, combined(request))
+        message = {"event": "user", "message": {"content": combined(request)}}
+        return Command(args, json.dumps(message, ensure_ascii=False) + "\n")
 
 
 class CodeBuddy(CLIAdapter):
@@ -181,7 +181,6 @@ class Grok(CLIAdapter):
     def command(self, request, run, stream, timeout):
         args = [
             self.binary,
-            "-p",
             "--prompt-file",
             file(run, "prompt.txt", request.prompt),
             "--output-format",

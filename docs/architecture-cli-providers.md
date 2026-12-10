@@ -41,12 +41,14 @@
 
 ```text
 codex exec --model <m> --sandbox read-only --skip-git-repo-check --ephemeral --color never --json [--output-schema <schema.json>] [-o <last_msg.txt>] -C <run_dir> -c cli_auth_credentials_store="file" -c approval_policy="never" [-c model_reasoning_effort=<e>] -
-agy -p --input-format text --output-format json|stream-json [--json-schema <schema.json>] --model <m> [--effort <none|low|medium|high>] --disable-slash-commands --sandbox --print-timeout <Ns> --settings <deny_tools.json>
+agy --input-format stream-json --output-format stream-json [--json-schema <schema.json>] --model <m> [--effort <none|low|medium|high>] --disable-slash-commands --sandbox --print-timeout <Ns> --settings <deny_tools.json>
 codebuddy -p --output-format json|stream-json [--include-partial-messages] [--json-schema <schema_json>] --model <m> [--effort <e>] --max-turns 1 --permission-mode dontAsk --tools "" [--system-prompt <sys>]
-grok -p --prompt-file <prompt.txt> [--system-prompt-file <sys.txt>] --output-format json|stream-json [--include-partial-messages] [--json-schema <schema_json>] --model <m> [--reasoning-effort <e>] --max-turns 1 --tools "" --disable-web-search --no-memory --no-subagents --no-plan --permission-mode dontAsk --sandbox enabled --cwd <run_dir> --leader-socket <run_dir>/leader.sock
+grok --prompt-file <prompt.txt> [--system-prompt-file <sys.txt>] --output-format json|stream-json [--include-partial-messages] [--json-schema <schema_json>] --model <m> [--reasoning-effort <e>] --max-turns 1 --tools "" --disable-web-search --no-memory --no-subagents --no-plan --permission-mode dontAsk --sandbox enabled --cwd <run_dir> --leader-socket <run_dir>/leader.sock
 ```
 
-Codex 从 stdin 读取 prompt，解析 JSONL 的结果和 usage，优先读取最终消息文件。agy 从 stdin 读取数据，解析 structured_output/response 或 step_update.text_delta 与 result.usage。其 permissions.deny 应覆盖 command、read_file、write_file、read_url、execute_url、download_url、mcp、unsandboxed 的全部参数。未认证的 print 模式即使关闭 stdin 也会等待约 60 秒，遇 stderr 的 `Authentication required.` 应立即终止进程组并返回 CLI_AUTH_REQUIRED。CodeBuddy 启用 `CODEBUDDY_IS_SANDBOX=1`，正文走 stdin。CodeBuddy 和 Grok 解析 JSON 结果或逐行增量，Grok 的输入文件和 leader socket 随调用目录清理。
+Codex 从 stdin 读取 prompt，解析 JSONL 的结果和 usage，优先读取最终消息文件。agy 从 stdin 读取一条含 `event=user` 和 `message.content` 的 JSON 消息，关闭 stdin 后按行解析 structured_output/response 或 step_update.text_delta 与 result.usage。其 permissions.deny 应覆盖 command、read_file、write_file、read_url、execute_url、download_url、mcp、unsandboxed 的全部参数。未认证的 print 模式即使关闭 stdin 也会等待约 60 秒，遇 stderr 的 `Authentication required.` 应立即终止进程组并返回 CLI_AUTH_REQUIRED。CodeBuddy 启用 `CODEBUDDY_IS_SANDBOX=1`，正文走 stdin。CodeBuddy 和 Grok 解析 JSON 结果或逐行增量，Grok 的输入文件和 leader socket 随调用目录清理。
+
+Grok 1.0.106 的 `--prompt-file` 自带无交互模式，与 `-p` 互斥。在本次验证使用的 Linux Docker 默认安全配置下，即使安装 bubblewrap 0.12.0，Grok 的内层沙箱仍因用户命名空间创建被拒而退出。可执行文件版本检测和替身用例均无法验证此运行条件，真实推理的兼容性仍待解决。
 
 ### 数据绑定、容量与审计
 
