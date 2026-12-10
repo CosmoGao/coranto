@@ -120,7 +120,11 @@ class WechatDirectConfig(WriteModel):
 WechatConfig = Annotated[WechatProviderConfig | WechatDirectConfig, Field(discriminator="mode")]
 
 
+AutoEnrichMode = Literal["inherit", "enabled", "disabled"]
+
+
 class SourceCreate(WriteModel):
+    auto_enrich_mode: AutoEnrichMode | None = None
     source_type: Literal["rss", "search", "wechat_bridge"]
     visibility: Visibility = "shared"
     title: Title
@@ -134,6 +138,7 @@ class SourceCreate(WriteModel):
 
 
 class SourcePatch(WriteModel):
+    auto_enrich_mode: AutoEnrichMode | None = None
     title: Title | None = None
     visibility: Visibility | None = None
     feed_url: Url | None = None
@@ -164,6 +169,7 @@ class Discovery(BaseModel):
 
 
 class SubscriptionPatch(WriteModel):
+    auto_enrich_mode: AutoEnrichMode | None = None
     group_id: UUID | None = None
     custom_title: Title | None = None
     auto_translate_full: bool | None = None
@@ -223,6 +229,8 @@ class DriftAlertSummary(View):
 
 
 class SourceView(View):
+    auto_enrich_mode: AutoEnrichMode
+    effective_auto_enrich: bool
     id: UUID
     source_type: SourceType
     visibility: Visibility

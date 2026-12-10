@@ -1,5 +1,6 @@
 import type { Page } from "./sources";
 
+export type SystemSettings = { auto_enrich_enabled: boolean };
 export type ThinkingMode = "default" | "off" | "on";
 export type ReasoningEffort = "low" | "medium" | "high";
 

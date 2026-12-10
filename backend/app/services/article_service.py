@@ -1,6 +1,8 @@
 from datetime import datetime
 from uuid import UUID
 
+from arq.connections import ArqRedis
+from redis.exceptions import RedisError
 from sqlalchemy import (
     Boolean,
     DateTime,
@@ -20,6 +22,7 @@ from sqlalchemy.sql import ColumnElement
 from uuid6 import uuid7
 
 from app.core.errors import AppError
+from app.core.security import RATE_LIMIT_SCRIPT
 from app.models.accounts import User
 from app.models.clusters import EventClusterArticle
 from app.models.reader import ArticleEnrichment, ArticleTag, BasketItem, Tag
@@ -37,6 +40,8 @@ from app.schemas.reader import (
 )
 from app.schemas.sources import Page
 from app.services.ai.language import locale_key
+from app.services.ai.provider import default_provider
+from app.services.ai.quota import Charge, Quota
 from app.services.source_service import article_scope, source_scope
 from app.services.tag_service import article_tags
 
@@ -244,8 +249,13 @@ def enrichment_view(
     failed = row.status == "failed"
     retry_in_progress = row.retry_id is not None and row.status in {"pending", "processing"}
     message = row.error_message or "摘要加工失败。"
+    summary = _enrichment_summary(row, owner_user_id, user, can_write=can_write)
+    retry_scope = summary.billed_scope if failed else None
+    if row.trigger_mode == "manual":
+        summary.billed_scope = "user"
     return EnrichmentView(
-        **_enrichment_summary(row, owner_user_id, user, can_write=can_write).model_dump(),
+        **summary.model_dump(),
+        retry_billed_scope=retry_scope,
         target_lang=row.target_lang,
         title_translated=row.title_translated,
         one_liner=row.one_liner,
@@ -254,9 +264,67 @@ def enrichment_view(
         importance_score=row.importance_score,
         error_code=row.error_code if failed else None,
         error_message=message if failed else None,
-        previous_error_message=message if retry_in_progress else None,
+        previous_error_message=row.error_message if retry_in_progress else None,
         retry_id=row.retry_id,
     )
+
+
+async def request_manual_enrichment(
+    db: AsyncSession, user: User, article_id: UUID, quota: Quota, redis: ArqRedis
+) -> tuple[EnrichmentView, bool]:
+    article = await db.scalar(visible_articles(user.id).where(Article.id == article_id))
+    if article is None:
+        raise _not_found()
+    lang = locale_key(user.preferred_lang)
+    retry_id = uuid7()
+    while True:
+        inserted = await db.scalar(
+            insert(ArticleEnrichment)
+            .values(
+                article_id=article_id,
+                target_lang=lang,
+                status="pending",
+                trigger_mode="manual",
+                retry_id=retry_id,
+                requested_by_user_id=user.id,
+            )
+            .on_conflict_do_nothing(index_elements=["article_id", "target_lang"])
+            .returning(ArticleEnrichment)
+        )
+        if inserted is not None:
+            row = inserted
+            break
+        row = await db.scalar(
+            select(ArticleEnrichment)
+            .where(
+                ArticleEnrichment.article_id == article_id,
+                ArticleEnrichment.target_lang == lang,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        # 与自动队列清理竞争时，冲突行可能已被删除，可以重新插入。
+        if row is not None:
+            if row.status != "failed":
+                return enrichment_view(row, article.owner_user_id, user), False
+            break
+    provider = await default_provider(db)
+    await quota.check(
+        Charge(provider.id, provider.light_model, "enrich", "light", user.id, article_id)
+    )
+    try:
+        count = await redis.eval(RATE_LIMIT_SCRIPT, 1, f"coranto:manual-enrich:{user.id}", 60)
+    except RedisError:
+        raise AppError(503, "SERVICE_UNAVAILABLE", "限频服务暂不可用，请稍后重试。") from None
+    if count > 20:
+        raise AppError(
+            429, "RATE_LIMITED", "生成请求过于频繁，请稍后再试。", headers={"Retry-After": "60"}
+        )
+    row.status = "pending"
+    row.trigger_mode = "manual"
+    row.requested_by_user_id = user.id
+    row.retry_id = retry_id
+    return enrichment_view(row, article.owner_user_id, user), True
 
 
 async def request_enrichment_retry(
@@ -281,7 +349,9 @@ async def request_enrichment_retry(
                 ArticleEnrichment.status == "failed",
                 func.coalesce(ArticleEnrichment.retry_id, ArticleEnrichment.id) == failure_version,
             )
-            .values(status="pending", retry_id=uuid7())
+            .values(
+                status="pending", retry_id=uuid7(), trigger_mode="auto", requested_by_user_id=None
+            )
             .returning(ArticleEnrichment, visible.c.owner_user_id)
             .execution_options(populate_existing=True)
         )

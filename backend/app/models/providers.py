@@ -105,3 +105,16 @@ class LLMQuotaReservation(Base):
     budget_key: Mapped[str] = mapped_column(String(48))
     tokens: Mapped[int]
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

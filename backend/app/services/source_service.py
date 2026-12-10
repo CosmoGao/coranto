@@ -47,6 +47,7 @@ from app.services.ingest.urls import (
 )
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE, bridge_signatures, managed_path
 from app.services.search_provider_service import PROVIDER_LOCK, enabled_provider
+from app.services.system_settings_service import effective_auto_enrich
 from app.services.wechat_bridge_service import BRIDGE_LOCK, enabled_bridge
 
 SHARED_INDEX = text("visibility = 'shared' AND deleted_at IS NULL")
@@ -311,10 +312,13 @@ async def article_counts(
 def source_view(
     source: Source,
     subscription: Subscription,
+    global_enabled: bool,
     counts=(0, 0),
     alert: DriftAlertSummary | None = None,
 ) -> SourceView:
     return SourceView(
+        auto_enrich_mode=source.auto_enrich_mode,
+        effective_auto_enrich=effective_auto_enrich(global_enabled, source.auto_enrich_mode),
         id=source.id,
         source_type=source.source_type,
         visibility=source.visibility,
@@ -510,9 +514,13 @@ async def patch_source(
         await db.execute(BRIDGE_LOCK)
     user = identity.user
     source, subscription = await require_source(db, user.id, source_id, lock=True)
+    if data.auto_enrich_mode is not None and source.visibility == "shared" and user.role != "admin":
+        raise AppError(403, "FORBIDDEN", "共享信息源的摘要策略由管理员维护。")
     wechat = source.source_type == WECHAT_BRIDGE
     if not wechat and data.wechat_config is not None:
         raise AppError(422, "VALIDATION_ERROR", "公众号桥接配置仅用于微信公众号源。")
+    if data.auto_enrich_mode is not None and data.model_fields_set == {"auto_enrich_mode"}:
+        return source, subscription
     if wechat and source.config_json.get("mode") == SINGLE_IMPORT:
         raise AppError(409, "CONFLICT", "单篇导入源可在订阅设置中管理分组和全文翻译。")
     if wechat and source.visibility == "shared" and user.role != "admin":

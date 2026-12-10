@@ -139,6 +139,7 @@ class EnrichmentSummary(BaseModel):
 
 
 class EnrichmentView(EnrichmentSummary):
+    retry_billed_scope: EnrichmentBilledScope | None = None
     model_config = ConfigDict(from_attributes=True)
 
     target_lang: str
@@ -227,6 +228,7 @@ class ArticleListItem(ArticleCard):
 
 
 class ArticleDetail(ArticleListItem):
+    can_generate_enrichment: bool
     original_url: str
     author: str | None
     language: str | None

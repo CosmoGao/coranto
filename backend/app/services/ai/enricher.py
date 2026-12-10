@@ -101,7 +101,13 @@ async def enrich(
     async with quota.sessions() as db:
         source_title = await db.scalar(select(Source.title).where(Source.id == article.source_id))
     result = await client.structured(
-        client.charge("enrich", article.owner_user_id, article.id),
+        client.charge(
+            "enrich",
+            job_row.requested_by_user_id
+            if job_row.trigger_mode == "manual"
+            else article.owner_user_id,
+            article.id,
+        ),
         [
             {"role": "system", "content": SYSTEM_PROMPT},
             {

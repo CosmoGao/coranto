@@ -15,11 +15,12 @@ from app.models.reports import Report
 from app.models.sources import Article, JobRun, Source
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
-from app.services.ai.queue import AIQueueItem, enqueue_ai
+from app.services.ai.provider import default_provider_query
+from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.drift_service import observe_capture
 from app.services.ingest.declarative import invalid_spec, stored_spec
-from app.services.ingest.pipeline import Capture, capture_source, save_articles
+from app.services.ingest.pipeline import Capture, SavedArticles, capture_source, save_articles
 from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
 from app.services.report_service import (
@@ -303,7 +304,7 @@ async def _capture(ctx, source: Source) -> Capture:
 
 async def _finish(
     db: AsyncSession, snapshot: Source, run: JobRun, captured: Capture, error: AppError | None
-) -> tuple[int | None, list[AIQueueItem]]:
+) -> tuple[int | None, SavedArticles]:
     run = await db.get(JobRun, run.id)
     now = datetime.now(UTC)
     run.finished_at = now
@@ -318,10 +319,10 @@ async def _finish(
         run.error_code = "SOURCE_CHANGED" if source is not None else "SOURCE_INACTIVE"
         run.status = "skipped"
         await db.commit()
-        return None, []
+        return None, SavedArticles()
 
     retry = None
-    pending = []
+    saved = SavedArticles()
     verify_paused = source.health_status == "paused"
     interval = timedelta(minutes=source.fetch_interval_minutes)
     run.items_fetched = captured.items_fetched
@@ -340,7 +341,8 @@ async def _finish(
         source.last_success_at = now
     else:
         run.status = "succeeded"
-        run.items_new, pending = await save_articles(db, source, captured)
+        saved = await save_articles(db, source, captured)
+        run.items_new = len(saved.article_ids)
         source.last_success_at = now
         source.last_error_summary = None
         source.etag, source.last_modified = captured.etag, captured.last_modified
@@ -364,7 +366,17 @@ async def _finish(
         source.health_status = "paused"
         source.next_fetch_at = None
     await db.commit()
-    return retry, pending
+    return retry, saved
+
+
+async def _enqueue_saved(ctx, saved: SavedArticles) -> None:
+    if saved.pending_enrichments:
+        await enqueue_ai(ctx["redis"], "enrich", saved.pending_enrichments)
+    elif saved.article_ids:
+        async with ctx["sessions"]() as db:
+            provider = await db.scalar(default_provider_query())
+        if provider and provider.embedding_model:
+            await enqueue_embeddings(ctx["redis"], saved.article_ids)
 
 
 async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
@@ -399,8 +411,8 @@ async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:
             # 上游库的错误可能含正文、请求 URL 或凭据值。
             error = AppError(502, "FETCH_FAILED", "处理上游数据时发生错误。")
         async with ctx["sessions"]() as db:
-            retry, pending = await _finish(db, source, run, captured, error)
-        await enqueue_ai(ctx["redis"], "enrich", pending)
+            retry, saved = await _finish(db, source, run, captured, error)
+        await _enqueue_saved(ctx, saved)
         if retry is not None:
             raise Retry(defer=retry)
     finally:
@@ -434,5 +446,5 @@ async def import_wechat_article_job(ctx, job_run_id: str, user_id: str, url: str
             if retry:
                 raise Retry(defer=RETRY_DELAYS[run.attempt - 1])
             return
-        pending = await finish_import(db, run, article)
-    await enqueue_ai(ctx["redis"], "enrich", pending)
+        saved = await finish_import(db, run, article)
+    await _enqueue_saved(ctx, saved)

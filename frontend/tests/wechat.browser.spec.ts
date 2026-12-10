@@ -27,6 +27,7 @@ const source = {
   job_runs: [],
 };
 const article: ArticleDetail = {
+  can_generate_enrichment: true,
   id: ARTICLE_ID, source_id: SOURCE_ID, source_title: "微信公众号单篇导入", title: ARTICLE_TITLE,
   title_translated: null, one_liner: null, importance_score: null, published_at: TIME, fetched_at: TIME,
   state: { is_read: false, is_starred: false, read_at: null, starred_at: null, note: null }, tags: [],

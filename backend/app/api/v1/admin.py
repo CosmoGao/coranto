@@ -23,6 +23,7 @@ from app.schemas.ai import (
     LLMProviderTestResult,
     LLMProviderView,
     ModelTier,
+    SystemSettings,
     TaskType,
     UsagePage,
 )
@@ -56,9 +57,22 @@ from app.services.search_provider_service import (
     save_provider,
     test_provider,
 )
+from app.services.system_settings_service import global_auto_enrich, set_global_auto_enrich
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 oauth_router = APIRouter(prefix="/oauth-providers", dependencies=[Depends(reject_authorization)])
+
+
+@router.get("/system-settings")
+async def system_settings(_identity: Admin, db: DB) -> SystemSettings:
+    return SystemSettings(auto_enrich_enabled=await global_auto_enrich(db))
+
+
+@router.patch("/system-settings")
+async def update_system_settings(data: SystemSettings, identity: Admin, db: DB) -> SystemSettings:
+    await set_global_auto_enrich(db, identity.user, data.auto_enrich_enabled)
+    await db.commit()
+    return data
 
 
 def _oauth_view(request: Request, provider: oauth_providers.Provider) -> OAuthProviderView:

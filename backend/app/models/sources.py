@@ -2,7 +2,18 @@ from datetime import datetime
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import CHAR, REAL, Computed, DateTime, ForeignKey, String, Text, func, text
+from sqlalchemy import (
+    CHAR,
+    REAL,
+    CheckConstraint,
+    Computed,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
@@ -31,6 +42,14 @@ class Source(Base):
     config_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     encrypted_credentials: Mapped[str | None] = mapped_column(Text)
     credential_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auto_enrich_mode: Mapped[str] = mapped_column(
+        String(16),
+        CheckConstraint(
+            "auto_enrich_mode IN ('inherit','enabled','disabled')",
+            name="ck_sources_auto_enrich_mode",
+        ),
+        server_default="inherit",
+    )
     fetch_interval_minutes: Mapped[int] = mapped_column(server_default=text("30"))
     etag: Mapped[str | None] = mapped_column(String(512))
     last_modified: Mapped[str | None] = mapped_column(String(512))

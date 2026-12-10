@@ -25,7 +25,10 @@ export type SearchConfig = {
   search_provider_id: string | null;
   max_results_per_run: number;
 };
+export type AutoEnrichMode = "inherit" | "enabled" | "disabled";
 export type Source = CredentialsStatus & {
+  auto_enrich_mode: AutoEnrichMode;
+  effective_auto_enrich: boolean;
   id: string;
   source_type: SourceType;
   visibility: "shared" | "private";

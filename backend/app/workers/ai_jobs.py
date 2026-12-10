@@ -11,7 +11,12 @@ from app.core.errors import AppError
 from app.models.providers import LLMQuotaReservation
 from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
-from app.services.ai.embedder import EMBED_SKIP_CODES, completed_enrichments, embedding_input
+from app.services.ai.embedder import (
+    EMBED_SKIP_CODES,
+    completed_enrichments,
+    embedding_input,
+    in_flight_enrichments,
+)
 from app.services.ai.enricher import active_enrichment_claim, enrich
 from app.services.ai.provider import LLMClient, default_provider_query
 from app.services.ai.queue import (
@@ -30,6 +35,11 @@ from app.services.ai.translator import translate, translation_allowed
 from app.services.clustering_service import cluster_for_subscribers
 from app.services.enrichment_batch_service import finish_enrichment_batch_item
 from app.services.source_service import article_scope, live_subscription
+from app.services.system_settings_service import (
+    cancel_pending_auto,
+    effective_auto_enrich,
+    global_auto_enrich,
+)
 
 logger = logging.getLogger(__name__)
 RETRIES = {"enrich": ENRICH_RETRIES, "translate": TRANSLATE_RETRIES}
@@ -78,6 +88,9 @@ async def recover_ai_queue_cron(ctx) -> None:
         await db.execute(
             delete(LLMQuotaReservation).where(LLMQuotaReservation.expires_at <= func.now())
         )
+        enabled = await global_auto_enrich(db, lock=True)
+        disabled_modes = ["disabled"] if enabled else ["disabled", "inherit"]
+        await cancel_pending_auto(db, Source.auto_enrich_mode.in_(disabled_modes))
         await db.commit()
         provider = await db.scalar(default_provider_query())
         embeds = []
@@ -91,7 +104,11 @@ async def recover_ai_queue_cron(ctx) -> None:
                     _embeddable_articles()
                     .with_only_columns(Article.id)
                     .where(
-                        or_(Article.embedding.is_not(None), completed_enrichments().exists()),
+                        or_(
+                            Article.embedding.is_not(None),
+                            completed_enrichments().exists(),
+                            ~in_flight_enrichments().exists(),
+                        ),
                         or_(
                             Article.embedding_status == "pending",
                             and_(Article.embedding_status == "processing", ~running.exists()),
@@ -145,6 +162,16 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
     if model is ArticleEnrichment:
         query = query.where(model.retry_id == retry_id)
     async with ctx["sessions"]() as db:
+        # 源策略更新先锁源再清理摘要。认领采用相同顺序，避免写入 JobRun 外键时互等。
+        snapshot = (
+            await db.execute(
+                select(Article, Source.auto_enrich_mode)
+                .join(Source, Source.id == Article.source_id)
+                .where(Article.id == article_id, Source.deleted_at.is_(None))
+                .with_for_update(of=Source, read=True)
+            )
+        ).one_or_none()
+        article, mode = snapshot or (None, None)
         row = await db.scalar(query.with_for_update())
         if row is None or row.status not in {"pending", "processing"}:
             return None
@@ -154,17 +181,29 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
         ):
             return None
 
-        article = await db.scalar(
-            select(Article)
-            .join(Source, Source.id == Article.source_id)
-            .where(
-                Article.id == article_id,
-                Source.deleted_at.is_(None),
-            )
-        )
+        if (
+            isinstance(row, ArticleEnrichment)
+            and row.trigger_mode == "auto"
+            and retry_id is None
+            and article
+        ):
+            if not effective_auto_enrich(await global_auto_enrich(db), mode):
+                await db.delete(row)
+                await db.commit()
+                return None
         allowed = article is not None
         if allowed and isinstance(row, ArticleTranslation):
             allowed = await translation_allowed(db, row)
+        elif allowed and isinstance(row, ArticleEnrichment) and row.trigger_mode == "manual":
+            allowed = (
+                row.requested_by_user_id is not None
+                and await db.scalar(
+                    select(Article.id).where(
+                        Article.id == article.id, article_scope(row.requested_by_user_id)
+                    )
+                )
+                is not None
+            )
         elif allowed and article.owner_user_id:
             allowed = (
                 await db.scalar(
@@ -228,7 +267,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             source_id=article.source_id,
             user_id=(
                 row.requested_by_user_id
-                if isinstance(row, ArticleTranslation)
+                if isinstance(row, ArticleTranslation) or row.trigger_mode == "manual"
                 else article.owner_user_id
             ),
             status="running",
@@ -346,6 +385,17 @@ async def _start_embedding(ctx, article_id: UUID):
             else:
                 value = await embedding_input(db, article)
                 if value is None:
+                    if not await db.scalar(
+                        select(ArticleEnrichment.id)
+                        .where(
+                            ArticleEnrichment.article_id == article.id,
+                            ArticleEnrichment.status.in_(("pending", "processing", "completed")),
+                        )
+                        .limit(1)
+                    ):
+                        article.embedding_status = "skipped"
+                        article.embedding_model = model
+                        await db.commit()
                     return None
                 article.embedding_model = model
 

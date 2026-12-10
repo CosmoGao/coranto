@@ -39,6 +39,7 @@ from app.services.article_service import (
     item_view,
     list_articles,
     request_enrichment_retry,
+    request_manual_enrichment,
     write_states,
 )
 from app.services.clustering_service import cluster_summaries, related_articles
@@ -136,6 +137,10 @@ async def detail(article_id: UUID, identity: ReadArticles, db: DB) -> ArticleDet
         author=article.author,
         language=article.language,
         content_markdown=article.content_markdown,
+        can_generate_enrichment=(
+            identity.auth_type == "session" or "write:articles" in identity.scopes
+        )
+        and (enrichment is None or enrichment.status == "failed"),
         enrichment=(
             enrichment_view(
                 enrichment,
@@ -148,6 +153,22 @@ async def detail(article_id: UUID, identity: ReadArticles, db: DB) -> ArticleDet
         ),
         translation=translation_view(article, lang, translation),
     )
+
+
+@router.post("/{article_id}/enrichment", responses={202: {"model": EnrichmentView}})
+async def generate_enrichment(
+    article_id: UUID, identity: WriteArticles, db: DB, request: Request, response: Response
+) -> EnrichmentView:
+    state = request.app.state
+    result, dispatch = await request_manual_enrichment(
+        db, identity.user, article_id, Quota(state.sessions, state.settings), state.redis
+    )
+    await db.commit()
+    if dispatch:
+        await enqueue_ai(state.redis, "enrich", [(article_id, result.target_lang, result.retry_id)])
+    if result.status != "completed":
+        response.status_code = 202
+    return result
 
 
 @router.post("/{article_id}/enrichment/retry", status_code=202)
