@@ -176,7 +176,9 @@ class Session:
             if self.engine == "agy":
                 return host == "accounts.google.com" and "oauth" in p.path
             if self.engine == "grok_build":
-                return host == "accounts.x.ai" and "oauth" in p.path
+                if self.mode == "oauth":
+                    return host == "auth.x.ai" and p.path == "/oauth2/authorize"
+                return host == "accounts.x.ai" and p.path == "/oauth2/device"
             return (
                 host == self.enterprise
                 or any(

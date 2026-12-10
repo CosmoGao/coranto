@@ -58,11 +58,7 @@ else:
         server.listen()
         port = str(server.getsockname()[1])
         (home / "port").write_text(port)
-        url = (
-            "https://accounts.x.ai/oauth2/authorize"
-            if ipv6
-            else "https://www.codebuddy.cn/login"
-        )
+        url = "https://auth.x.ai/oauth2/authorize" if ipv6 else "https://www.codebuddy.cn/login"
         print(url + "?port=" + port, flush=True)
         conn, _ = server.accept()
         with conn, conn.makefile("rb") as request:
