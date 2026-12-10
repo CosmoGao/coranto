@@ -11,6 +11,7 @@ import pytest
 from app import executor
 from app.adapters import ADAPTER_REGISTRY, Command
 from app.main import app
+from app.output import Output
 
 
 @pytest.fixture
@@ -81,6 +82,21 @@ async def test_internal_contract(client):
     assert {e["version"] for e in response.json()["engines"]} == {"1.2.3"}
     assert (await client.get("/v1/providers/invalid/status?engine=codex")).status_code == 422
     assert (await client.get("/healthz")).json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("format_name", ["snake", "camel", "both"])
+def test_grok_cache_read_and_write_usage(format_name):
+    snake = {
+        "input_tokens": 3,
+        "cache_read_input_tokens": 1,
+        "cache_creation_input_tokens": 4,
+        "output_tokens": 3,
+    }
+    camel = {"inputTokens": 3, "cacheReadTokens": 1, "cacheWriteTokens": 4, "outputTokens": 3}
+    usage = {"snake": snake, "camel": camel, "both": snake | camel}[format_name]
+    output = Output("grok_build")
+    output.parse({"type": "result", "usage": usage})
+    assert output.usage == {"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11}
 
 
 @pytest.mark.parametrize(

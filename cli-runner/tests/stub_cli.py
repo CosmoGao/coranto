@@ -102,7 +102,12 @@ if model == "stream":
                 {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
             )
         )
-        usage = {"inputTokens": 8, "outputTokens": 3}
+        usage = {
+            "inputTokens": 4,
+            "cacheReadTokens": 4,
+            "cacheWriteTokens": 0,
+            "outputTokens": 3,
+        }
     print(
         json.dumps(
             {"event": "result", "result": {"usage": usage}}

@@ -64,6 +64,7 @@ async def verify():
                 if not delta:
                     frame["usage"] = {
                         "prompt_tokens": 8,
+                        "prompt_tokens_details": {"cached_tokens": 4},
                         "completion_tokens": 3,
                         "total_tokens": 11,
                     }

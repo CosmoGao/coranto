@@ -89,15 +89,16 @@ class Output:
         if isinstance(usage, dict):
             prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
             completion = usage.get("completion_tokens", usage.get("output_tokens"))
+            cache_read = usage.get("cache_read_input_tokens")
+            cache_write = usage.get("cache_creation_input_tokens")
             if self.engine == "grok_build":
                 prompt = usage.get("inputTokens", prompt)
                 completion = usage.get("outputTokens", completion)
+                # 普通结果同时包含两套字段名，流式结束帧仅包含驼峰字段。
+                cache_read = usage.get("cacheReadTokens", cache_read)
+                cache_write = usage.get("cacheWriteTokens", cache_write)
             if type(prompt) is int and type(completion) is int and min(prompt, completion) >= 0:
-                prompt += sum(
-                    n
-                    for key in ("cache_read_input_tokens", "cache_creation_input_tokens")
-                    if type(n := usage.get(key)) is int and n >= 0
-                )
+                prompt += sum(n for n in (cache_read, cache_write) if type(n) is int and n >= 0)
                 total = usage.get("total_tokens", prompt + completion)
                 self.usage = (
                     dict(

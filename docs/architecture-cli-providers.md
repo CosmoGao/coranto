@@ -50,7 +50,7 @@ Codex 在同一 Provider 的凭据目录下先执行 `codex login status`。未�
 
 Grok 1.0.106 通过 `--prompt-file` 启动单轮推理。适配器设置 `GROK_SANDBOX=disabled` 和 `--sandbox disabled`，由 runner 的外层容器提供系统隔离。容器以 UID/GID 10001 运行，根文件系统只读，移除全部 capabilities，禁止提权，仅接入 `cli_runner_net`。每次调用使用独立临时目录和 leader socket，镜像无需安装 bubblewrap。
 
-该版本会把单独的 `--tools ""` 当作默认工具集。适配器用第二个 `--tools` 将候选限制到 `todo_write`，再显式排除它和 `search_tool`、`use_tool` 两个工具入口。CI 在断网容器内启动真实 Grok，检查空凭据时执行接口返回 `401 CLI_AUTH_REQUIRED`，并在本地模拟模型端核对普通与流式请求中的工具数均为零。Grok 流式输出中，带 `timestamp_ms` 的 assistant 帧按顺序交付文本分片，结束帧的 `usage.inputTokens`、`usage.outputTokens` 归一化后随 done 事件传入用量审计。
+该版本会把单独的 `--tools ""` 当作默认工具集。适配器用第二个 `--tools` 将候选限制到 `todo_write`，再显式排除它和 `search_tool`、`use_tool` 两个工具入口。CI 在断网容器内启动真实 Grok，检查空凭据时执行接口返回 `401 CLI_AUTH_REQUIRED`，并在本地模拟模型端核对普通与流式请求中的工具数均为零。Grok 流式输出中，带 `timestamp_ms` 的 assistant 帧按顺序交付文本分片，流式结束帧将未缓存输入、缓存读取和缓存写入分别记为 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens`。三者之和作为输入量，与 `outputTokens` 一同传入用量审计。普通结果同时提供下划线和驼峰命名的字段时，每个计数只取一次。
 
 ### 数据绑定、容量与审计
 
