@@ -1,4 +1,3 @@
-import os
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -11,14 +10,7 @@ from app.auth_sessions import AuthSessions, Session
 from app.output import RunnerError
 
 sessions = AuthSessions()
-
-
-def require_configured_token():
-    if not os.getenv("CORANTO_CLI_RUNNER_TOKEN"):
-        raise RunnerError("CLI_RUNNER_UNAVAILABLE")
-
-
-router = APIRouter(prefix="/auth/sessions", dependencies=[Depends(require_configured_token)])
+router = APIRouter(prefix="/auth/sessions")
 
 
 class Start(BaseModel):

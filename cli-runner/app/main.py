@@ -12,8 +12,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute, model_names
-from app.auth_api import require_configured_token, sessions
 from app.auth_api import router as auth_router
+from app.auth_api import sessions
 from app.executor import (
     STATUSES,
     capacity,
@@ -41,8 +41,10 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def authorize(x_cli_runner_token: Annotated[str, Header()] = ""):
-    token = os.getenv("CORANTO_CLI_RUNNER_TOKEN")
-    if token and not hmac.compare_digest(token.encode(), x_cli_runner_token.encode()):
+    token = os.getenv("CORANTO_CLI_RUNNER_TOKEN", "")
+    if not token.strip():
+        raise RunnerError("CLI_RUNNER_UNAVAILABLE")
+    if not hmac.compare_digest(token.encode(), x_cli_runner_token.encode()):
         raise HTTPException(403)
 
 
@@ -117,9 +119,7 @@ async def models(provider_id: UUID, engine: Engine):
     return {"models": list(dict.fromkeys(names))}
 
 
-@router.post(
-    "/providers/{provider_id}/logout", dependencies=[Depends(require_configured_token)]
-)
+@router.post("/providers/{provider_id}/logout")
 async def logout(provider_id: UUID, engine: Engine):
     async with sessions.lock:
         sessions.close_provider(provider_id)

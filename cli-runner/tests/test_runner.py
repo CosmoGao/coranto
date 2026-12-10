@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -76,12 +77,61 @@ async def test_native_calls(engine, client):
 
 
 async def test_internal_contract(client):
-    response = await client.get("/v1/capabilities", headers={"X-CLI-Runner-Token": ""})
-    assert response.status_code == 403
     response = await client.get("/v1/capabilities")
+    assert response.status_code == 200
     assert {e["version"] for e in response.json()["engines"]} == {"1.2.3"}
     assert (await client.get("/v1/providers/invalid/status?engine=codex")).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("configured", "supplied", "status"),
+    [
+        (None, None, 503),
+        ("", "", 503),
+        ("", "fixture", 503),
+        ("   ", "   ", 503),
+        ("fixture", None, 403),
+        ("fixture", "", 403),
+        ("fixture", "incorrect", 403),
+    ],
+)
+async def test_token_required_before_cli_start(
+    client, monkeypatch, configured, supplied, status
+):
+    if configured is None:
+        monkeypatch.delenv("CORANTO_CLI_RUNNER_TOKEN")
+    else:
+        monkeypatch.setenv("CORANTO_CLI_RUNNER_TOKEN", configured)
+    del client.headers["X-CLI-Runner-Token"]
     assert (await client.get("/healthz")).json() == {"status": "ok"}
+    if supplied is not None:
+        client.headers["X-CLI-Runner-Token"] = supplied
+
+    def unexpected_process(*args, **kwargs):
+        pytest.fail("鉴权失败时启动了 CLI")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected_process)
+    binding = {"provider_id": str(uuid4()), "engine": "codex"}
+    provider = f"/v1/providers/{binding['provider_id']}"
+    session = f"/v1/auth/sessions/{uuid4()}"
+    inference = {"engine": "codex", "model": "test", "prompt": "fixture"}
+    for method, path, body in [
+        ("GET", "/v1/capabilities", None),
+        ("GET", provider + "/status", None),
+        ("GET", provider + "/models", None),
+        ("POST", provider + "/execute", inference),
+        ("POST", provider + "/stream", inference),
+        ("POST", provider + "/logout", None),
+        ("POST", "/v1/auth/sessions", binding),
+        ("GET", session + "/events", None),
+        ("POST", session + "/input", {"key": "enter"}),
+        ("POST", session + "/callback", {"callback_url": "http://localhost/"}),
+        ("DELETE", session, None),
+    ]:
+        response = await client.request(method, path, params=binding, json=body)
+        assert response.status_code == status, (method, path)
+        if status == 503:
+            assert response.json() == {"code": "CLI_RUNNER_UNAVAILABLE"}
 
 
 @pytest.mark.parametrize("format_name", ["snake", "camel", "both"])
