@@ -17,6 +17,12 @@ from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
 MAX_BYTES = 8 * 1024 * 1024
 HOMES = Path("/data/cli-homes")
 STATUSES = {
+    "CALLBACK_PORT_NOT_OWNED": 400,
+    "CLI_CALLBACK_FAILED": 502,
+    "CLI_INPUT_REJECTED": 400,
+    "CLI_ALREADY_AUTHENTICATED": 409,
+    "CLI_SESSION_NOT_FOUND": 404,
+    "CLI_RUNNER_UNAVAILABLE": 503,
     "CLI_AUTH_REQUIRED": 401,
     "CLI_BINARY_MISSING": 503,
     "CLI_RUNNER_BUSY": 503,
@@ -182,6 +188,9 @@ async def execute(provider, request, stream):
                 await capture(
                     Command([adapter.binary, *adapter.status_args]), run, env, check=True
                 )
+            if request.engine == "grok_build":
+                # 仅推理读取此标志。登录等子命令会把它误作自定义配置名称。
+                env["GROK_SANDBOX"] = "disabled"
             command = adapter.command(request, run, stream, timeout)
             output = Output(request.engine)
             redact = SecretRedactor()
@@ -250,3 +259,21 @@ async def inspect_binary(adapter):
             return None
         match = re.search(r"\b\d+\.\d+\.\d+(?:[.-][\w.-]+)?", output)
         return match[0] if rc == 0 and match else None
+
+
+async def is_authenticated(engine, run, home, env):
+    adapter = ADAPTER_REGISTRY[engine]
+    if adapter.status_args:
+        rc, output = await capture(Command([adapter.binary, *adapter.status_args]), run, env)
+        authenticated = rc == 0 and not AUTH_ERROR.search(output.encode())
+        if engine == "grok_build":
+            authenticated = authenticated and (home / ".grok/auth.json").is_file()
+    else:
+        directory = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
+        authenticated = any(
+            path.is_file()
+            and path.stat().st_size
+            and not path.with_suffix(".info.logged-out").exists()
+            for path in directory.glob("*.info")
+        )
+    return authenticated

@@ -12,6 +12,7 @@ import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { CLIConnection } from "./CLILoginDrawer";
 import { LLMModelInput } from "./LLMModelInput";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
@@ -445,7 +446,9 @@ export function LLMProviders({ userId }: { userId: string }) {
               <p className="muted">{thinkingSummary(provider.reasoning_thinking_mode, provider.reasoning_reasoning_effort)}</p></div>
             <p>向量 · {provider.embedding_provider_name ?? provider.embedding_model ?? "未配置"}</p>
           </div>
-          <div><p>{provider.provider_type === "cli_native" ? (runner.data?.healthy ? "Runner 可用" : "Runner 未连接") : provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
+          <div>{provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
+            offline={runner.data?.healthy === false} refreshRunner={() => void runner.refetch()}
+            test={() => void testProvider(provider)} probe={probe} /> : <p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>}
             {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
           </div>
           <div>

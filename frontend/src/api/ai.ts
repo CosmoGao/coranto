@@ -64,3 +64,5 @@ export type UsagePage = Page<UsageEntry> & {
   summary: UsageTotals;
   groups: (UsageBucket & UsageTotals & { day: string })[];
 };
+
+export type CLIAuthStatus = { installed: boolean; version: string | null; authenticated: boolean };

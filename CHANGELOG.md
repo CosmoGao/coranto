@@ -2,7 +2,11 @@
 
 本文记录 Coranto（邸报）的用户可见变更，采用 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本按从新到旧排列。
 
-## 未发布
+## 未发布 [Unreleased]
+
+- 管理员可配置 Codex、agy、CodeBuddy 或 Grok Build 原生订阅服务，在网页中完成授权、测试连接和注销。Runner 凭据按服务持久化，向量模型可独立绑定 HTTP 服务。
+- 入库自动 AI 加工支持全局开关和信息源覆盖。文章详情支持按需生成摘要，未加工的文章也可使用原文生成向量。
+- 从 v0.2.4 升级会依次应用 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`。原 HTTP 部署可保持 CLI profile 关闭。启用原生服务时，使用同版本的 Web、Backend/Worker、Runner，配置内部 Token 并备份 `cli_homes`。回退前切回可用 HTTP 服务，按升级前的同一恢复点还原数据、配置和密钥。
 
 ## [v0.2.4](https://github.com/CosmoGao/coranto/releases/tag/v0.2.4) - 2026-12-09
 

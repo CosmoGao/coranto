@@ -286,3 +286,21 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 ```
 
 完整命令、权限、配置及退出码见 [中文 CLI 手册](../cli/README.md) 和 [英文 CLI 手册](../cli/README.en.md)。
+
+## 入库摘要与 CLI 模型服务
+
+以下路径相对于 `/api/v1`。管理员以 `GET/PATCH /admin/system-settings` 读取或更新布尔字段 `auto_enrich_enabled`。源的 `auto_enrich_mode` 支持 `inherit`、`enabled`、`disabled`，源视图返回 `effective_auto_enrich`。有文章写权限且可见该文章的用户可发起 `POST /articles/{id}/enrichment`。排队或正在执行返回 202，已有结果返回 200，个人配额或限流返回 429。
+
+在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。可用 `embedding_provider_id` 绑定独立 HTTP 服务。`GET /admin/cli-runner/capabilities` 返回安装情况。原生推理探针沿用 `POST /admin/llm-providers/{id}/test`。
+
+网页登录路径前缀为 `/admin/llm-providers/{provider_id}/cli-auth`。仅允许管理员浏览器会话，写请求须通过来源检查，带 Authorization 头返回 403。响应使用 `Cache-Control: no-store`。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| GET /status | 返回 installed、version、authenticated |
+| POST /sessions | JSON 对象，可选 mode；默认依引擎选择 device、authorization_code 或 callback，Grok 可选 oauth。201 返回 session_id、provider_id、engine、mode、status、expires_at |
+| GET /sessions/{id}/events | SSE 事件 output、auth_prompt、status、heartbeat，断线携带 Last-Event-ID 续传。终态 authenticated、failed、expired、closed |
+| POST /sessions/{id}/input | 单个 text 或 key。当前登录步骤接受单行文本或 enter、up、down、tab、escape、ctrl_c |
+| POST /sessions/{id}/callback | JSON 字段 callback_url；仅回递给当前会话持有的环回监听器。返回 ok 和 status_code，校验失败返回 400 CALLBACK_PORT_NOT_OWNED |
+| DELETE /sessions/{id} | 终止进程组、回收会话 |
+| POST /logout | 清除该配置的本地凭据、记录时间并返回刷新后的状态 |

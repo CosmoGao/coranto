@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from time import monotonic
 
 import httpx
@@ -10,6 +10,11 @@ from app.core.errors import AppError
 
 MAX_BYTES = 8 * 1024 * 1024
 ERRORS = {
+    "CLI_INPUT_REJECTED": (400, "当前登录步骤不接受此输入。"),
+    "CLI_CALLBACK_FAILED": (502, "登录程序未能接收回调。"),
+    "CALLBACK_PORT_NOT_OWNED": (400, "请粘贴当前登录会话的完整本机回调地址。"),
+    "CLI_ALREADY_AUTHENTICATED": (409, "该服务已登录。"),
+    "CLI_SESSION_NOT_FOUND": (404, "登录会话已结束，请重新连接。"),
     "CLI_RUNNER_DISABLED": (503, "尚未启用 CLI Runner。"),
     "CLI_RUNNER_UNAVAILABLE": (503, "无法连接 CLI Runner，请检查内部服务配置。"),
     "CLI_RUNNER_BUSY": (503, "CLI Runner 正忙，请稍后重试。"),
@@ -34,7 +39,7 @@ class CLIRunnerClient:
         self.cached = None
         self.expires = 0.0
 
-    async def frames(self, path, body=None, *, stream=False):
+    async def frames(self, path, body=None, *, stream=False, method=None):
         if not self.url:
             raise error("CLI_RUNNER_DISABLED")
         timeout = (body or {}).get("timeout_seconds", self.timeout) + 10
@@ -46,7 +51,7 @@ class CLIRunnerClient:
                     trust_env=False, follow_redirects=False, timeout=timeout, headers=headers
                 ) as client,
                 client.stream(
-                    "GET" if body is None else "POST", self.url + path, json=body
+                    method or ("GET" if body is None else "POST"), self.url + path, json=body
                 ) as response,
             ):
                 buffer = bytearray()
@@ -87,9 +92,33 @@ class CLIRunnerClient:
         except (ValueError, RecursionError):
             raise error("CLI_EXECUTION_FAILED") from None
 
-    async def request(self, path, body=None):
-        async with aclosing(self.frames(path, body)) as frames:
+    async def request(self, path, body=None, *, method=None):
+        async with aclosing(self.frames(path, body, method=method)) as frames:
             return await anext(frames)
+
+    @asynccontextmanager
+    async def auth_events(self, path, cursor):
+        if not self.url or not self.token:
+            raise error("CLI_RUNNER_UNAVAILABLE")
+        headers = {
+            "X-CLI-Runner-Token": self.token.get_secret_value(),
+            "Last-Event-ID": str(cursor),
+        }
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(30, connect=5),
+                    trust_env=False,
+                    follow_redirects=False,
+                    headers=headers,
+                ) as client,
+                client.stream("GET", self.url + path) as response,
+            ):
+                if not response.is_success:
+                    raise error(self.frame(await response.aread()).get("code"))
+                yield response.aiter_bytes()
+        except httpx.HTTPError:
+            raise error("CLI_RUNNER_UNAVAILABLE") from None
 
     async def capabilities(self):
         if monotonic() >= self.expires:

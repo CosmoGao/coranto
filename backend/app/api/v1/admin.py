@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 
+from app.api.v1 import cli_auth
 from app.api.v1.oauth import reject_authorization
 from app.core.db import DB
 from app.core.errors import AppError
@@ -137,6 +138,7 @@ async def test_oauth_provider(
 
 
 router.include_router(oauth_router)
+router.include_router(cli_auth.router)
 
 
 def _not_found() -> AppError:

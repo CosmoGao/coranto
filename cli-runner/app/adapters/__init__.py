@@ -28,6 +28,20 @@ class Command:
     final_file: Path | None = None
 
 
+def agy_settings():
+    deny = [
+        "command",
+        "read_file",
+        "write_file",
+        "read_url",
+        "execute_url",
+        "download_url",
+        "mcp",
+        "unsandboxed",
+    ]
+    return {"permissions": {"deny": [f"{tool}(*)" for tool in deny]}}
+
+
 @dataclass(frozen=True)
 class CLIAdapter:
     binary: str
@@ -37,6 +51,28 @@ class CLIAdapter:
     auth_modes: tuple[str, ...]
     status_args: tuple[str, ...] = ()
     logout_args: tuple[str, ...] = ()
+
+    def build_login_command(self, mode: str) -> list[str]:
+        if mode not in self.auth_modes:
+            raise ValueError("不支持该登录方式")
+        if self.binary == "agy":
+            return [
+                "agy",
+                "--sandbox",
+                "--disable-slash-commands",
+                "--settings",
+                json.dumps(agy_settings()),
+            ]
+        if self.binary == "codebuddy":
+            return [
+                "codebuddy",
+                "--permission-mode",
+                "dontAsk",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+            ]
+        return [self.binary, "login", "--oauth" if mode == "oauth" else "--device-auth"]
 
     def prepare_home(self, home: Path) -> dict[str, str]:
         (home / self.config_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,17 +141,6 @@ class Codex(CLIAdapter):
 
 class Agy(CLIAdapter):
     def command(self, request, run, stream, timeout):
-        deny = [
-            "command",
-            "read_file",
-            "write_file",
-            "read_url",
-            "execute_url",
-            "download_url",
-            "mcp",
-            "unsandboxed",
-        ]
-        settings = {"permissions": {"deny": [f"{tool}(*)" for tool in deny]}}
         args = [
             self.binary,
             "--input-format",
@@ -129,7 +154,7 @@ class Agy(CLIAdapter):
             "--print-timeout",
             f"{timeout}s",
             "--settings",
-            file(run, "settings.json", json.dumps(settings)),
+            file(run, "settings.json", json.dumps(agy_settings())),
         ]
         if request.output_schema:
             args.extend(
@@ -174,10 +199,6 @@ class CodeBuddy(CLIAdapter):
 
 
 class Grok(CLIAdapter):
-    def prepare_home(self, home):
-        super().prepare_home(home)
-        return {"GROK_SANDBOX": "disabled"}
-
     def command(self, request, run, stream, timeout):
         args = [
             self.binary,
@@ -246,7 +267,7 @@ ADAPTER_REGISTRY: dict[Engine, CLIAdapter] = {
         "xAI Grok Build",
         ".grok",
         ("grok-build",),
-        ("device",),
+        ("device", "oauth"),
         ("models",),
         ("logout",),
     ),
