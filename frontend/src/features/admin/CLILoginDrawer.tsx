@@ -148,11 +148,17 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
   const queryKey = ["admin", "cli-auth", userId, provider.id, provider.cli_engine];
   const status = useQuery({ queryKey, enabled: !offline, queryFn: ({ signal }) => api<CLIAuthStatus>(path + "/status", { signal }), retry: false });
   const [dialog, setDialog] = useState<"login" | "logout" | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  const focusTarget = useRef<HTMLButtonElement>(null);
+  const loginButton = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  function focusOnClose() {
+    const target = focusTarget.current;
+    return target?.disabled ? target.parentElement?.querySelector<HTMLButtonElement>("button:enabled") ?? null : target;
+  }
   const logout = useMutation({
     mutationFn: () => api<CLIAuthStatus>(path + "/logout", { method: "POST" }),
     onSuccess: (data) => {
+      focusTarget.current = loginButton.current;
       client.setQueryData(queryKey, data); setDialog(null);
       void client.invalidateQueries({ queryKey: ["admin", "llm-providers", userId] });
     },
@@ -163,18 +169,18 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
       info.authenticated ? "已登录" : "未登录"}</Badge>
     {info?.version && <p className="muted">{provider.cli_engine === "grok_build" ? "grok" : provider.cli_engine} {info.version}</p>}
     <div className="llm-actions">
-      <Button variant="secondary" size="compact" disabled={!info?.installed || info.authenticated}
-        onClick={(e) => { opener.current = e.currentTarget; setDialog("login"); }}>网页连接登录</Button>
+      <Button ref={loginButton} variant="secondary" size="compact" disabled={!info?.installed || info.authenticated}
+        onClick={(e) => { focusTarget.current = e.currentTarget; setDialog("login"); }}>网页连接登录</Button>
       <Button variant="text" size="compact" disabled={!info || status.isError}
-        onClick={(e) => { opener.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
+        onClick={(e) => { focusTarget.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
       {(status.isError || offline) && <Button variant="ghost" size="compact" onClick={() => offline ? refreshRunner() : void status.refetch()}>重新检测</Button>}
     </div>
     {dialog === "login" && <CLILoginDrawer provider={provider} path={path} test={test} probe={probe}
-      close={() => setDialog(null)} focusOnClose={() => opener.current?.disabled ? opener.current.parentElement?.querySelector("button:not(:disabled)") ?? null : opener.current}
+      close={() => setDialog(null)} focusOnClose={focusOnClose}
       refresh={() => void status.refetch()} />}
     {dialog === "logout" && <Dialog open title="注销凭据？" description={"将清除「" + provider.name + "」的登录凭据。再次调用模型前需要重新登录。"}
       onOpenChange={(open) => { if (!open && !logout.isPending) setDialog(null); }}
-      focusOnOpen={() => cancel.current} focusOnClose={() => opener.current?.parentElement?.querySelector("button:not(:disabled)") ?? null}>
+      focusOnOpen={() => cancel.current} focusOnClose={focusOnClose}>
       <FormError message={logout.error ? errorMessage(logout.error) : undefined} />
       <div className="form-actions"><Button ref={cancel} variant="secondary" disabled={logout.isPending} onClick={() => setDialog(null)}>取消</Button>
         <Button variant="danger" loading={logout.isPending} loadingLabel="正在注销…" onClick={() => logout.mutate()}>确认注销</Button></div>

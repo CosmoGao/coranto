@@ -127,13 +127,19 @@ test("未登录时可确认清理残留凭据", async ({ page }) => {
   await page.goto("/admin?tab=llm-providers");
   await expect(page.getByText("未登录", { exact: true })).toBeVisible();
   const cleanup = page.getByRole("button", { name: "注销凭据" });
-  await cleanup.click();
   const dialog = page.getByRole("dialog", { name: "注销凭据？" });
-  await dialog.getByRole("button", { name: "取消" }).click();
-  expect(cleanups).toBe(0);
-  await cleanup.click();
+  await cleanup.focus();
+  for (const key of ["Escape", "Enter"]) {
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(dialog).toHaveCount(0);
+    await expect(cleanup).toBeFocused();
+    expect(cleanups).toBe(0);
+  }
+  await page.keyboard.press("Enter");
   await dialog.getByRole("button", { name: "确认注销" }).click();
   await expect(dialog).toHaveCount(0);
   expect(cleanups).toBe(1);
-  await expect(page.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "网页连接登录" })).toBeFocused();
 });
