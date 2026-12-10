@@ -207,8 +207,10 @@ def provider_view(
     )
 
 
-async def get_provider(db: AsyncSession, provider_id: UUID) -> LLMProvider:
-    provider = await db.get(LLMProvider, provider_id)
+async def get_provider(
+    db: AsyncSession, provider_id: UUID, *, for_update: bool = False
+) -> LLMProvider:
+    provider = await db.get(LLMProvider, provider_id, with_for_update=for_update)
     if provider is None:
         raise AppError(404, "NOT_FOUND", "找不到该模型服务。")
     return provider
@@ -371,9 +373,12 @@ async def save_provider(
     return provider
 
 
-async def delete_provider(db: AsyncSession, provider_id: UUID) -> None:
+async def delete_provider(db: AsyncSession, provider_id: UUID, runner: CLIRunnerClient) -> None:
     await db.execute(PROVIDER_LOCK)
-    await db.delete(await get_provider(db, provider_id))
+    provider = await get_provider(db, provider_id, for_update=True)
+    if provider.provider_type == "cli_native":
+        await runner.logout(provider.id, provider.cli_engine)
+    await db.delete(provider)
     await db.commit()
 
 

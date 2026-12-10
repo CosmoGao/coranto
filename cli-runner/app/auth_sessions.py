@@ -368,10 +368,12 @@ class AuthSessions:
         self.sessions = {}
         self.lock = asyncio.Lock()
 
-    def close_provider(self, provider):
+    async def close_provider(self, provider):
         for session in list(self.sessions.values()):
             if session.provider_id == provider:
                 self.remove(session)
+                # 等待监控任务回收正在读取凭据的状态探针子进程。
+                await asyncio.gather(session.task, return_exceptions=True)
 
     def remove(self, session):
         self.sessions.pop(session.id, None)
@@ -386,7 +388,7 @@ class AuthSessions:
         except ValueError:
             raise RunnerError("CLI_INPUT_REJECTED") from None
         async with self.lock:
-            self.close_provider(provider)
+            await self.close_provider(provider)
             if sum(s.state == "active" for s in self.sessions.values()) >= 4:
                 raise RunnerError("CLI_RUNNER_BUSY")
             with ExitStack() as stack:

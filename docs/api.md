@@ -293,6 +293,8 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 
 在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。可用 `embedding_provider_id` 绑定独立 HTTP 服务。`GET /admin/cli-runner/capabilities` 返回安装情况。原生推理探针沿用 `POST /admin/llm-providers/{id}/test`。
 
+`DELETE /admin/llm-providers/{id}` 删除原生 CLI 服务前会终止该服务的登录会话并清除其本地凭据。成功返回 204，历史用量继续保留。Runner 不可用或清理未获确认时返回错误，配置保留，恢复后可重试同一请求。HTTP 服务可独立于 Runner 删除。
+
 网页登录路径前缀为 `/admin/llm-providers/{provider_id}/cli-auth`。仅允许管理员浏览器会话，写请求须通过来源检查，带 Authorization 头返回 403。响应使用 `Cache-Control: no-store`。
 
 | 方法与路径 | 请求与响应 |
