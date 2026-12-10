@@ -12,7 +12,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
@@ -207,10 +207,14 @@ def provider_view(
     )
 
 
-async def get_provider(
-    db: AsyncSession, provider_id: UUID, *, for_update: bool = False
-) -> LLMProvider:
-    provider = await db.get(LLMProvider, provider_id, with_for_update=for_update)
+async def get_provider(db: AsyncSession, provider_id: UUID, *, lock: bool = False) -> LLMProvider:
+    if lock:
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(func.hashtextextended(f"llm-provider:{provider_id}", 0))
+            )
+        )
+    provider = await db.get(LLMProvider, provider_id, populate_existing=lock)
     if provider is None:
         raise AppError(404, "NOT_FOUND", "找不到该模型服务。")
     return provider
@@ -246,8 +250,9 @@ async def save_provider(
     settings: Settings,
     data: LLMProviderCreate | LLMProviderPatch,
     provider_id: UUID | None = None,
+    *,
+    runner: CLIRunnerClient | None = None,
 ) -> LLMProvider:
-    await db.execute(PROVIDER_LOCK)
     clear = isinstance(data, LLMProviderPatch) and data.clear_credentials
     key = read_api_key(data.api_key)
     if clear and key is not None:
@@ -261,9 +266,11 @@ async def save_provider(
     )
     previous_key = None
     previous_url = None
+    previous_engine = None
     if provider_id is not None:
-        provider = await get_provider(db, provider_id)
+        provider = await get_provider(db, provider_id, lock=True)
         previous_url = provider.base_url
+        previous_engine = provider.cli_engine
         try:
             previous_key = saved_api_key(provider, settings)
         except AppError:
@@ -272,11 +279,16 @@ async def save_provider(
                 raise
 
     values = data.model_dump(
-        exclude_unset=True, exclude={"api_key", "clear_credentials", "is_default"}
+        exclude_unset=True,
+        exclude={"api_key", "clear_credentials", "is_default", "embedding_provider_id"},
     )
-    nullable = {"embedding_model", "light_reasoning_effort", "reasoning_reasoning_effort"}
+    nullable = {
+        "cli_engine",
+        "embedding_model",
+        "light_reasoning_effort",
+        "reasoning_reasoning_effort",
+    }
     cli_config = values.pop("cli_config", None)
-    nullable.update({"cli_engine", "embedding_provider_id"})
     for name, value in values.items():
         if value is not None or name in nullable:
             setattr(provider, name, value)
@@ -304,12 +316,6 @@ async def save_provider(
             raise AppError(
                 422, "VALIDATION_ERROR", "请选择 CLI 引擎，并使用独立 HTTP 服务绑定向量模型。"
             )
-        with db.no_autoflush:
-            binding = await resolve_embedding_provider(db, provider)
-        if provider.embedding_provider_id and (
-            provider.embedding_provider_id == provider.id or not binding
-        ):
-            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
         provider.embedding_model = None
         provider.encrypted_api_key = provider.credential_updated_at = None
         provider.cli_config_json = CLIRuntimeConfig.model_validate(
@@ -319,7 +325,7 @@ async def save_provider(
     else:
         if not provider.base_url or data.cli_engine or cli_config or data.embedding_provider_id:
             raise AppError(422, "VALIDATION_ERROR", "请填写 HTTP 服务地址并检查接入类型。")
-        provider.cli_engine = provider.embedding_provider_id = None
+        provider.cli_engine = None
         provider.cli_config_json = {}
         url = normalize_base_url(http, provider.base_url)
     if (
@@ -345,9 +351,30 @@ async def save_provider(
     ):
         raise AppError(422, "VALIDATION_ERROR", "请检查模型配置，并将凭据填写在 API Key 字段。")
     provider.base_url = url
+    if data.is_default is True and not provider.is_enabled:
+        raise AppError(422, "VALIDATION_ERROR", "默认模型服务必须处于启用状态。")
+
+    if previous_engine and provider.provider_type == "openai_compatible":
+        await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
+
+    # 仅在写入阶段串行处理跨服务的默认项和向量绑定。等待 Runner 时只持有目标配置锁。
+    with db.no_autoflush:
+        await db.execute(PROVIDER_LOCK)
+        if provider_id is not None:
+            # 其他服务可能在清理期间被设为默认或被删除（外键 ON DELETE SET NULL）。
+            await db.refresh(provider, ["is_default", "embedding_provider_id"])
+    if provider.provider_type == "cli_native":
+        if "embedding_provider_id" in data.model_fields_set:
+            provider.embedding_provider_id = data.embedding_provider_id
+        with db.no_autoflush:
+            binding = await resolve_embedding_provider(db, provider)
+        if provider.embedding_provider_id and (
+            provider.embedding_provider_id == provider.id or not binding
+        ):
+            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
+    else:
+        provider.embedding_provider_id = None
     if data.is_default is True:
-        if not provider.is_enabled:
-            raise AppError(422, "VALIDATION_ERROR", "默认模型服务必须处于启用状态。")
         await db.execute(
             update(LLMProvider)
             .where(LLMProvider.id != provider.id, LLMProvider.is_default)
@@ -374,10 +401,10 @@ async def save_provider(
 
 
 async def delete_provider(db: AsyncSession, provider_id: UUID, runner: CLIRunnerClient) -> None:
-    await db.execute(PROVIDER_LOCK)
-    provider = await get_provider(db, provider_id, for_update=True)
+    provider = await get_provider(db, provider_id, lock=True)
     if provider.provider_type == "cli_native":
         await runner.logout(provider.id, provider.cli_engine)
+    await db.execute(PROVIDER_LOCK)
     await db.delete(provider)
     await db.commit()
 

@@ -132,3 +132,52 @@ async def test_delete_closes_active_login_and_serializes_new_login(
         with pytest.raises(AppError) as ended:
             await runner.request(f"/v1/auth/sessions/{session}?{binding}", method="DELETE")
         assert ended.value.code == "CLI_SESSION_NOT_FOUND"
+
+
+@pytest.mark.parametrize("cli_runner_url", ["auth_stub.py"], indirect=True)
+@pytest.mark.parametrize("authenticated", [False, True], ids=["signing-in", "signed-in"])
+async def test_switch_to_http_retries_with_original_cli(
+    new_client, runner, cli_runner_url, tmp_path, unused_tcp_port, authenticated
+):
+    async with new_client() as admin:
+        assert (await setup(admin)).status_code == 201
+        target, session = await start_login(admin, "切换服务", "codex")
+        path = f"{PROVIDERS}/{target}"
+        home = tmp_path / "homes" / target
+        if authenticated:
+            (home / "approve").touch()
+            async with asyncio.timeout(8):
+                events = await admin.get(f"{path}/cli-auth/sessions/{session}/events")
+            assert '"authenticated"' in events.text
+
+        original = (await admin.get(path)).json()
+        http = {"provider_type": "openai_compatible", "base_url": "https://fixture.example/v1"}
+        runner.url = f"http://127.0.0.1:{unused_tcp_port}"
+        failed = await admin.patch(path, json=http)
+        assert failed.status_code == 503
+        assert failed.json()["error"]["code"] == "CLI_RUNNER_UNAVAILABLE"
+        assert (await admin.get(path)).json() == original
+        assert home.is_dir()
+
+        runner.url = cli_runner_url
+        assert (await admin.get(path + "/cli-auth/status")).json()["authenticated"] == authenticated
+        # 临时 HOME 中模拟配置文件损坏，让在线 Runner 的目录清理返回失败。
+        config = home / ".codex/config.toml"
+        config.unlink()
+        config.mkdir()
+        failed = await admin.patch(path, json=http)
+        assert failed.status_code == 502 and failed.json()["error"]["code"] == "CLI_CLEANUP_FAILED"
+        assert (await admin.get(path)).json() == original
+        config.rmdir()
+        converted = await admin.patch(path, json=http)
+        assert converted.status_code == 200
+        assert converted.json()["provider_type"] == "openai_compatible"
+        assert converted.json()["cli_engine"] is None
+        assert not home.exists()
+        with pytest.raises(AppError) as ended:
+            await runner.request(
+                f"/v1/auth/sessions/{session}?provider_id={target}&engine=codex", method="DELETE"
+            )
+        assert ended.value.code == "CLI_SESSION_NOT_FOUND"
+        runner.url = ""
+        assert (await admin.delete(path)).status_code == 204

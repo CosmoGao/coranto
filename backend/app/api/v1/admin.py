@@ -447,7 +447,10 @@ async def update_llm_provider(
     db: DB,
 ) -> LLMProviderView:
     return await model_view(
-        db, await llm.save_provider(db, request.app.state.settings, data, provider_id)
+        db,
+        await llm.save_provider(
+            db, request.app.state.settings, data, provider_id, runner=request.app.state.cli_runner
+        ),
     )
 
 

@@ -18,8 +18,8 @@ router = APIRouter(
 )
 
 
-async def get_cli_provider(db: DB, provider_id: UUID, *, for_update: bool = False):
-    provider = await get_provider(db, provider_id, for_update=for_update)
+async def get_cli_provider(db: DB, provider_id: UUID, *, lock: bool = False):
+    provider = await get_provider(db, provider_id, lock=lock)
     if provider.provider_type != "cli_native" or not provider.cli_engine:
         raise AppError(422, "CLI_PROVIDER_REQUIRED", "请选择原生 CLI 模型服务。")
     return provider
@@ -36,8 +36,8 @@ Provider = Annotated[LLMProvider, Depends(cli_provider)]
 
 
 async def locked_cli_provider(provider_id: UUID, _identity: Admin, db: DB):
-    # 登录与注销持有该行直到 Runner 响应，避免与删除交错后重新生成凭据。
-    return await get_cli_provider(db, provider_id, for_update=True)
+    # 登录与注销持有目标配置锁直到 Runner 响应，避免与类型切换或删除交错。
+    return await get_cli_provider(db, provider_id, lock=True)
 
 
 LockedProvider = Annotated[LLMProvider, Depends(locked_cli_provider)]

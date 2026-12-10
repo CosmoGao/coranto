@@ -104,7 +104,7 @@ Before upgrading from v0.2.4, follow the backup procedure below. The backend app
 3. Open the web sign-in drawer and start a session. Codex and Grok display a device code. For agy, select the login method and paste the authorization code. For CodeBuddy, select the site and paste the complete localhost callback URL from your browser. Grok also offers callback mode. The drawer updates the login status and offers a native inference probe. Use the sign-out confirmation on the provider card to clear local credentials, including invalid credentials when the card shows you are signed out. The browser uses SSE and POST through the HTTPS proxy. SSH access is unnecessary.
 4. To generate summaries on demand, turn off automatic AI enrichment on the same admin page. Enable individual sources to keep them on the automatic list. Readers can open other new articles immediately and generate a summary from the article detail using their own quota.
 
-When you delete a native CLI provider, the runner first ends its sign-in sessions and clears its local credentials. If the runner is offline or cleanup fails, the provider stays on the admin page. Resolve the error and retry deletion from the same card. Historical usage remains available.
+When you delete a native CLI provider or switch it to HTTP on its card, the runner first ends its sign-in sessions and clears its local credentials. If the runner is offline or cleanup fails, the original CLI configuration stays on the admin page. Resolve the error and retry from the same card. Historical usage remains available.
 
 ## Deploy a Portainer Stack
 
