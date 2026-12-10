@@ -45,7 +45,7 @@ def clean(value):
 
 AUTH_ERROR = re.compile(
     rb"authentication required|authentication failed or timed out|"
-    rb"not authenticated|not logged in|please (?:log|sign) in|unauthorized",
+    rb"not authenticated|not (?:logged|signed) in|please (?:log|sign) in|unauthorized",
     re.I,
 )
 

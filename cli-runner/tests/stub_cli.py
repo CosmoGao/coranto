@@ -25,7 +25,8 @@ if args == ["login", "status"] or args == ["logout"]:
 (home / "last-run").write_text(str(run))
 model = args[args.index("--model") + 1]
 if model == "unauth":
-    sys.stderr.write("Authentication required. sk-fixture-never-returned")
+    diagnostic = "Error: Not signed in." if engine == "grok" else "Authentication required."
+    sys.stderr.write(f"{diagnostic} sk-fixture-never-returned")
     sys.stderr.flush()
     time.sleep(60)
 
@@ -48,7 +49,17 @@ else:
     assert args[args.index("--permission-mode") + 1] == "dontAsk"
     if engine == "grok":
         assert "-p" not in args
-        assert "--disable-web-search" in args and "--no-subagents" in args
+        assert [args[i + 1] for i, arg in enumerate(args) if arg == "--tools"] == [
+            "",
+            "todo_write",
+        ]
+        assert args[args.index("--disallowed-tools") + 1] == "todo_write,search_tool,use_tool"
+        assert {"--disable-web-search", "--no-memory", "--no-subagents", "--no-plan"} <= set(
+            args
+        )
+        assert os.environ["GROK_SANDBOX"] == args[args.index("--sandbox") + 1] == "disabled"
+        assert Path(args[args.index("--cwd") + 1]) == run
+        assert Path(args[args.index("--leader-socket") + 1]) == run / "leader.sock"
         assert args[args.index("--reasoning-effort") + 1] == "high"
     else:
         assert os.environ["CODEBUDDY_IS_SANDBOX"] == "1"

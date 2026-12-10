@@ -176,7 +176,7 @@ class CodeBuddy(CLIAdapter):
 class Grok(CLIAdapter):
     def prepare_home(self, home):
         super().prepare_home(home)
-        return {"GROK_SANDBOX": "enabled"}
+        return {"GROK_SANDBOX": "disabled"}
 
     def command(self, request, run, stream, timeout):
         args = [
@@ -191,6 +191,11 @@ class Grok(CLIAdapter):
             "1",
             "--tools",
             "",
+            # 1.0.106 忽略空名单。先限定一个工具，再连同默认工具发现入口一起排除。
+            "--tools",
+            "todo_write",
+            "--disallowed-tools",
+            "todo_write,search_tool,use_tool",
             "--disable-web-search",
             "--no-memory",
             "--no-subagents",
@@ -198,7 +203,7 @@ class Grok(CLIAdapter):
             "--permission-mode",
             "dontAsk",
             "--sandbox",
-            "enabled",
+            "disabled",
             "--cwd",
             str(run),
             "--leader-socket",
