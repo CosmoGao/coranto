@@ -235,9 +235,12 @@ def _enrichment_summary(
     row: ArticleEnrichment, owner_user_id: UUID | None, user: User, *, can_write: bool
 ) -> EnrichmentSummary:
     failed = row.status == "failed"
+    retry_scope = enrichment_billed_scope(owner_user_id)
+    billed_scope = "user" if row.trigger_mode == "manual" else retry_scope
     return EnrichmentSummary(
         status=row.status,
-        billed_scope=enrichment_billed_scope(owner_user_id),
+        billed_scope=billed_scope,
+        retry_billed_scope=retry_scope if failed and billed_scope != retry_scope else None,
         failure_version=(row.retry_id or row.id) if failed else None,
         can_retry=failed and can_write and _can_retry_enrichment(owner_user_id, user),
     )
@@ -250,12 +253,8 @@ def enrichment_view(
     retry_in_progress = row.retry_id is not None and row.status in {"pending", "processing"}
     message = row.error_message or "摘要加工失败。"
     summary = _enrichment_summary(row, owner_user_id, user, can_write=can_write)
-    retry_scope = summary.billed_scope if failed else None
-    if row.trigger_mode == "manual":
-        summary.billed_scope = "user"
     return EnrichmentView(
         **summary.model_dump(),
-        retry_billed_scope=retry_scope,
         target_lang=row.target_lang,
         title_translated=row.title_translated,
         one_liner=row.one_liner,

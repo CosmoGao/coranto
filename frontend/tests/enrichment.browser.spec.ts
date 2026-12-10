@@ -6,7 +6,7 @@ import { FIXTURE_SOURCE, FIXTURE_USER, SOURCE_ID, TIME } from "./fixtures/drift"
 const articleId = "019abc01-2022-7123-a123-444455556666";
 const pages = <T,>(items: T[]) => ({ items, total: items.length, page: 1, page_size: 20, has_next: false });
 
-async function fixtures(page: Page) {
+async function fixtures(page: Page, failedSharedSummary = false) {
   const state = { enabled: true, mode: "inherit" as AutoEnrichMode, generated: false };
   const source = () => ({ ...FIXTURE_SOURCE, source_type: "rss", active_alert: null, drift_state: "none",
     feed_url: "https://example.test/feed", auto_enrich_mode: state.mode, job_runs: [],
@@ -19,6 +19,10 @@ async function fixtures(page: Page) {
     title_translated: null, one_liner: state.generated ? "本周测量结果已经复核。" : null,
     importance_score: null, published_at: TIME, fetched_at: TIME, tags: [], language: "zh-CN",
     can_generate_enrichment: !state.generated, enrichment: state.generated ? summary : null,
+    enrichment_summary: failedSharedSummary ? {
+      status: "failed", billed_scope: "user", retry_billed_scope: "system_shared",
+      failure_version: "019abc01-2022-7123-a123-444455556667", can_retry: true,
+    } : null,
     content_markdown: "观测组完成了本周各观测站的测量记录复核。", original_url: "https://example.test/news",
     state: { is_read: true, is_starred: false }, translation: { status: "already_target_language", target_lang: "zh-CN", segments_json: [] },
   });
@@ -68,6 +72,16 @@ async function inspect(page: Page, info: TestInfo, selector: string, name: strin
 }
 
 test.describe.configure({ mode: "parallel" });
+
+test("共享文章的按需摘要失败后，管理员补跑确认使用共享预算", async ({ page }) => {
+  await fixtures(page, true);
+  await page.goto("/reader");
+  await page.getByRole("checkbox", { name: "选择 本周轨道观测" }).check();
+  await page.getByRole("button", { name: "补跑所选摘要" }).click();
+  const dialog = page.getByRole("dialog", { name: "补跑所选摘要" });
+  await expect(dialog.getByText("共享预算 1 篇")).toBeVisible();
+  await expect(dialog.getByText("个人配额 0 篇")).toBeVisible();
+});
 
 for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 720]]) {
   test.describe(`${width}×${height}`, () => {

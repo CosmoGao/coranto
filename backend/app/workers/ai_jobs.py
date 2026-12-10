@@ -130,7 +130,9 @@ async def recover_ai_queue_cron(ctx) -> None:
             if model is ArticleEnrichment:
                 query = query.add_columns(model.retry_id)
                 if provider is None:
-                    query = query.where(model.retry_id.is_not(None))
+                    query = query.where(
+                        or_(model.retry_id.is_not(None), model.status == "processing")
+                    )
             expired = datetime.now(UTC) - timedelta(seconds=TIMEOUTS[kind] + 15)
             due[kind] = (
                 (
@@ -181,6 +183,11 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
         ):
             return None
 
+        await db.execute(
+            update(JobRun)
+            .where(JobRun.idempotency_key == job_id, JobRun.status == "running")
+            .values(status="skipped", finished_at=now, error_code="INTERRUPTED")
+        )
         if (
             isinstance(row, ArticleEnrichment)
             and row.trigger_mode == "auto"
@@ -246,16 +253,10 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
                     reason_code=row.error_code,
                     reason_message=row.error_message,
                 )
-                await db.commit()
+            else:
+                row.status = "pending"
+            await db.commit()
             return None
-        await db.execute(
-            update(JobRun)
-            .where(
-                JobRun.idempotency_key == job_id,
-                JobRun.status == "running",
-            )
-            .values(status="skipped", finished_at=now, error_code="INTERRUPTED")
-        )
         row.status = "processing"
         row.updated_at = now
         if retry_id is None:

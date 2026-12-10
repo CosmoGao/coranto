@@ -40,11 +40,11 @@ type EnrichmentBilledScope = "user" | "system_shared";
 export type EnrichmentSummary = {
   status: WorkStatus;
   billed_scope: EnrichmentBilledScope;
+  retry_billed_scope?: EnrichmentBilledScope | null;
   failure_version: string | null;
   can_retry: boolean;
 };
-export type Enrichment = EnrichmentSummary & {
-  retry_billed_scope?: EnrichmentBilledScope | null;
+export type Enrichment = EnrichmentSummary & Pick<Article, "title_translated" | "one_liner" | "importance_score"> & {
   target_lang: string;
   key_points: string[];
   suggested_tags: string[];

@@ -101,6 +101,12 @@ async def test_disabled_ingest_embeds_and_manual_generation_bills_subscriber(
             failed_view["billed_scope"] == "user"
             and failed_view["retry_billed_scope"] == "system_shared"
         )
+        items = (await member.get(ARTICLES, params={"enrichment_status": "failed"})).json()["items"]
+        summary = next(
+            item["enrichment_summary"] for item in items if item["id"] == str(record.article_id)
+        )
+        assert summary["billed_scope"] == "user"
+        assert summary["retry_billed_scope"] == "system_shared" and not summary["can_retry"]
 
 
 async def test_source_overrides_and_subscription_permissions(

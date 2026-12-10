@@ -71,7 +71,14 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
     mutationFn: (version?: string) => version ? retryArticleEnrichment(article.id, version) : generateArticleEnrichment(article.id),
     onSuccess: async (enrichment) => {
       await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData<ArticleDetail>(queryKey, (current) => current && { ...current, enrichment, can_generate_enrichment: false });
+      client.setQueryData<ArticleDetail>(queryKey, (current) => current && {
+        ...current, enrichment, can_generate_enrichment: false,
+        ...(enrichment.status === "completed" && {
+          title_translated: enrichment.title_translated,
+          one_liner: enrichment.one_liner,
+          importance_score: enrichment.importance_score,
+        }),
+      });
     },
     onError: () => { void client.invalidateQueries({ queryKey, exact: true }); },
   });

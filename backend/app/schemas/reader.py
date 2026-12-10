@@ -134,12 +134,16 @@ class ArticleSearchQuery(ArticleFilter):
 class EnrichmentSummary(BaseModel):
     status: EnrichmentStatus
     billed_scope: EnrichmentBilledScope
+    retry_billed_scope: EnrichmentBilledScope | None = Field(
+        default=None,
+        exclude_if=lambda scope: scope is None,
+        description="补跑预算与当前摘要的计费归属不同时返回。",
+    )
     failure_version: UUID | None
     can_retry: bool
 
 
 class EnrichmentView(EnrichmentSummary):
-    retry_billed_scope: EnrichmentBilledScope | None = None
     model_config = ConfigDict(from_attributes=True)
 
     target_lang: str
