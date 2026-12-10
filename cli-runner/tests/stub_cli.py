@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+engine = Path(sys.argv[0]).name
+args = sys.argv[1:]
+home = Path(os.environ["HOME"])
+run = Path.cwd()
+assert run == Path(os.environ["TMPDIR"])
+assert not {"CORANTO_CLI_RUNNER_TOKEN", "DISPLAY", "DATABASE_URL"}.intersection(os.environ)
+assert home.stat().st_mode & 0o777 == 0o700
+
+if args == ["--version"]:
+    print("fixture 1.2.3")
+    sys.exit()
+if args == ["models"]:
+    print("fixture-model")
+    sys.exit()
+if args == ["login", "status"] or args == ["logout"]:
+    sys.exit()
+
+(home / "last-run").write_text(str(run))
+model = args[args.index("--model") + 1]
+if model == "unauth":
+    sys.stderr.write("Authentication required. sk-fixture-never-returned")
+    sys.stderr.flush()
+    time.sleep(60)
+
+assert run.stat().st_mode & 0o777 == 0o700
+if engine == "codex":
+    assert args[0] == "exec" and args[-1] == "-"
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert "shell_tool" in args and 'model_reasoning_effort="high"' in args
+    assert Path(os.environ["CODEX_HOME"], "config.toml").is_file()
+elif engine == "agy":
+    assert "--sandbox" in args and "--disable-slash-commands" in args
+    settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+    assert "command(*)" in settings["permissions"]["deny"]
+    assert args[args.index("--effort") + 1] == "high"
+else:
+    assert args[args.index("--max-turns") + 1] == "1"
+    assert args[args.index("--tools") + 1] == ""
+    assert args[args.index("--permission-mode") + 1] == "dontAsk"
+    if engine == "grok":
+        assert "--disable-web-search" in args and "--no-subagents" in args
+        assert args[args.index("--reasoning-effort") + 1] == "high"
+    else:
+        assert os.environ["CODEBUDDY_IS_SANDBOX"] == "1"
+prompt = (
+    Path(args[args.index("--prompt-file") + 1]).read_text()
+    if engine == "grok"
+    else sys.stdin.read()
+)
+assert "fixture prompt" in prompt or (model == "probe" and "Reply with OK" in prompt)
+usage = {"input_tokens": 8, "output_tokens": 2}
+answer = {"answer": "ok"}
+if model == "repair" and "请重新生成" not in prompt:
+    answer = {}
+if model == "stream":
+    for part in ["one ", "sk-fixt", "ure two"]:
+        if engine == "agy":
+            frame = {
+                "event": "step_update",
+                "step_update": {"step_type": "agent_response", "text_delta": part},
+            }
+        elif engine == "codex":
+            frame = {"type": "item.delta", "delta": part}
+        else:
+            frame = {"type": "stream_event", "event": {"delta": {"text": part}}}
+        print(json.dumps(frame), flush=True)
+    print(
+        json.dumps(
+            {"event": "result", "result": {"usage": usage}}
+            if engine == "agy"
+            else {"type": "result", "usage": usage}
+        )
+    )
+elif engine == "codex":
+    Path(args[args.index("-o") + 1]).write_text(json.dumps(answer))
+    print(json.dumps({"type": "turn.completed", "usage": usage}))
+elif engine == "grok":
+    print(json.dumps({"text": json.dumps(answer), "stopReason": "end_turn", "usage": usage}))
+else:
+    print(json.dumps({"structured_output": answer, "usage": usage}))

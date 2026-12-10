@@ -16,7 +16,7 @@ const TASKS: Record<UsageTask, string> = {
   embed: "文章向量化",
 };
 const TIERS = { light: "轻量", reasoning: "推理", embedding: "向量模型" };
-const STATUSES = { ok: "成功", error: "失败", quota_blocked: "配额拦截" };
+const STATUSES = { running: "调用中", ok: "成功", error: "失败", quota_blocked: "配额拦截" };
 const SCOPES = [{ value: "all", label: "全部归属" }, { value: "user", label: "个人用量" }, { value: "system_shared", label: "共享加工" }];
 const EMPTY = { user_id: "all", billed_scope: "all", task_type: "all", model_tier: "all", date_from: "", date_to: "" };
 const number = new Intl.NumberFormat("zh-CN");

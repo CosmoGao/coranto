@@ -10,7 +10,7 @@ from app.models.reader import ArticleEnrichment
 from app.models.sources import Article, Source, Subscription
 from app.schemas.accounts import InputModel, Language
 from app.services.ai.language import locale_key, same_language
-from app.services.ai.provider import LLMClient, json_text
+from app.services.ai.provider import LLMClient, json_text, resolve_embedding_provider
 from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.ai.translator import prepare_translation
@@ -180,7 +180,7 @@ async def enrich(
                         raise
                     continue
                 may_translate = False
-        if client.provider.embedding_model:
+        if await resolve_embedding_provider(db, client.provider):
             dispatch_embedding = stored.embedding_status in {"pending", "skipped"}
         else:
             await db.execute(

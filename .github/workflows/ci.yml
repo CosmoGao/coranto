@@ -89,6 +89,21 @@ jobs:
       - run: uv run --locked playwright install --with-deps --only-shell chromium
       - run: uv run --locked pytest -v
 
+  cli-runner-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli-runner
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.7"
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked pytest -v
+
   cli-ci:
     runs-on: ubuntu-latest
     defaults:
@@ -121,6 +136,14 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
+      - name: 在 Chromium 验证 CLI 管理表单
+        run: |
+          npx playwright install --with-deps chromium --only-shell
+          node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest
@@ -163,17 +186,29 @@ jobs:
 
           expected_networks = {
               "postgres": {"internal"}, "redis": {"internal"}, "web": {"internal"},
-              "backend": {"internal", "sandbox_net"}, "worker": {"internal", "sandbox_net"},
-              "sandbox": {"sandbox_net"},
+              "backend": {"internal", "sandbox_net", "cli_runner_net"}, "worker": {"internal", "sandbox_net", "cli_runner_net"},
+              "sandbox": {"sandbox_net"}, "cli-runner": {"cli_runner_net"},
           }
           for override in ([], ["-f", "docker-compose.build.yml"], ["-f", "docker-compose.dev.yml"]):
               config = subprocess.check_output([
                   "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
-                  *override, "config", "--format", "json",
+                  *override, "--profile", "cli", "config", "--format", "json",
               ])
               services = json.loads(config)["services"]
               for name, networks in expected_networks.items():
                   assert set(services[name]["networks"]) == networks, name
+              runner = services["cli-runner"]
+              assert runner["profiles"] == ["cli"]
+              assert set(runner["environment"]) == {"TZ", "CORANTO_CLI_RUNNER_TOKEN",
+                  "CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS"}
+              assert runner["user"] == "10001:10001" and runner["read_only"] and runner["init"]
+              assert runner["cap_drop"] == ["ALL"] and "no-new-privileges:true" in runner["security_opt"]
+              assert not runner.get("ports") and not runner.get("secrets")
+              assert [(v["type"], v["source"], v["target"]) for v in runner["volumes"]] == [
+                  ("volume", "cli_homes", "/data/cli-homes")]
+              assert float(runner["cpus"]) == 2 and int(runner["mem_limit"]) == 2 * 1024 ** 3
+              assert runner["pids_limit"] == 512 and runner["tmpfs"] == ["/tmp:rw,nosuid,nodev,size=512m"]
+              assert all("cli-runner" not in services[n].get("depends_on", {}) for n in ("backend", "worker"))
               sandbox = services["sandbox"]
               assert set(sandbox["environment"]) == {
                   "CORANTO_SANDBOX_TOKEN", "CORANTO_SANDBOX_MAX_CONCURRENCY", "TZ",
@@ -189,13 +224,23 @@ jobs:
               }
               assert all("sandbox" not in services[name].get("depends_on", {}) for name in ("backend", "worker"))
           PY
-      - name: 构建并验证三镜像
+      - name: 构建并验证四个镜像
         shell: bash
         run: |
           commit=$(git rev-parse HEAD)
           docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-backend ./backend
           docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -f frontend/Dockerfile -t coranto-web .
           docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-sandbox ./sandbox
+          docker build --build-arg CORANTO_VERSION=ci --build-arg "CORANTO_COMMIT=$commit" -t coranto-cli-runner ./cli-runner
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true --network none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m coranto-cli-runner sh -ec '
+              test "$(id -u):$(id -g)" = 10001:10001
+              test "$(stat -c %a /app/buildinfo.json)" = 444
+              for cli in codex agy codebuddy grok; do "$cli" --version; done'
+          docker run --rm --read-only --network none coranto-cli-runner python -c '
+          import json, sys
+          assert json.load(open("/app/buildinfo.json")) == {"version": "ci", "commit": sys.argv[1]}
+          ' "$commit"
           docker run --rm coranto-backend python -c '
           import sys
           from app.core.buildinfo import BUILD_INFO_PATH, BuildInfo, get_build_info
@@ -236,7 +281,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && !github.event.deleted
-    needs: [frontend-standard-check, backend-ci, frontend-ci, sandbox-ci, cli-ci, docker-check]
+    needs: [frontend-standard-check, backend-ci, frontend-ci, sandbox-ci, cli-runner-ci, cli-ci, docker-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -270,7 +315,7 @@ jobs:
 
           {
             printf 'publish=true\nis_release=%s\nversion=%s\ncommit=%s\n' "$is_release" "$version" "$commit"
-            for image in backend web sandbox; do
+            for image in backend web sandbox cli-runner; do
               printf '%s_tags<<EOF\n' "$image"
               printf "ghcr.io/cosmogao/coranto-$image:%s\n" "${tags[@]}"
               printf 'EOF\n'
@@ -341,6 +386,24 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=coranto-sandbox
           cache-to: type=gha,scope=coranto-sandbox,mode=max
+      - name: 发布 CLI Runner 镜像
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./cli-runner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs['cli-runner_tags'] }}
+          build-args: |
+            CORANTO_VERSION=${{ steps.version.outputs.version }}
+            CORANTO_COMMIT=${{ steps.version.outputs.commit }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=coranto-cli-runner
+          cache-to: type=gha,scope=coranto-cli-runner,mode=max
       - name: 创建 GitHub Release
         if: steps.version.outputs.is_release == 'true'
         shell: bash

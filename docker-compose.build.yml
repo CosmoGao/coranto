@@ -18,3 +18,7 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-coranto}-sandbox:local
     build:
       context: ./sandbox
+  cli-runner:
+    image: ${COMPOSE_PROJECT_NAME:-coranto}-cli-runner:local
+    build:
+      context: ./cli-runner

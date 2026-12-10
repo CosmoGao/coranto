@@ -14,7 +14,7 @@ from app.schemas.reader import (
     ArticleSearchQuery,
     ArticleSearchResult,
 )
-from app.services.ai.provider import LLMClient, default_provider_query
+from app.services.ai.provider import LLMClient, default_provider_query, resolve_embedding_provider
 from app.services.ai.quota import Quota
 from app.services.article_service import (
     _filtered,
@@ -52,7 +52,7 @@ async def _semantic_candidates(
     settings: Settings,
     quota: Quota,
 ) -> dict[UUID, float]:
-    provider = await db.scalar(default_provider_query())
+    provider = await resolve_embedding_provider(db, await db.scalar(default_provider_query()))
     if provider is None or not provider.embedding_model:
         raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未配置向量模型。")
     # 查询向量期间释放读取连接，模型配额服务通过自己的事务记账。

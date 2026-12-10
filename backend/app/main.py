@@ -32,6 +32,7 @@ from app.core.errors import AppError, add_error_handlers, error_response
 from app.core.logging import configure_logging
 from app.core.redis import make_redis
 from app.core.security import bearer_value, check_origin, hash_password
+from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ingest.sandbox_client import SandboxClient
 from app.services.mcp_server import MCP_PATH, VERSION_HEADER, MCPServer
 
@@ -63,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.cli_runner = CLIRunnerClient(settings)
     app.state.sandbox = SandboxClient(settings)
     app.state.engine = make_engine(settings)
     app.state.redis = make_redis(settings)

@@ -1,0 +1,253 @@
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Engine = Literal["codex", "agy", "codebuddy", "grok_build"]
+
+
+class Execute(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    engine: Engine
+    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+    prompt: str = Field(max_length=2000000)
+    system: str = Field(default="", max_length=200000)
+    output_schema: dict | None = None
+    effort: Literal["none", "low", "medium", "high"] | None = None
+    max_concurrency: int = Field(default=1, ge=1, le=8)
+    timeout_seconds: int | None = Field(default=None, ge=30, le=600)
+
+
+@dataclass(frozen=True)
+class Command:
+    argv: list[str]
+    stdin: str = ""
+    final_file: Path | None = None
+
+
+@dataclass(frozen=True)
+class CLIAdapter:
+    binary: str
+    display_name: str
+    config_dir: str
+    models: tuple[str, ...]
+    auth_modes: tuple[str, ...]
+    status_args: tuple[str, ...] = ()
+    logout_args: tuple[str, ...] = ()
+
+    def prepare_home(self, home: Path) -> dict[str, str]:
+        (home / self.config_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+        return {}
+
+    def command(self, request: Execute, run: Path, stream: bool, timeout: int) -> Command:
+        raise NotImplementedError
+
+
+def file(run: Path, name: str, value: str) -> str:
+    target = run / name
+    target.write_text(value)
+    return str(target)
+
+
+def combined(request: Execute) -> str:
+    return "\n\n".join(filter(None, (request.system, request.prompt)))
+
+
+class Codex(CLIAdapter):
+    def prepare_home(self, home):
+        super().prepare_home(home)
+        config = home / self.config_dir
+        (config / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        return {"CODEX_HOME": str(config)}
+
+    def command(self, request, run, stream, timeout):
+        args = [
+            self.binary,
+            "exec",
+            "--model",
+            request.model,
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--color",
+            "never",
+            "--json",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "-C",
+            str(run),
+            "-c",
+            'cli_auth_credentials_store="file"',
+            "-c",
+            'approval_policy="never"',
+            "-c",
+            'web_search="disabled"',
+            "-c",
+            "agents.enabled=false",
+        ]
+        for feature in ("shell_tool", "unified_exec", "view_image"):
+            args.extend(["--disable", feature])
+        if request.output_schema:
+            args.extend(
+                ["--output-schema", file(run, "schema.json", json.dumps(request.output_schema))]
+            )
+        if request.effort:
+            args.extend(["-c", f'model_reasoning_effort="{request.effort}"'])
+        final = None if stream else run / "last-message"
+        if final:
+            args.extend(["-o", str(final)])
+        return Command([*args, "-"], combined(request), final)
+
+
+class Agy(CLIAdapter):
+    def command(self, request, run, stream, timeout):
+        deny = [
+            "command",
+            "read_file",
+            "write_file",
+            "read_url",
+            "execute_url",
+            "download_url",
+            "mcp",
+            "unsandboxed",
+        ]
+        settings = {"permissions": {"deny": [f"{tool}(*)" for tool in deny]}}
+        args = [
+            self.binary,
+            "-p",
+            "--input-format",
+            "text",
+            "--model",
+            request.model,
+            "--output-format",
+            "stream-json" if stream else "json",
+            "--disable-slash-commands",
+            "--sandbox",
+            "--print-timeout",
+            f"{timeout}s",
+            "--settings",
+            file(run, "settings.json", json.dumps(settings)),
+        ]
+        if request.output_schema:
+            args.extend(
+                ["--json-schema", file(run, "schema.json", json.dumps(request.output_schema))]
+            )
+        if request.effort:
+            args.extend(["--effort", request.effort])
+        return Command(args, combined(request))
+
+
+class CodeBuddy(CLIAdapter):
+    def prepare_home(self, home):
+        super().prepare_home(home)
+        return {"CODEBUDDY_IS_SANDBOX": "1"}
+
+    def command(self, request, run, stream, timeout):
+        args = [
+            self.binary,
+            "-p",
+            "--output-format",
+            "stream-json" if stream else "json",
+            "--model",
+            request.model,
+            "--max-turns",
+            "1",
+            "--permission-mode",
+            "dontAsk",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ]
+        if stream:
+            args.append("--include-partial-messages")
+        if request.system:
+            args.extend(["--system-prompt", request.system])
+        if request.output_schema:
+            args.extend(["--json-schema", json.dumps(request.output_schema)])
+        if request.effort:
+            args.extend(["--effort", "minimal" if request.effort == "none" else request.effort])
+        return Command(args, request.prompt)
+
+
+class Grok(CLIAdapter):
+    def prepare_home(self, home):
+        super().prepare_home(home)
+        return {"GROK_SANDBOX": "enabled"}
+
+    def command(self, request, run, stream, timeout):
+        args = [
+            self.binary,
+            "-p",
+            "--prompt-file",
+            file(run, "prompt.txt", request.prompt),
+            "--output-format",
+            "stream-json" if stream else "json",
+            "--model",
+            request.model,
+            "--max-turns",
+            "1",
+            "--tools",
+            "",
+            "--disable-web-search",
+            "--no-memory",
+            "--no-subagents",
+            "--no-plan",
+            "--permission-mode",
+            "dontAsk",
+            "--sandbox",
+            "enabled",
+            "--cwd",
+            str(run),
+            "--leader-socket",
+            str(run / "leader.sock"),
+        ]
+        if stream:
+            args.append("--include-partial-messages")
+        if request.system:
+            args.extend(["--system-prompt-file", file(run, "system.txt", request.system)])
+        if request.output_schema:
+            args.extend(["--json-schema", json.dumps(request.output_schema)])
+        if request.effort:
+            args.extend(["--reasoning-effort", request.effort])
+        return Command(args)
+
+
+ADAPTER_REGISTRY: dict[Engine, CLIAdapter] = {
+    "codex": Codex(
+        "codex",
+        "OpenAI Codex",
+        ".codex",
+        ("gpt-5.4",),
+        ("device",),
+        ("login", "status"),
+        ("logout",),
+    ),
+    "agy": Agy(
+        "agy",
+        "Google Antigravity",
+        ".gemini/antigravity-cli",
+        ("gemini-3-pro",),
+        ("authorization_code",),
+        ("models",),
+    ),
+    "codebuddy": CodeBuddy(
+        "codebuddy", "腾讯 CodeBuddy", ".codebuddy", ("auto",), ("callback",)
+    ),
+    "grok_build": Grok(
+        "grok",
+        "xAI Grok Build",
+        ".grok",
+        ("grok-build",),
+        ("device",),
+        ("models",),
+        ("logout",),
+    ),
+}
+
+
+def model_names(output: str) -> list[str]:
+    return re.findall(r"^\s*([\w][\w./:-]*-[\w./:-]+)(?=\s|$)", output, re.MULTILINE)[:200]

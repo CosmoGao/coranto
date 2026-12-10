@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from math import hypot, isfinite
 from time import perf_counter
@@ -23,6 +24,7 @@ from app.core.ssrf import SafeHttpClient
 from app.models.providers import LLMProvider
 from app.models.sources import EMBEDDING_DIMENSIONS
 from app.schemas.ai import (
+    CLIRuntimeConfig,
     LLMProviderCreate,
     LLMProviderPatch,
     LLMProviderView,
@@ -30,6 +32,7 @@ from app.schemas.ai import (
     TaskType,
     UsageStatus,
 )
+from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ai.quota import Charge, Quota, Tokens
 from app.services.ingest.urls import SecretRedactor
 
@@ -190,9 +193,17 @@ def normalize_base_url(http: SafeHttpClient, value: str) -> str:
     return url
 
 
-def provider_view(provider: LLMProvider) -> LLMProviderView:
+def provider_view(
+    provider: LLMProvider, embedding_provider_name: str | None = None
+) -> LLMProviderView:
     return LLMProviderView.model_validate(provider).model_copy(
-        update={"credential_configured": bool(provider.encrypted_api_key)}
+        update={
+            "credential_configured": bool(provider.encrypted_api_key),
+            "cli_config": CLIRuntimeConfig.model_validate(provider.cli_config_json or {})
+            if provider.cli_engine
+            else None,
+            "embedding_provider_name": embedding_provider_name,
+        }
     )
 
 
@@ -214,6 +225,20 @@ async def default_provider(db: AsyncSession) -> LLMProvider:
     return provider
 
 
+async def resolve_embedding_provider(
+    db: AsyncSession, provider: LLMProvider | None
+) -> LLMProvider | None:
+    if provider is None:
+        return None
+    if provider.provider_type == "cli_native":
+        if not provider.embedding_provider_id:
+            return None
+        provider = await db.get(LLMProvider, provider.embedding_provider_id)
+        if not provider or not provider.is_enabled or provider.provider_type != "openai_compatible":
+            return None
+    return provider if provider.embedding_model else None
+
+
 async def save_provider(
     db: AsyncSession,
     settings: Settings,
@@ -225,7 +250,13 @@ async def save_provider(
     key = read_api_key(data.api_key)
     if clear and key is not None:
         raise AppError(422, "VALIDATION_ERROR", "请在替换和清空凭据中选择一项。")
-    provider = LLMProvider(id=uuid7(), is_enabled=True, is_default=False, max_context_tokens=128000)
+    provider = LLMProvider(
+        id=uuid7(),
+        provider_type="openai_compatible",
+        is_enabled=True,
+        is_default=False,
+        max_context_tokens=128000,
+    )
     previous_key = None
     previous_url = None
     if provider_id is not None:
@@ -242,6 +273,8 @@ async def save_provider(
         exclude_unset=True, exclude={"api_key", "clear_credentials", "is_default"}
     )
     nullable = {"embedding_model", "light_reasoning_effort", "reasoning_reasoning_effort"}
+    cli_config = values.pop("cli_config", None)
+    nullable.update({"cli_engine", "embedding_provider_id"})
     for name, value in values.items():
         if value is not None or name in nullable:
             setattr(provider, name, value)
@@ -259,9 +292,37 @@ async def save_provider(
 
     redact = SecretRedactor(value for value in (key, previous_key) if value)
     http = SafeHttpClient.for_provider(settings)
-    url = normalize_base_url(http, provider.base_url)
+    if provider.provider_type == "cli_native":
+        if any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}", model)
+            for model in (provider.light_model, provider.reasoning_model)
+        ):
+            raise AppError(422, "VALIDATION_ERROR", "请填写有效的 CLI 模型 ID。")
+        if not provider.cli_engine or key or data.base_url or data.embedding_model:
+            raise AppError(
+                422, "VALIDATION_ERROR", "请选择 CLI 引擎，并使用独立 HTTP 服务绑定向量模型。"
+            )
+        with db.no_autoflush:
+            binding = await resolve_embedding_provider(db, provider)
+        if provider.embedding_provider_id and (
+            provider.embedding_provider_id == provider.id or not binding
+        ):
+            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
+        provider.embedding_model = None
+        provider.encrypted_api_key = provider.credential_updated_at = None
+        provider.cli_config_json = CLIRuntimeConfig.model_validate(
+            cli_config if cli_config is not None else provider.cli_config_json or {}
+        ).model_dump()
+        url = ""
+    else:
+        if not provider.base_url or data.cli_engine or cli_config or data.embedding_provider_id:
+            raise AppError(422, "VALIDATION_ERROR", "请填写 HTTP 服务地址并检查接入类型。")
+        provider.cli_engine = provider.embedding_provider_id = None
+        provider.cli_config_json = {}
+        url = normalize_base_url(http, provider.base_url)
     if (
-        previous_url is not None
+        url
+        and previous_url
         and previous_key
         and key is None
         and not clear
@@ -355,8 +416,17 @@ async def _sse_data(response: httpx.Response, max_bytes: int) -> AsyncIterator[b
 
 
 class LLMClient:
-    def __init__(self, provider: LLMProvider, settings: Settings, quota: Quota) -> None:
+    def __init__(
+        self,
+        provider: LLMProvider,
+        settings: Settings,
+        quota: Quota,
+        embedding_provider: LLMProvider | None = None,
+    ) -> None:
         self.provider = provider
+        self.settings = settings
+        self.embedding_provider = embedding_provider
+        self.runner = CLIRunnerClient(settings) if provider.provider_type == "cli_native" else None
         self.quota = quota
         self.http = SafeHttpClient.for_provider(settings)
         self.http.max_redirects = 0
@@ -394,6 +464,31 @@ class LLMClient:
             report_id,
             source_id,
             report_attempt,
+            cli_native=self.runner is not None,
+        )
+
+    def concurrency(self, maximum: int) -> int:
+        if not self.runner:
+            return maximum
+        return min(maximum, (self.provider.cli_config_json or {}).get("max_concurrency", 1))
+
+    def _cli_timeout(self):
+        return (self.provider.cli_config_json or {}).get("timeout_seconds", 180)
+
+    def _cli_payload(self, charge, messages, schema=None):
+        config = CLIRuntimeConfig.model_validate(self.provider.cli_config_json or {})
+        mode, depth = self._thinking_config(charge.model_tier)
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        prompt = "\n\n".join(m["content"] for m in messages if m["role"] != "system")
+        return dict(
+            engine=self.provider.cli_engine,
+            model=charge.model_name,
+            system=system,
+            prompt=prompt,
+            output_schema=schema,
+            max_concurrency=config.max_concurrency,
+            timeout_seconds=config.timeout_seconds,
+            effort=depth if mode == "on" else "none" if mode == "off" else None,
         )
 
     def _headers(self) -> dict[str, str] | None:
@@ -478,11 +573,34 @@ class LLMClient:
         accept_reasoning: bool = False,
     ) -> T | None:
         estimate = _tokens(json_text(body))
-        reservation = await self.quota.reserve(charge, estimate + max_tokens)
+        ttl = timedelta(seconds=self._cli_timeout() + 15) if self.runner else None
+        reservation = await self.quota.reserve(
+            charge, estimate + max_tokens, **({"ttl": ttl} if ttl else {})
+        )
         started = perf_counter()
         status: UsageStatus = "error"
         tokens = Tokens()
         try:
+            if self.runner:
+                schema = body.get("response_format", {}).get("json_schema", {}).get("schema")
+                data = await self.runner.request(
+                    f"/v1/providers/{self.provider.id}/execute",
+                    self._cli_payload(charge, body["messages"], schema),
+                )
+                content = data.get("content")
+                if data.get("structured_output") is not None:
+                    structured = data["structured_output"]
+                    content = structured if isinstance(structured, str) else json_text(structured)
+                if not isinstance(content, str) or not content.strip():
+                    raise self._format_error(charge, 200, "completion_text")
+                output = _tokens(content)
+                tokens = _usage(data.get("usage")) or Tokens(estimate, output, estimate + output)
+                try:
+                    result = parse(content)
+                except (ValueError, RecursionError):
+                    raise self._format_error(charge, 200, "structured_output") from None
+                status = "ok"
+                return result
             response = await self.http.request("POST", self.url, headers=self._headers(), json=body)
             status_code = response.status_code
             try:
@@ -611,6 +729,16 @@ class LLMClient:
         *,
         source_id: UUID | None = None,
     ) -> list[float]:
+        if self.runner:
+            provider = self.embedding_provider
+            if provider is None and self.provider.embedding_provider_id:
+                async with self.quota.sessions() as db:
+                    provider = await resolve_embedding_provider(db, self.provider)
+            if provider is None:
+                raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未绑定 HTTP 向量服务。")
+            return await LLMClient(provider, self.settings, self.quota).embed(
+                value, user_id, article_id, source_id=source_id
+            )
         charge = self.charge("embed", user_id, article_id, tier="embedding", source_id=source_id)
         body = {"model": charge.model_name, "input": value}
         vector = await self._embed_request(charge, {**body, "dimensions": EMBEDDING_DIMENSIONS})
@@ -672,6 +800,34 @@ class LLMClient:
     ) -> AsyncIterator[str]:
         # 兼容暂不支持 stream_options 或仅接受传统 max_tokens 的服务。
         limit = self._token_budget(charge.model_tier, prompt_estimate, max_tokens)
+        if self.runner:
+            payload = self._cli_payload(charge, messages)
+            reservation = await self.quota.reserve(
+                charge, prompt_estimate + limit, ttl=timedelta(seconds=self._cli_timeout() + 15)
+            )
+            started = perf_counter()
+            status: UsageStatus = "error"
+            output_bytes = 0
+            usage = None
+            try:
+                path = f"/v1/providers/{self.provider.id}/stream"
+                async with aclosing(self.runner.frames(path, payload, stream=True)) as frames:
+                    async for frame in frames:
+                        if frame.get("type") == "done" and output_bytes:
+                            usage = _usage(frame.get("usage"))
+                            status = "ok"
+                            return
+                        if frame.get("type") != "delta" or not isinstance(frame.get("text"), str):
+                            break
+                        output_bytes += len(frame["text"].encode())
+                        yield frame["text"]
+                raise self._format_error(charge, 200, "stream_end")
+            finally:
+                count = (output_bytes + 1) // 2
+                tokens = usage or Tokens(prompt_estimate, count, prompt_estimate + count)
+                await self.quota.finish(
+                    charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
+                )
         options = (
             {"max_completion_tokens": limit, "stream_options": {"include_usage": True}},
             {"max_completion_tokens": limit},

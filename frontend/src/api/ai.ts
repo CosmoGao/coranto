@@ -4,7 +4,18 @@ export type SystemSettings = { auto_enrich_enabled: boolean };
 export type ThinkingMode = "default" | "off" | "on";
 export type ReasoningEffort = "low" | "medium" | "high";
 
+export const CLI_ENGINES = ["codex", "agy", "codebuddy", "grok_build"] as const;
+export type CLIEngine = typeof CLI_ENGINES[number];
+export type RunnerCapabilities = {
+  enabled: boolean; healthy: boolean;
+  engines: { engine: CLIEngine; installed: boolean; version: string | null }[];
+};
 export type LLMProvider = {
+  provider_type: "openai_compatible" | "cli_native";
+  cli_engine?: CLIEngine | null;
+  cli_config?: { max_concurrency: number; timeout_seconds: number; daily_call_limit: number | null } | null;
+  embedding_provider_id?: string | null;
+  embedding_provider_name?: string | null;
   id: string;
   name: string;
   base_url: string;
@@ -45,7 +56,7 @@ export type UsageEntry = UsageBucket & TokenCounts & {
   id: string;
   model_name: string;
   source_id: string | null;
-  status: "ok" | "error" | "quota_blocked";
+  status: "running" | "ok" | "error" | "quota_blocked";
   latency_ms: number | null;
   created_at: string;
 };

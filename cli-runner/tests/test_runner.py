@@ -1,0 +1,122 @@
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app import executor
+from app.adapters import ADAPTER_REGISTRY, Command
+from app.main import app
+
+
+@pytest.fixture
+async def client(tmp_path, monkeypatch):
+    homes = tmp_path / "homes"
+    homes.mkdir()
+    monkeypatch.setattr(executor, "HOMES", homes)
+    monkeypatch.setattr(executor, "capacity", executor.Capacity())
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("CORANTO_CLI_RUNNER_TOKEN", "fixture")
+    monkeypatch.setenv("DATABASE_URL", "fixture")
+    monkeypatch.setenv("DISPLAY", "fixture")
+    for adapter in ADAPTER_REGISTRY.values():
+        path = tmp_path / adapter.binary
+        path.write_bytes(Path(__file__).with_name("stub_cli.py").read_bytes())
+        path.chmod(0o755)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://runner",
+        headers={"X-CLI-Runner-Token": "fixture"},
+    ) as http:
+        yield http
+
+
+@pytest.mark.parametrize("engine", ADAPTER_REGISTRY)
+async def test_native_calls(engine, client):
+    provider = uuid4()
+    path = f"/v1/providers/{provider}"
+    body = {
+        "engine": engine,
+        "prompt": "fixture prompt",
+        "effort": "high",
+        "model": "test",
+        "output_schema": {"type": "object"},
+    }
+    result = await client.post(path + "/execute", json=body)
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert (data["structured_output"] or json.loads(data["content"])) == {"answer": "ok"}
+    assert data["usage"]["total_tokens"] == 10
+    run = Path((executor.HOMES / str(provider) / "last-run").read_text())
+    assert not run.exists()
+    result = await client.post(path + "/stream", json={**body, "model": "stream"})
+    events = [json.loads(line) for line in result.text.splitlines()]
+    assert "".join(e["text"] for e in events[:-1]) == "one [已隐藏] two"
+    assert events[-1]["type"] == "done" and events[-1]["usage"]["total_tokens"] == 10
+    async with asyncio.timeout(2):
+        failure = await client.post(path + "/execute", json={**body, "model": "unauth"})
+    assert failure.status_code == 401 and failure.json() == {"code": "CLI_AUTH_REQUIRED"}
+    assert (await client.get(path + "/status", params={"engine": engine})).json()["installed"]
+    assert (await client.get(path + "/models", params={"engine": engine})).json()["models"]
+    assert (await client.post(path + "/logout", params={"engine": engine})).status_code == 200
+    assert not (executor.HOMES / str(provider)).exists()
+
+
+async def test_internal_contract(client):
+    response = await client.get("/v1/capabilities", headers={"X-CLI-Runner-Token": ""})
+    assert response.status_code == 403
+    response = await client.get("/v1/capabilities")
+    assert {e["version"] for e in response.json()["engines"]} == {"1.2.3"}
+    assert (await client.get("/v1/providers/invalid/status?engine=codex")).status_code == 422
+    assert (await client.get("/healthz")).json() == {"status": "ok"}
+
+
+async def test_timeout_reaps_descendants(tmp_path):
+    marker = tmp_path / "finished"
+    child = f"import time; time.sleep(0.4); open({str(marker)!r},'w').close()"
+    script = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1]])"
+    command = Command([sys.executable, "-c", script, child])
+    with pytest.raises(executor.RunnerError, match="CLI_RUNNER_TIMEOUT"):
+        await executor.capture(command, tmp_path, {"PATH": os.defpath}, 0.15)
+    await asyncio.sleep(0.4)
+    assert not marker.exists()
+
+
+async def test_provider_capacity_is_exclusive_during_logout():
+    slots = executor.Capacity()
+    provider = uuid4()
+    async with slots.slot(provider, 1):
+        with pytest.raises(executor.RunnerError, match="CLI_RUNNER_BUSY"):
+            async with slots.slot(provider, 8):
+                pytest.fail("注销期间不应开始推理")
+        async with slots.slot(uuid4(), 1):
+            assert slots.total == 2
+    assert slots.total == 0
+
+
+async def test_cancel_stops_child_group(tmp_path):
+    started = tmp_path / "started"
+    done = tmp_path / "done"
+    program = (
+        "import sys,time; from pathlib import Path; Path(sys.argv[1]).touch();"
+        "time.sleep(0.4); Path(sys.argv[2]).touch()"
+    )
+    work = asyncio.create_task(
+        executor.capture(
+            Command([sys.executable, "-c", program, str(started), str(done)]),
+            tmp_path,
+            {"PATH": os.defpath},
+        )
+    )
+    async with asyncio.timeout(2):
+        while not started.exists():
+            await asyncio.sleep(0.01)
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+    await asyncio.sleep(0.45)
+    assert not done.exists()

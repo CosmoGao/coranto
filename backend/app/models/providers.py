@@ -55,7 +55,12 @@ class LLMProvider(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
     name: Mapped[str] = mapped_column(String(128), unique=True)
     provider_type: Mapped[str] = mapped_column(String(32), server_default="openai_compatible")
-    base_url: Mapped[str] = mapped_column(String(512))
+    base_url: Mapped[str] = mapped_column(String(512), server_default="")
+    cli_engine: Mapped[str | None] = mapped_column(String(32))
+    cli_config_json: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    embedding_provider_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("llm_providers.id", ondelete="SET NULL")
+    )
     encrypted_api_key: Mapped[str | None] = mapped_column(Text)
     credential_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     light_model: Mapped[str] = mapped_column(String(128))

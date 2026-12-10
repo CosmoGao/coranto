@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     coranto_provider_host_allowlist: str = ""
     coranto_bridge_host_allowlist: str = ""
     coranto_smtp_host_allowlist: str = ""
+    coranto_cli_runner_url: str = ""
+    coranto_cli_runner_token: SecretStr | None = None
+    coranto_cli_runner_timeout_seconds: int = Field(180, ge=30, le=600)
     coranto_sandbox_url: str = ""
     coranto_sandbox_token: SecretStr | None = None
     coranto_sandbox_timeout_seconds: int = Field(30, ge=5, le=60)

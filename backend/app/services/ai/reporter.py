@@ -297,7 +297,7 @@ async def _map_batches(
     batches: list[MapBatch],
     emit: Emit,
 ) -> list[MapSummary]:
-    slots = asyncio.Semaphore(MAP_CONCURRENCY)
+    slots = asyncio.Semaphore(llm.concurrency(MAP_CONCURRENCY))
     charge = llm.charge("report_map", user_id, report_id=report_id, report_attempt=report_attempt)
     completed = 0
 

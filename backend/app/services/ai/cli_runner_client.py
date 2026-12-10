@@ -1,0 +1,98 @@
+import asyncio
+import json
+from contextlib import aclosing
+from time import monotonic
+
+import httpx
+
+from app.core.config import Settings
+from app.core.errors import AppError
+
+MAX_BYTES = 8 * 1024 * 1024
+ERRORS = {
+    "CLI_RUNNER_DISABLED": (503, "尚未启用 CLI Runner。"),
+    "CLI_RUNNER_UNAVAILABLE": (503, "无法连接 CLI Runner，请检查内部服务配置。"),
+    "CLI_RUNNER_BUSY": (503, "CLI Runner 正忙，请稍后重试。"),
+    "CLI_RUNNER_TIMEOUT": (504, "原生 CLI 调用超时。"),
+    "CLI_AUTH_REQUIRED": (401, "请先登录该 CLI 服务。"),
+    "CLI_BINARY_MISSING": (503, "Runner 未安装该 CLI。"),
+    "CLI_EXECUTION_FAILED": (502, "原生 CLI 未能完成调用。"),
+}
+
+
+def error(code):
+    code = code if isinstance(code, str) and code in ERRORS else "CLI_EXECUTION_FAILED"
+    status, message = ERRORS[code]
+    return AppError(status, code, message)
+
+
+class CLIRunnerClient:
+    def __init__(self, settings: Settings):
+        self.url = settings.coranto_cli_runner_url.rstrip("/")
+        self.token = settings.coranto_cli_runner_token
+        self.timeout = settings.coranto_cli_runner_timeout_seconds
+        self.cached = None
+        self.expires = 0.0
+
+    async def frames(self, path, body=None, *, stream=False):
+        if not self.url:
+            raise error("CLI_RUNNER_DISABLED")
+        timeout = (body or {}).get("timeout_seconds", self.timeout) + 10
+        headers = {"X-CLI-Runner-Token": self.token.get_secret_value()} if self.token else {}
+        try:
+            async with (
+                asyncio.timeout(timeout),
+                httpx.AsyncClient(
+                    trust_env=False, follow_redirects=False, timeout=timeout, headers=headers
+                ) as client,
+                client.stream(
+                    "GET" if body is None else "POST", self.url + path, json=body
+                ) as response,
+            ):
+                buffer = bytearray()
+                received = 0
+                async for chunk in response.aiter_bytes():
+                    received += len(chunk)
+                    if received > MAX_BYTES:
+                        raise error("CLI_EXECUTION_FAILED")
+                    buffer.extend(chunk)
+                    if stream and response.is_success:
+                        lines = buffer.split(b"\n")
+                        buffer = lines.pop()
+                        for line in lines:
+                            if line.strip():
+                                yield self.frame(line)
+                if not response.is_success:
+                    try:
+                        code = json.loads(buffer).get("code")
+                    except (ValueError, AttributeError):
+                        code = None
+                    raise error(code or "CLI_RUNNER_UNAVAILABLE")
+                if buffer.strip() or not stream:
+                    yield self.frame(buffer)
+        except (httpx.TimeoutException, TimeoutError):
+            raise error("CLI_RUNNER_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise error("CLI_RUNNER_UNAVAILABLE") from None
+
+    @staticmethod
+    def frame(raw):
+        try:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError
+            if data.get("type") == "error":
+                raise error(data.get("code"))
+            return data
+        except (ValueError, RecursionError):
+            raise error("CLI_EXECUTION_FAILED") from None
+
+    async def request(self, path, body=None):
+        async with aclosing(self.frames(path, body)) as frames:
+            return await anext(frames)
+
+    async def capabilities(self):
+        if monotonic() >= self.expires:
+            self.cached = await self.request("/v1/capabilities")
+            self.expires = monotonic() + 15
+        return self.cached
