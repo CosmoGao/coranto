@@ -352,7 +352,7 @@ function MySubscriptions({ user, activeTab }: { user: User; activeTab: boolean }
       {overlay?.mode === "versions" && <SpecVersionsDrawer sourceId={overlay.source.id} name={sourceLabel(overlay.source)}
         userId={user.id} healthStatus={overlay.source.health_status}
         canRollback={overlay.source.visibility === "private" || user.role === "admin"} close={close} focusOnClose={focusOnClose} />}
-      {overlay?.mode === "subscribe" && <SubscriptionDialog source={overlay.source} groups={groups.data ?? []}
+      {overlay?.mode === "subscribe" && <SubscriptionDialog canEditMode={overlay.source.visibility === "private" || user.role === "admin"} source={overlay.source} groups={groups.data ?? []}
         close={close} focusOnClose={focusOnClose} saved={() => { close(); refresh(); notify("订阅设置已保存"); }} />}
       {overlay?.mode === "leave" && <Dialog open focusOnClose={focusOnClose} focusOnOpen={() => cancel.current}
         title="取消订阅？" description={"取消订阅「" + sourceLabel(overlay.source) + "」后，该来源的文章将从你的列表移除。"}

@@ -13,6 +13,7 @@ const user: User = {
   created_at: time, updated_at: time, last_login_at: null,
 };
 const article: ArticleDetail = {
+  can_generate_enrichment: true,
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", source_id: "markdown-source", source_title: "观测站",
   title: "公开观测日记", title_translated: null, one_liner: null, importance_score: null,
   published_at: time, fetched_at: time, tags: [], author: null, language: "zh-CN",

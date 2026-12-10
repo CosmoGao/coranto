@@ -61,6 +61,7 @@ async function fixtures(router: Router, initial: FixtureFlags = {}) {
     created_at: FIXED_TIME, updated_at: FIXED_TIME, last_login_at: null,
   };
   const source: Source = {
+    auto_enrich_mode: "inherit", effective_auto_enrich: true,
     id: SOURCE, source_type: flags.tier2 ? "ai_sandbox" : "ai_declarative", visibility: "shared", title: "观测简报",
     site_url: SITE + "/news", feed_url: null, config_json: {}, fetch_interval_minutes: 30,
     health_status: "healthy", credential_configured: false, credential_updated_at: null,

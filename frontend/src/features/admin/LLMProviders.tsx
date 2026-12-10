@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type {
-  EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, ThinkingMode,
+  EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
 } from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
@@ -294,6 +294,35 @@ function ProviderEditor({ provider, userId, close, saved, focusOnClose }: {
   </>;
 }
 
+function EnrichmentPolicy({ userId }: { userId: string }) {
+  const client = useQueryClient();
+  const notify = useToast();
+  const queryKey = ["admin", "system-settings", userId];
+  const path = "/admin/system-settings";
+  const settings = useQuery({ queryKey, queryFn: ({ signal }) => api<SystemSettings>(path, { signal }), retry: false });
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api<SystemSettings>(path, { method: "PATCH", body: { auto_enrich_enabled: enabled } }),
+    onSuccess: async (result) => {
+      await client.cancelQueries({ queryKey });
+      client.setQueryData(queryKey, result);
+      void client.invalidateQueries({ queryKey: ["sources"] });
+      notify("AI 摘要策略已保存");
+    },
+  });
+  return <Card className="llm-results">
+    <h2>AI 摘要策略</h2>
+    {settings.isPending && <Skeleton label="正在读取摘要策略…" rows={1} />}
+    {settings.data && <Checkbox label="新入库文章自动生成 AI 摘要" aria-describedby="enrich-policy-help"
+      checked={settings.data.auto_enrich_enabled} disabled={save.isPending}
+      onCheckedChange={(value) => save.mutate(value === true)} />}
+    <p className="muted" id="enrich-policy-help">关闭后，跟随全局设置的信息源会停止尚未开始的自动加工，包括标题翻译、摘要、要点、建议标签和重要度评分。
+      历史摘要仍可阅读，白名单信息源继续自动加工，也可在文章详情中按需生成。</p>
+    {settings.error && <><FormError message={errorMessage(settings.error)} />
+      <Button variant="secondary" onClick={() => void settings.refetch()}>重新读取策略</Button></>}
+    {save.error && <FormError message={errorMessage(save.error)} />}
+  </Card>;
+}
+
 export function LLMProviders({ userId }: { userId: string }) {
   const client = useQueryClient();
   const notify = useToast();
@@ -350,6 +379,7 @@ export function LLMProviders({ userId }: { userId: string }) {
       <div><h1 id="llm-providers-title">LLM Provider 配置</h1><p>为后台 AI 加工配置全局默认模型服务。</p></div>
       <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建模型服务</Button>
     </header>
+    <EnrichmentPolicy userId={userId} />
     <Card className="llm-results">
       {list.isPending && <Skeleton label="正在加载模型服务…" />}
       {list.isError && <EmptyState icon={CircleAlert} title="无法加载模型服务" description={errorMessage(list.error)}

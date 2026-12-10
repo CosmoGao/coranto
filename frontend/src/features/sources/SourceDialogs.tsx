@@ -10,6 +10,8 @@ import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 
+import { AutoEnrichField } from "./AutoEnrichField";
+
 type CloseProps = { close: () => void; focusOnClose: () => HTMLElement | null };
 type OpmlResult = { subscribed: number; existing: number; skipped: number };
 
@@ -66,10 +68,11 @@ export function OpmlDialog({ mode, close, focusOnClose, imported }: CloseProps &
   );
 }
 
-export function SubscriptionDialog({ close, focusOnClose, source, groups, saved }: CloseProps & {
-  source: Source; groups: Group[]; saved: () => void;
+export function SubscriptionDialog({ close, focusOnClose, source, groups, saved, canEditMode }: CloseProps & {
+  source: Source; groups: Group[]; canEditMode: boolean; saved: () => void;
 }) {
   const sub = source.subscription;
+  const [mode, setMode] = useState(source.auto_enrich_mode);
   const [title, setTitle] = useState(sub.custom_title ?? "");
   const [group, setGroup] = useState(sub.group_id ?? "none");
   const [mute, setMute] = useState(sub.is_muted);
@@ -85,6 +88,7 @@ export function SubscriptionDialog({ close, focusOnClose, source, groups, saved 
     try {
       await api("/subscriptions/" + sub.id, {
         method: "PATCH", body: { custom_title: title.trim() || null, group_id: group === "none" ? null : group,
+          ...(canEditMode && mode !== source.auto_enrich_mode ? { auto_enrich_mode: mode } : {}),
           is_muted: mute, auto_translate_full: autoTranslate },
       });
       saved();
@@ -107,6 +111,7 @@ export function SubscriptionDialog({ close, focusOnClose, source, groups, saved 
           {(props) => <Select {...props} value={group} onValueChange={setGroup}
             options={[{ value: "none", label: "未分组" }, ...groups.map((item) => ({ value: item.id, label: item.name }))]} />}
         </Field>
+        <AutoEnrichField source={source} editable={canEditMode} value={mode} change={setMode} />
         <Checkbox label="静默此订阅" checked={mute} onCheckedChange={(value) => setMute(value === true)} />
         <Checkbox label="自动全文精翻" aria-describedby="auto-translate-help" checked={autoTranslate}
           onCheckedChange={(value) => setAutoTranslate(value === true)} />

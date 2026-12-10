@@ -262,11 +262,11 @@ export function ReaderPage({ user }: { user: User }) {
   const retryable = selected.flatMap<SelectedSummary>(({ id }) => {
     const seen = checked.get(id);
     return seen?.can_retry && seen.failure_version
-      ? [{ article_id: id, failure_version: seen.failure_version, billed_scope: seen.billed_scope }]
+      ? [{ article_id: id, failure_version: seen.failure_version, billed_scope: seen.retry_billed_scope ?? seen.billed_scope }]
       : [];
   });
   const hasReadOnlySummary = selected.some(({ enrichment_summary: summary }) =>
-    summary?.status === "failed" && summary.billed_scope === "system_shared" && !summary.can_retry,
+    summary?.status === "failed" && (summary.retry_billed_scope ?? summary.billed_scope) === "system_shared" && !summary.can_retry,
   );
   const canSelect = !articles.isPlaceholderData && !batchChange.isPending;
   const sourceError = sources.error ?? groups.error;

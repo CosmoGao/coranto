@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import {
-  articleKey, relatedQuery, retryArticleEnrichment, tagOptions,
+  articleKey, generateArticleEnrichment, relatedQuery, retryArticleEnrichment, tagOptions,
   type ArticleDetail, type ArticleState, type ArticleTag, type Tag, type Translation,
 } from "../../api/reader";
 import { formatTime } from "../../api/sources";
@@ -67,11 +67,18 @@ function RelatedCoverage({ user, id, onFollow }: { user: User; id: string; onFol
 function ArticleSummary({ article, user }: { article: ArticleDetail; user: User }) {
   const client = useQueryClient();
   const queryKey = articleKey(user, article.id);
-  const retry = useMutation({
-    mutationFn: (version: string) => retryArticleEnrichment(article.id, version),
+  const submit = useMutation({
+    mutationFn: (version?: string) => version ? retryArticleEnrichment(article.id, version) : generateArticleEnrichment(article.id),
     onSuccess: async (enrichment) => {
       await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData<ArticleDetail>(queryKey, (current) => current && { ...current, enrichment });
+      client.setQueryData<ArticleDetail>(queryKey, (current) => current && {
+        ...current, enrichment, can_generate_enrichment: false,
+        ...(enrichment.status === "completed" && {
+          title_translated: enrichment.title_translated,
+          one_liner: enrichment.one_liner,
+          importance_score: enrichment.importance_score,
+        }),
+      });
     },
     onError: () => { void client.invalidateQueries({ queryKey, exact: true }); },
   });
@@ -87,6 +94,11 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
       </Badge>}
     </div>
     {!enrichment && <p className="muted">这篇文章暂无 AI 摘要。</p>}
+    {article.can_generate_enrichment && !inQueue && <div>
+      <p className="muted">按需生成一次摘要将使用你的个人 Token 配额。</p>
+      <Button variant="secondary" size="compact" loading={submit.isPending}
+        loadingLabel="正在提交…" onClick={() => submit.mutate(undefined)}>生成 AI 摘要</Button>
+    </div>}
     {enrichment && <p className="muted">计费归属：{enrichment.billed_scope === "user" ? "个人配额" : "共享预算"}</p>}
     {enrichment?.status === "failed" && <p className="field-error" role="status">
       {enrichment.retry_id ? "本次重试失败：" : "上次失败："}{enrichment.error_message ?? "摘要加工失败。"}
@@ -95,10 +107,12 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
     {enrichment?.previous_error_message && <p className="muted">上次失败：{enrichment.previous_error_message}</p>}
     {enrichment?.status === "completed" && enrichment.retry_id && <p className="muted" role="status">摘要已更新</p>}
     {failureVersion && <div className="reader-actions">
-      <Button variant="secondary" size="compact" loading={retry.isPending}
-        loadingLabel="正在提交…" onClick={() => retry.mutate(failureVersion)}>重试摘要</Button>
+      {enrichment?.retry_billed_scope && enrichment.retry_billed_scope !== enrichment.billed_scope &&
+        <span className="muted">重试摘要将使用共享预算。</span>}
+      <Button variant="secondary" size="compact" loading={submit.isPending}
+        loadingLabel="正在提交…" onClick={() => submit.mutate(failureVersion)}>重试摘要</Button>
     </div>}
-    {retry.error && <FormError message={errorMessage(retry.error)} />}
+    {submit.error && <FormError message={errorMessage(submit.error)} />}
     {article.one_liner && <p>{article.one_liner}</p>}
     {!!enrichment?.key_points.length && <ul>{enrichment.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>}
   </section>;

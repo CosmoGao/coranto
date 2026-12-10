@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, SmallInteger, String, Text, func, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, SmallInteger, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
@@ -16,6 +16,14 @@ class ArticleEnrichment(Base):
     article_id: Mapped[UUID] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"))
     target_lang: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    trigger_mode: Mapped[str] = mapped_column(
+        String(24),
+        CheckConstraint("trigger_mode IN ('auto','manual')", name="ck_enrichment_trigger_mode"),
+        server_default="auto",
+    )
+    requested_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
     retry_id: Mapped[UUID | None]
     title_translated: Mapped[str | None] = mapped_column(String(1024))
     one_liner: Mapped[str | None] = mapped_column(Text)

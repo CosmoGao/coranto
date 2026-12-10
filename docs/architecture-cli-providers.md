@@ -1,0 +1,72 @@
+# 原生 CLI 模型服务与 AI 摘要策略
+
+管理员可以逐步启用三个阶段。第一阶段在现有 HTTP 部署中生效。第二阶段增加原生 CLI 推理和独立的 HTTP 向量服务。第三阶段允许管理员在网页完成 CLI 登录、验证与注销。四款 CLI 共用全局模型服务配置，文章可见性、个人配额和共享预算仍由 Coranto 核心服务管理。
+
+## 第一阶段 · 入库、按需生成与向量化
+
+从 v0.2.4 的 Alembic head `0017_enrichment_retry_batches` 线性升级到 `0018_ai_enrichment_controls`。新表 `system_settings` 按 key 存储 JSONB、修改人及时间。`ai_enrichment.auto_enrich_enabled` 缺省为 true。已有源继承全局策略，已有加工行的 `trigger_mode` 默认为 auto，`requested_by_user_id` 可空。数据库约束限制源模式和触发模式。回退到 0017 时删除这些新增字段和设置。
+
+| 信息源模式 | 全局开启 | 全局关闭 | 谁可以修改 |
+| --- | --- | --- | --- |
+| inherit | 自动生成 | 按需生成 | 私有源归属者或共享源管理员 |
+| enabled | 自动生成 | 自动生成 | 同上 |
+| disabled | 按需生成 | 按需生成 | 同上 |
+
+管理入口为 `GET/PATCH /api/v1/admin/system-settings`。订阅界面的覆盖设置作用于源，所有订阅该源的用户看到相同的生效结果。关闭策略时，在设置事务中清理对应的待处理自动摘要。入库与设置切换通过事务锁协调，Worker 认领及队列恢复时复查策略。已完成的结果、运行中的有效认领及显式重试按原生命周期处理。重新开启后，新入库文章恢复自动加工。
+
+采集与微信导入使用同一入库函数，分别取得新增文章 ID 和需要加工的语言任务。策略控制标题译文、语言检测、一句话摘要、要点、建议标签及重要度。已配置向量模型时，未排摘要的新文章可直接投递向量任务。向量输入优先使用完成的摘要；有在途摘要时等待；无摘要或摘要全部失败时使用原标题与原文开头，最多 1500 字符。向量落库后沿用同一套可见性与订阅者事件归簇流程。向量服务用量单独记账。
+
+`POST /api/v1/articles/{id}/enrichment` 按文章可见订阅与写权限鉴权，以用户首选语言、文章 ID 为唯一键。已有结果返回 200，在途任务返回 202。首次生成或失败再生成时，检查默认服务和个人配额，按用户限制每分钟 20 次新任务。唯一约束和行锁保证一次认领，事务提交后投递带 retry_id 的任务，Redis 投递失败由扫描补偿。手动生成按请求人计费，详情轮询直至终态。原有显式补跑仍按归属或管理员权限校验，使用原预算。
+
+## 第二阶段 · 模型路由与进程隔离
+
+`LLMClient.structured/stream_text/probe` 按全局默认 Provider 分派到现有 HTTP 实现或 `CLIRunnerClient`。后者请求固定服务地址上的 execute 或 stream，runner 使用原生子进程直接执行目标程序。结构化结果按原 Pydantic schema 校验并保留一次修复机会。流式输出归一化为 NDJSON 的 delta、done、error；向阅读器和报告层保留原有接口。
+
+- Compose 服务 `coranto-cli-runner` 使用可选 profile `cli`，端口 8095 仅容器网可达。backend 和 worker 接入 internal、sandbox_net、cli_runner_net，runner 仅接入 cli_runner_net。该网络应支持访问厂商认证和推理所需的公网端点。runner 使用非 root UID/GID 10001，挂载 `cli_homes:/data/cli-homes`。数据库、Redis 与核心应用密钥只由核心服务持有。
+- 除健康探针外，核心服务通过 `X-CLI-Runner-Token` 传递 `CORANTO_CLI_RUNNER_TOKEN`，runner 以 `hmac.compare_digest` 校验。客户端禁用环境代理和重定向，限制响应体大小。runner 仅接受注册的引擎、校验后的 UUID、类型化参数。
+- 每个 Provider 使用独立的 `/data/cli-homes/<UUID>`（0700）。每次调用在新建的空目录 `/tmp/coranto-run-<uuid7>`（0700）运行。stdio、模型文件和 schema 由适配器管理。子进程使用 argv、`shell=False`、`start_new_session=True`。超时、取消或异常时使用 `os.killpg(..., SIGKILL)`，等待回收，finally 清理工作目录。
+- 从空环境构造 PATH、隔离的 HOME/XDG 目录、TMPDIR、LANG/LC_ALL、TZ、TERM、NO_COLOR、CI 及适配器专属变量。共享 Token、DBUS、DISPLAY 和宿主环境不向子进程透传。源正文仅作为数据输入，执行时禁用可用的工具、插件与多轮代理能力。HOME 的按配置分目录用于凭据管理，工具执行能力必须另行约束。
+- 注册表 `ADAPTER_REGISTRY[cli_engine]` 负责准备 HOME、探测二进制版本/登录态、列模型、组装推理及登录 argv、解析结构化结果/增量/usage、注销。后端只依赖 capabilities、status、models、execute、stream、logout 契约。安装缺失、未登录、繁忙、超时和结构化解析失败分别返回可处理的错误。
+
+### 架构师实机核验矩阵
+
+以下为架构调查记录的版本和能力，后续镜像应固定并复核对应版本。命令中的方括号表示可选参数，尖括号表示由适配器填入的值。运行时目录和 schema 路径由执行器生成。
+
+| 引擎及实测版本 | Linux amd64 / arm64 安装 | 无 Keyring 的凭据及状态 | 登录与注销 |
+| --- | --- | --- | --- |
+| codex · 0.175.0 | `npm install -g @openai/codex`，包选择平台 musl 二进制 | 先创建专属 CODEX_HOME 并在 config.toml 写入 `cli_auth_credentials_store = "file"`，落盘 auth.json。目录缺失会导致状态命令加载失败。 | `codex login status` 的 0/1 表示已登录/未登录。`codex login --device-auth` 显示 auth.openai.com/codex/device 和设备码并轮询。`codex logout` 注销。 |
+| agy · 1.5.27（Gemini 订阅） | 官方 `https://antigravity.google/cli/install.sh` 安装器使用 `--dir /usr/local/bin`，按架构选择原生包 | 缺 org.freedesktop.secrets 时自动回退至专属 HOME 下的 .gemini 文件存储。`agy models` 或 `agy usage --json` 配合 CI=true、stdin=DEVNULL，未登录约 1 秒内退出 1。 | 500×32 PTY 注入 `SSH_CONNECTION=127.0.0.1 12345 127.0.0.1 22` 及 `SSH_TTY=/dev/pts/0` 触发 Remote SSH OAuth。支持 Google OAuth 或 Cloud 项目，解析 OSC 8 链接，浏览器完成授权后回填授权码。注销清理该 HOME 的凭据。 |
+| codebuddy · 2.190.0（WorkBuddy） | Node.js 22，`npm install -g @tencent-ai/codebuddy-code` | 专属 HOME 下的 .codebuddy/，CLI 自动刷新 token。目录状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 执行 `codebuddy login`，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
+| grok_build · 1.0.106 | 安装 `https://x.ai/cli/grok-<ver>-linux-<arch>.gz` 到 /usr/local/bin/grok，或用 `@xai-official/grok` 包 | 专属 HOME 下的 .grok/auth.json。`grok models` 未登录也可能退出 0，须识别首行 `You are not authenticated.`。 | `grok login --device-auth` 输出 accounts.x.ai/oauth2/device 链接与 8 位设备码并轮询，也支持 `--oauth` 回调。`grok logout` 注销。 |
+
+```text
+codex exec --model <m> --sandbox read-only --skip-git-repo-check --ephemeral --color never --json [--output-schema <schema.json>] [-o <last_msg.txt>] -C <run_dir> -c cli_auth_credentials_store="file" -c approval_policy="never" [-c model_reasoning_effort=<e>] -
+agy -p --input-format text --output-format json|stream-json [--json-schema <schema.json>] --model <m> [--effort <none|low|medium|high>] --disable-slash-commands --sandbox --print-timeout <Ns> --settings <deny_tools.json>
+codebuddy -p --output-format json|stream-json [--include-partial-messages] [--json-schema <schema_json>] --model <m> [--effort <e>] --max-turns 1 --permission-mode dontAsk --tools "" [--system-prompt <sys>]
+grok -p --prompt-file <prompt.txt> [--system-prompt-file <sys.txt>] --output-format json|stream-json [--include-partial-messages] [--json-schema <schema_json>] --model <m> [--reasoning-effort <e>] --max-turns 1 --tools "" --disable-web-search --no-memory --no-subagents --no-plan --permission-mode dontAsk --sandbox enabled --cwd <run_dir> --leader-socket <run_dir>/leader.sock
+```
+
+Codex 从 stdin 读取 prompt，解析 JSONL 的结果和 usage，优先读取最终消息文件。agy 从 stdin 读取数据，解析 structured_output/response 或 step_update.text_delta 与 result.usage。其 permissions.deny 应覆盖 command、read_file、write_file、read_url、execute_url、download_url、mcp、unsandboxed 的全部参数。未认证的 print 模式即使关闭 stdin 也会等待约 60 秒，遇 stderr 的 `Authentication required.` 应立即终止进程组并返回 CLI_AUTH_REQUIRED。CodeBuddy 启用 `CODEBUDDY_IS_SANDBOX=1`，正文走 stdin。CodeBuddy 和 Grok 解析 JSON 结果或逐行增量，Grok 的输入文件和 leader socket 随调用目录清理。
+
+### 数据绑定、容量与审计
+
+0019 在 0018 之上扩展 llm_providers。HTTP 配置保留原字段；cli_native 使用枚举 cli_engine、cli_config_json（并发、超时、UTC 日调用上限），base_url 可为空字符串，embedding_model 为空。可选 embedding_provider_id 自引用并在目标删除时 SET NULL。保存时校验被绑定的服务已启用、类型为 HTTP 且提供 1536 维 embedding。解析顺序为默认 HTTP 服务自身的模型、显式绑定的 HTTP 服务、无可用向量服务。入库直投、摘要完成、扫描恢复、语义检索及探针使用同一个解析函数。缺少向量服务时展示跳过状态，阅读和报告仍可用。
+
+runner 使用全局并发信号量（默认 2）和每配置上限（1–8，默认 1），排队超时报告 CLI_RUNNER_BUSY。每次调用超时默认 180 秒，可配置 30–600 秒。报告 Map 的并发取应用上限与 CLI 上限的较小值，Worker 总超时须覆盖所允许的调用、回收与记账时间。两档模型的 thinking/effort 映射由对应适配器完成。
+
+调模型前按现有 Quota.reserve 预留预算，另按 Provider 加锁，按 UTC 日统计已用和在途调用，阻止并发超发。超出每日次数返回 429 PROVIDER_CALL_LIMIT_EXCEEDED。结束或中断时结算预留，LLMUsageLog 记录个人/共享归属、Provider、模型/档位、任务类型、耗时、状态及 token。优先采用厂商 usage，缺失时按输入输出估算并标识口径。认证状态和连通性探针分别展示。
+
+## 第三阶段 · 管理员网页登录
+
+浏览器通过同源 Admin 会话和写请求来源校验调用 `/api/v1/admin/llm-providers/{provider_id}/cli-auth`，拒绝 Bearer API Key。backend 校验 Provider 类型、会话与 Provider 的绑定，再向 runner 转发。每配置最多一个活动登录会话，全局最多四个，15 分钟到期或手动关闭时回收进程组与 PTY。
+
+1. POST sessions 启动适配器写死的登录命令。浏览器从 events 读取 SSE 的 output、auth_prompt、status 和 heartbeat。终端字符解析成文本，授权入口与设备码单独呈现。64 KiB 有界缓冲配合 Last-Event-ID 短时续传。反向代理沿用 HTTP，关闭该路由的缓冲、缓存与压缩，读超时覆盖会话 TTL，响应带 no-store、X-Accel-Buffering: no。
+2. POST input 仅接受当前登录步骤的单行授权码、菜单输入或枚举控制键，有长度限制。登录完成后即关闭交互输入，避免进入交互推理界面。关闭回显，清除输入框，对输出和错误先脱敏。日志禁止记录输入、原始认证输出和回调查询串。
+3. POST callback 仅接受属于当前活动登录会话的 HTTP 环回回调。解析 URL 后仅允许 localhost、127.0.0.1、::1 和显式非特权端口，拒绝用户信息及 runner 自身端口 8095。在 Linux 上从该登录进程组的存活 PID 读取 /proc/<pid>/fd 的 socket inode，与 /proc/net/tcp、tcp6 中状态 0A 的监听项匹配，核对环回地址、地址族和端口。无法确认归属即拒绝。转发前重新核对会话与监听，使用固定环回 IP 单次 GET、禁代理和跳转、限制超时，只返回状态并重新探测登录态。
+4. 管理员可查看版本、认证状态、执行一次原生推理探针，或确认注销。凭据仅保存在对应 Provider 的持久卷中。SSE 中仅向活动管理员展示完成当前授权所必需的一次性设备码和厂商链接。
+
+## 升级与验收顺序
+
+先备份数据库，升级 0018 并验证默认策略、显式覆盖、手动计费与向量降级。第二阶段升级 0019 后启用 CLI profile、配置内部共享 Token 和可选的 HTTP 向量绑定；原纯 HTTP 部署可继续使用原默认模型。第三阶段更新 Nginx 并逐一验证授权、断线重连、注销与卷持久化。回退 CLI 模式前切回可用 HTTP 默认服务并备份 Provider 配置及凭据卷。
+
+第一阶段自动化验证使用 PostgreSQL、Redis 和本地模型夹具。后续 runner 的持续集成应使用 stub 二进制校验 argv、隔离、取消和输出解析，登录测试使用有归属的临时监听器。真实订阅授权、运行真实推理与容器重建后复用凭据属于上线前单独验收，本矩阵记录的安装、参数和无头状态探测不能替代这些验收。

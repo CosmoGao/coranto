@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 
 TABLES = {
     "users",
+    "system_settings",
     "user_sessions",
     "user_api_keys",
     "oauth_providers",

@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from sqlalchemy import select
@@ -16,7 +17,6 @@ from app.models.sources import Article, Source, Subscription
 from app.schemas.scraper import SCRAPER_TIERS, SandboxExtractorSpec, ScraperSpec
 from app.schemas.sources import SearchSourceConfig
 from app.services.ai.language import DEFAULT_LANG, locale_key
-from app.services.ai.queue import AIQueueItem
 from app.services.ingest.declarative import extract, invalid_spec
 from app.services.ingest.extractor import (
     article_body,
@@ -43,6 +43,7 @@ from app.services.ingest.wechat import (
     bridge_signatures,
     read_bridge_feed,
 )
+from app.services.system_settings_service import effective_auto_enrich, global_auto_enrich
 
 RSS_BATCH_SIZE = 100
 PARALLEL_ARTICLES = 6
@@ -356,13 +357,19 @@ def _public_bridge_target(target: httpx.URL) -> bool:
     return not bridge_signatures(str(target))
 
 
+@dataclass
+class SavedArticles:
+    article_ids: list[UUID] = field(default_factory=list)
+    pending_enrichments: list[tuple[UUID, str]] = field(default_factory=list)
+
+
 async def save_articles(
     db: AsyncSession,
     source: Source,
     captured: Capture,
-) -> tuple[int, list[AIQueueItem]]:
+) -> SavedArticles:
     if not captured.articles:
-        return 0, []
+        return SavedArticles()
     hashes = {article["content_hash"] for article in captured.articles}
     seen = set(
         await db.scalars(
@@ -371,14 +378,6 @@ async def save_articles(
             )
         )
     )
-    subscribers = select(User.preferred_lang).join(Subscription, Subscription.user_id == User.id)
-    subscribers = subscribers.where(
-        User.is_active, Subscription.source_id == source.id, Subscription.deleted_at.is_(None)
-    )
-    if source.owner_user_id is not None:
-        subscribers = subscribers.where(User.id == source.owner_user_id)
-    languages = sorted({locale_key(lang) for lang in await db.scalars(subscribers)})
-
     new = []
     for data in captured.articles:
         if data["content_hash"] in seen:
@@ -394,10 +393,21 @@ async def save_articles(
         seen.add(data["content_hash"])
         new.append(article.id)
 
-    if new:
-        await db.flush()
+    if not new:
+        return SavedArticles()
+    await db.flush()
+    if not effective_auto_enrich(await global_auto_enrich(db, lock=True), source.auto_enrich_mode):
+        return SavedArticles(new)
+    subscribers = select(User.preferred_lang).join(Subscription, Subscription.user_id == User.id)
+    subscribers = subscribers.where(
+        User.is_active, Subscription.source_id == source.id, Subscription.deleted_at.is_(None)
+    )
+    if source.owner_user_id is not None:
+        subscribers = subscribers.where(User.id == source.owner_user_id)
+    languages = sorted({locale_key(lang) for lang in await db.scalars(subscribers)})
+
     pending = [(article_id, lang) for article_id in new for lang in (languages or [DEFAULT_LANG])]
     db.add_all(
         ArticleEnrichment(article_id=article_id, target_lang=lang) for article_id, lang in pending
     )
-    return len(new), pending
+    return SavedArticles(new, pending)

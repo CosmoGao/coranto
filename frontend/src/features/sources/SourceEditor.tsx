@@ -17,7 +17,10 @@ import { Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfa
 import { PermissionPage } from "../WorkspacePages";
 import { SpecVersionsDrawer } from "../scraper/SpecVersionsDrawer";
 
+import { AutoEnrichField } from "./AutoEnrichField";
+
 type Draft = {
+  mode: Source["auto_enrich_mode"];
   kind: SourceType; title: string; feed: string; site: string; discoveryUrl: string;
   visibility: Source["visibility"]; interval: string; paused: boolean;
   group: string; keywords: string; domains: string; provider: string; maxResults: string;
@@ -26,6 +29,7 @@ type Draft = {
 };
 function initialValues(source?: Source, prefill = ""): Draft {
   return {
+    mode: source?.auto_enrich_mode ?? "inherit",
     kind: source?.source_type ?? "rss", title: source?.title ?? "",
     feed: source?.feed_url ?? prefill, site: source?.site_url ?? "", discoveryUrl: "",
     visibility: source?.visibility ?? "shared", interval: String(source?.fetch_interval_minutes ?? 30),
@@ -55,7 +59,7 @@ export function SourceEditor({ user }: { user: User }) {
   if (source.data?.visibility === "shared" && user.role !== "admin") return <PermissionPage />;
   if (source.data?.config_json.mode === "single_import") return (
     <div className="content"><Card><EmptyState icon={Radio} heading="h1" title="公众号单篇导入"
-      description="分组和全文翻译可在该信息源的订阅设置中调整。"
+      description="入库自动 AI 摘要、分组和全文翻译可在该信息源的订阅设置中调整。"
       action={<Link className="button" data-variant="secondary" to="/sources">返回信息源</Link>} /></Card></div>
   );
   const prefill = id ? "" : params.get("url") ?? "";
@@ -78,6 +82,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [showVersions, setShowVersions] = useState(false);
   const versionsAction = useRef<HTMLButtonElement>(null);
+  const canEditMode = user.role === "admin" || draft.visibility === "private";
   const scraper = isScraperSource(draft.kind);
   const wechat = draft.kind === "wechat_bridge";
   const managed = wechat && draft.bridgeMode === "provider";
@@ -163,6 +168,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
       } : { mode: "direct_url" };
       const body = {
         ...(source ? {} : { source_type: draft.kind, group_id: draft.group === "none" ? null : draft.group }),
+        ...(canEditMode && draft.mode !== initial.mode ? { auto_enrich_mode: draft.mode } : {}),
         title: draft.title.trim(), visibility: draft.visibility,
         fetch_interval_minutes: Number(draft.interval),
         ...(source ? { paused: draft.paused, clear_credentials: draft.clear } : {}),
@@ -240,6 +246,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
                   options={[{ value: "shared", label: "公开 · 共享采集" }, { value: "private", label: "私有 · 仅自己" }]} />}
               </Field>
             </div>
+            <AutoEnrichField source={source} editable={canEditMode} value={draft.mode} change={(mode) => change("mode", mode)} />
             {!source && <Field label="订阅分组" error={groups.isError ? "无法读取分组，请刷新重试。" : undefined}>
               {(props) => <Select {...props} value={draft.group} onValueChange={(value) => change("group", value)}
                 options={[{ value: "none", label: "未分组" }, ...(groups.data ?? []).map((item) => ({ value: item.id, label: item.name }))]} />}

@@ -53,6 +53,7 @@ export const FIXTURE_HEALTH: DriftHealth = {
   ],
 };
 export const FIXTURE_SOURCE: Source = {
+  auto_enrich_mode: "inherit", effective_auto_enrich: true,
   id: SOURCE_ID, source_type: "ai_declarative", visibility: "shared", title: TITLE, site_url: SITE_URL,
   config_json: {}, fetch_interval_minutes: 30, feed_url: null, health_status: "degraded",
   drift_state: "alerting", consecutive_empty_runs: 0, last_parse_rate: 0.2, active_alert: OPEN_ALERT,

@@ -469,6 +469,25 @@ async def test_import_deduplicates_and_enriches_with_personal_quota(
             assert enrichment.status == "failed" and enrichment.error_code == "QUOTA_EXCEEDED"
 
 
+async def test_single_import_without_auto_enrichment(app, new_client, network, queue):
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        await admin.patch("/api/v1/admin/system-settings", json={"auto_enrich_enabled": False})
+        response = await member.post(IMPORT, json={"url": SHORT})
+        await run_jobs(app, queue)
+        job = (await member.get(f"{IMPORT}s/{response.json()['job_id']}")).json()
+        assert job["status"] == "succeeded" and job["article_id"]
+        detail = (await member.get(f"{ARTICLES}/{job['article_id']}")).json()
+        assert detail["enrichment"] is None and detail["can_generate_enrichment"]
+        source = f"{SOURCES}/{detail['source_id']}"
+        assert (await member.patch(source, json={"auto_enrich_mode": "enabled"})).json()[
+            "effective_auto_enrich"
+        ]
+        assert (await member.post(IMPORT, json={"url": SHORT})).json()["article_id"] == job[
+            "article_id"
+        ]
+
+
 async def test_enqueue_failure_can_retry_without_creating_another_import(
     app, new_client, network, queue, monkeypatch
 ):

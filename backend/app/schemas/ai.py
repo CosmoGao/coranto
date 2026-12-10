@@ -31,6 +31,10 @@ ModelWindow = Annotated[int, Field(ge=4096, le=2**31 - 1, strict=True)]
 APIKey = Annotated[SecretStr, Field(min_length=1, max_length=4096)]
 
 
+class SystemSettings(InputModel):
+    auto_enrich_enabled: Annotated[bool, Field(strict=True)]
+
+
 class LLMProviderCreate(InputModel):
     name: ProviderName
     provider_type: Literal["openai_compatible"] = "openai_compatible"

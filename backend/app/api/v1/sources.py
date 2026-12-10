@@ -57,6 +57,7 @@ from app.services.source_service import (
     source_view,
     subscribe_source,
 )
+from app.services.system_settings_service import global_auto_enrich, set_source_mode
 from app.workers.jobs import enqueue_due, enqueue_fetch
 
 router = APIRouter(tags=["sources"])
@@ -136,12 +137,15 @@ async def list_sources(
             .limit(page_size)
         )
     ).all()
+    global_enabled = await global_auto_enrich(db)
     ids = [source.id for source, _ in rows]
     counts = await article_counts(db, user_id, ids)
     alerts = await active_drift_summaries(db, ids)
     return Page(
         items=[
-            source_view(source, sub, counts.get(source.id, (0, 0)), alerts.get(source.id))
+            source_view(
+                source, sub, global_enabled, counts.get(source.id, (0, 0)), alerts.get(source.id)
+            )
             for source, sub in rows
         ],
         total=total,
@@ -157,11 +161,19 @@ async def create_source(
 ) -> SourceView:
     user_id = identity.user.id
     source, sub, _ = await subscribe_source(db, user_id, request.app.state.settings, data)
+    if data.auto_enrich_mode is not None:
+        await set_source_mode(db, source, identity.user, data.auto_enrich_mode)
     await commit_conflict(db, "信息源或订阅分组已变更，请重试。")
     await enqueue_due(request.app.state.redis, [source])
     counts = await article_counts(db, user_id, [source.id])
     alerts = await active_drift_summaries(db, [source.id])
-    return source_view(source, sub, counts.get(source.id, (0, 0)), alerts.get(source.id))
+    return source_view(
+        source,
+        sub,
+        await global_auto_enrich(db),
+        counts.get(source.id, (0, 0)),
+        alerts.get(source.id),
+    )
 
 
 @router.post("/sources/opml/import")
@@ -255,7 +267,11 @@ async def get_source(source_id: UUID, identity: ReadSources, db: DB) -> SourceDe
     alerts = await active_drift_summaries(db, [source_id])
     return SourceDetail(
         **source_view(
-            source, subscription, counts.get(source_id, (0, 0)), alerts.get(source_id)
+            source,
+            subscription,
+            await global_auto_enrich(db),
+            counts.get(source_id, (0, 0)),
+            alerts.get(source_id),
         ).model_dump(),
         job_runs=[JobRunView.model_validate(run) for run in await recent_runs(db, source_id)],
     )
@@ -276,11 +292,19 @@ async def update_source(
         source_id,
         data,
     )
+    if data.auto_enrich_mode is not None:
+        await set_source_mode(db, source, identity.user, data.auto_enrich_mode)
     await commit_conflict(db, "已有相同信息源，请修改地址或搜索配置。")
     await enqueue_due(request.app.state.redis, [source])
     counts = await article_counts(db, identity.user.id, [source.id])
     alerts = await active_drift_summaries(db, [source.id])
-    return source_view(source, subscription, counts.get(source.id, (0, 0)), alerts.get(source.id))
+    return source_view(
+        source,
+        subscription,
+        await global_auto_enrich(db),
+        counts.get(source.id, (0, 0)),
+        alerts.get(source.id),
+    )
 
 
 @router.post("/sources/{source_id}/fetch", status_code=202)
@@ -389,7 +413,9 @@ async def update_subscription(
     source, sub = await require_subscription(db, user_id, subscription_id)
     if "group_id" in data.model_fields_set and data.group_id is not None:
         await require_group(db, user_id, data.group_id)
-    for field, value in data.model_dump(exclude_unset=True).items():
+    if data.auto_enrich_mode is not None:
+        await set_source_mode(db, source, identity.user, data.auto_enrich_mode)
+    for field, value in data.model_dump(exclude_unset=True, exclude={"auto_enrich_mode"}).items():
         if field == "custom_title" and value and source.encrypted_credentials:
             credentials = source_credentials(source, request.app.state.settings)
             value = SecretRedactor(credential_values(credentials))(value)[:255]

@@ -20,6 +20,7 @@ from app.schemas.scraper import (
 from app.schemas.sources import SourceView
 from app.services import scraper_studio_service as studio
 from app.services.source_service import commit_conflict, source_view
+from app.services.system_settings_service import global_auto_enrich
 from app.workers.jobs import enqueue_due
 
 router = APIRouter(prefix="/sources", tags=["scraper-studio"])
@@ -125,7 +126,7 @@ async def save(
     source, subscription = await studio.save_session(db, request.app.state.settings, session, data)
     await commit_conflict(db, "信息源或订阅分组已变更，请重试。")
     await enqueue_due(request.app.state.redis, [source])
-    return source_view(source, subscription)
+    return source_view(source, subscription, await global_auto_enrich(db))
 
 
 @router.get("/{source_id}/extractor-specs")

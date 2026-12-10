@@ -40,10 +40,11 @@ type EnrichmentBilledScope = "user" | "system_shared";
 export type EnrichmentSummary = {
   status: WorkStatus;
   billed_scope: EnrichmentBilledScope;
+  retry_billed_scope?: EnrichmentBilledScope | null;
   failure_version: string | null;
   can_retry: boolean;
 };
-export type Enrichment = EnrichmentSummary & {
+export type Enrichment = EnrichmentSummary & Pick<Article, "title_translated" | "one_liner" | "importance_score"> & {
   target_lang: string;
   key_points: string[];
   suggested_tags: string[];
@@ -78,6 +79,7 @@ export type Translation = {
   error_message: string | null;
 };
 export type ArticleDetail = Article & {
+  can_generate_enrichment: boolean;
   author: string | null;
   language: string | null;
   original_url: string;
@@ -149,6 +151,10 @@ export const detailQuery = (user: User, id: string) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => api<ArticleDetail>(`/articles/${id}`, { signal }),
   retry: false,
 });
+
+export function generateArticleEnrichment(id: string) {
+  return api<Enrichment>(`/articles/${id}/enrichment`, { method: "POST" });
+}
 
 export function retryArticleEnrichment(id: string, failureVersion: string) {
   return api<Enrichment>(`/articles/${id}/enrichment/retry`, {

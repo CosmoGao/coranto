@@ -15,9 +15,8 @@ from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient, validate_http_url
 from app.models.sources import Article, JobRun, Source
 from app.schemas.wechat import WechatImportRequest, WechatImportResult
-from app.services.ai.queue import AIQueueItem
 from app.services.ingest.extractor import plain_markdown
-from app.services.ingest.pipeline import Capture, save_articles
+from app.services.ingest.pipeline import Capture, SavedArticles, save_articles
 from app.services.ingest.urls import SecretRedactor, digest, sensitive_params
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE, extract_wechat_article
 from app.services.source_service import (
@@ -277,22 +276,23 @@ async def fail_import(
     await db.commit()
 
 
-async def finish_import(db: AsyncSession, run: JobRun, data: dict) -> list[AIQueueItem]:
+async def finish_import(db: AsyncSession, run: JobRun, data: dict) -> SavedArticles:
     # 同一私有容器的正文查重与写入串行化，HTTP 请求在事务外并行执行。
     source = await db.scalar(_import_source(run.source_id, run.user_id).with_for_update())
     record = await db.scalar(select(JobRun).where(JobRun.id == run.id).with_for_update())
     if record is None or record.status != "running" or record.attempt != run.attempt:
-        return []
+        return SavedArticles()
     if source is None:
         await fail_import(db, record, AppError(404, "NOT_FOUND", "公众号导入源已不可用。"))
-        return []
+        return SavedArticles()
     article_id = await _existing_article(
         db, source.id, data["canonical_url_hash"], data["content_hash"]
     )
-    pending = []
+    saved = SavedArticles()
     if article_id is None:
-        record.items_new, pending = await save_articles(db, source, Capture(articles=[data]))
-        article_id = pending[0][0]
+        saved = await save_articles(db, source, Capture(articles=[data]))
+        record.items_new = len(saved.article_ids)
+        article_id = saved.article_ids[0]
     now = datetime.now(UTC)
     record.article_id = article_id
     record.items_fetched = record.items_matched = record.items_parsed = 1
@@ -301,4 +301,4 @@ async def finish_import(db: AsyncSession, run: JobRun, data: dict) -> list[AIQue
     record.finished_at = now
     record.duration_ms = round((now - record.started_at).total_seconds() * 1000)
     await db.commit()
-    return pending
+    return saved
