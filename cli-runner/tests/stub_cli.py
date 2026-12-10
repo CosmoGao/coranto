@@ -86,9 +86,23 @@ if model == "stream":
             }
         elif engine == "codex":
             frame = {"type": "item.delta", "delta": part}
+        elif engine == "grok":
+            frame = {
+                "type": "assistant",
+                "timestamp_ms": 123,
+                "message": {"content": [{"type": "text", "text": part}]},
+            }
         else:
             frame = {"type": "stream_event", "event": {"delta": {"text": part}}}
         print(json.dumps(frame), flush=True)
+    if engine == "grok":
+        text = "one sk-fixture two"
+        print(
+            json.dumps(
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+            )
+        )
+        usage = {"inputTokens": 8, "outputTokens": 3}
     print(
         json.dumps(
             {"event": "result", "result": {"usage": usage}}

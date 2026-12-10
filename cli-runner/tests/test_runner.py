@@ -56,7 +56,15 @@ async def test_native_calls(engine, client):
     result = await client.post(path + "/stream", json={**body, "model": "stream"})
     events = [json.loads(line) for line in result.text.splitlines()]
     assert "".join(e["text"] for e in events[:-1]) == "one [已隐藏] two"
-    assert events[-1]["type"] == "done" and events[-1]["usage"]["total_tokens"] == 10
+    completion = 3 if engine == "grok_build" else 2
+    assert events[-1] == {
+        "type": "done",
+        "usage": {
+            "prompt_tokens": 8,
+            "completion_tokens": completion,
+            "total_tokens": 8 + completion,
+        },
+    }
     async with asyncio.timeout(2):
         failure = await client.post(path + "/execute", json={**body, "model": "unauth"})
     assert failure.status_code == 401 and failure.json() == {"code": "CLI_AUTH_REQUIRED"}
@@ -73,6 +81,33 @@ async def test_internal_contract(client):
     assert {e["version"] for e in response.json()["engines"]} == {"1.2.3"}
     assert (await client.get("/v1/providers/invalid/status?engine=codex")).status_code == 422
     assert (await client.get("/healthz")).json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "status", "code"),
+    [
+        ("Not logged in", 401, "CLI_AUTH_REQUIRED"),
+        ("Invalid configuration", 502, "CLI_EXECUTION_FAILED"),
+    ],
+)
+async def test_codex_login_status_failure(client, tmp_path, diagnostic, status, code):
+    # 推理进程若被启动就留下标记，检查预检失败时两个入口都立即返回。
+    marker = tmp_path / "inference-started"
+    (tmp_path / "codex").write_text(
+        "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+        "if sys.argv[1:] == ['login', 'status']:\n"
+        f"    print({diagnostic!r}, file=sys.stderr)\n    sys.exit(1)\n"
+        f"Path({str(marker)!r}).touch()\n"
+    )
+    path = f"/v1/providers/{uuid4()}"
+    body = {"engine": "codex", "prompt": "fixture prompt", "model": "test"}
+    async with asyncio.timeout(2):
+        result = await client.post(path + "/execute", json=body)
+        assert result.status_code == status and result.json() == {"code": code}
+        stream = await client.post(path + "/stream", json=body)
+        frame = json.loads(stream.text)
+        assert frame["type"] == "error" and frame["code"] == code
+    assert not marker.exists()
 
 
 async def test_timeout_reaps_descendants(tmp_path):

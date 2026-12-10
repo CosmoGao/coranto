@@ -175,14 +175,23 @@ async def execute(provider, request, stream):
     )
     async with capacity.slot(provider, request.max_concurrency):
         with workspace(provider, adapter) as (run, _, env):
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            if request.engine == "codex":
+                # 未登录的 exec 也会重试网络连接，先用同一凭据目录检查本地登录态。
+                await capture(
+                    Command([adapter.binary, *adapter.status_args]), run, env, check=True
+                )
             command = adapter.command(request, run, stream, timeout)
-            output = Output()
+            output = Output(request.engine)
             redact = SecretRedactor()
             buffer = bytearray()
             deltas = []
             json_lines = stream or request.engine in {"codex", "agy"}
             try:
-                async with aclosing(process(command, run, env, timeout)) as results:
+                async with aclosing(
+                    process(command, run, env, deadline - loop.time())
+                ) as results:
                     async for chunk in results:
                         if isinstance(chunk, int):
                             buffer.extend(b"\n")

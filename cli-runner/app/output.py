@@ -3,6 +3,8 @@ import re
 
 import regex
 
+from app.adapters import Engine
+
 SECRET = regex.compile(
     r"""(?i)(?:Bearer\s+[\w./+=~-]+|(?:sk-|xai-|AIza)[\w-]+|eyJ[\w-]+\.[\w-]+\.[\w-]+|"""
     r"""(?:access_token|refresh_token)["']?\s*[:=]\s*["']?[^&\s"',}]+|\bcode=[^&\s"',}]+)"""
@@ -57,7 +59,8 @@ class RunnerError(Exception):
 
 
 class Output:
-    def __init__(self):
+    def __init__(self, engine: Engine):
+        self.engine = engine
         self.usage = None
         self.structured = None
         self.content = ""
@@ -86,6 +89,9 @@ class Output:
         if isinstance(usage, dict):
             prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
             completion = usage.get("completion_tokens", usage.get("output_tokens"))
+            if self.engine == "grok_build":
+                prompt = usage.get("inputTokens", prompt)
+                completion = usage.get("outputTokens", completion)
             if type(prompt) is int and type(completion) is int and min(prompt, completion) >= 0:
                 prompt += sum(
                     n
@@ -139,6 +145,10 @@ class Output:
         if kind == "assistant":
             parts = (frame.get("message") or {}).get("content", [])
             text = "".join(p.get("text", "") for p in parts if p.get("type") == "text")
+            # Grok 1.0.106 给增量帧标注时间戳，随后另发没有时间戳的全文。
+            if self.engine == "grok_build" and "timestamp_ms" in frame and text:
+                self.has_delta = True
+                return text
         if isinstance(text, str):
             self.content = text
         return ""

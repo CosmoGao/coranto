@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from sqlalchemy import select
 
 from app.core.errors import AppError
@@ -20,7 +20,9 @@ class Answer(BaseModel):
     title: str
 
 
-async def test_cli_routes_quota_and_binding(app, new_client, monkeypatch, model_server):
+async def test_cli_routes_quota_and_binding(
+    app, new_client, monkeypatch, model_server, cli_runner_url
+):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         capabilities = "/api/v1/admin/cli-runner/capabilities"
@@ -34,7 +36,10 @@ async def test_cli_routes_quota_and_binding(app, new_client, monkeypatch, model_
             **common,
             "name": "native",
             "provider_type": "cli_native",
-            "cli_engine": "codex",
+            "cli_engine": "grok_build",
+            "reasoning_model": "stream",
+            "reasoning_thinking_mode": "on",
+            "reasoning_reasoning_effort": "high",
             "is_default": True,
             "light_thinking_mode": "on",
             "light_reasoning_effort": "high",
@@ -77,12 +82,13 @@ async def test_cli_routes_quota_and_binding(app, new_client, monkeypatch, model_
         assert result.title == "标题" and run.await_count == 2
         assert run.await_args.args[1]["effort"] == "high"
 
-        async def frames(self, path, payload, stream):
-            assert path.endswith("/stream") and stream
-            yield {"type": "delta", "text": "报告"}
-            yield {"type": "done"}
-
-        monkeypatch.setattr(CLIRunnerClient, "frames", frames)
+        settings = app.state.settings.model_copy(
+            update={
+                "coranto_cli_runner_url": cli_runner_url,
+                "coranto_cli_runner_token": SecretStr("fixture"),
+            }
+        )
+        client = LLMClient(provider, settings, Quota(app.state.sessions, settings))
 
         async def report():
             return "".join(
@@ -90,15 +96,15 @@ async def test_cli_routes_quota_and_binding(app, new_client, monkeypatch, model_
                     part
                     async for part in client.stream_text(
                         client.charge("report_direct", None, tier="reasoning"),
-                        [],
-                        prompt_estimate=8,
+                        [{"role": "user", "content": "fixture prompt"}],
+                        prompt_estimate=80,
                         max_tokens=80,
                     )
                 ]
             )
 
         results = await asyncio.gather(report(), report(), return_exceptions=True)
-        assert "报告" in results
+        assert "one [已隐藏] two" in results
         assert any(
             isinstance(r, AppError) and r.code == "PROVIDER_CALL_LIMIT_EXCEEDED" for r in results
         )
@@ -114,6 +120,14 @@ async def test_cli_routes_quota_and_binding(app, new_client, monkeypatch, model_
                 "quota_blocked",
             ]
             assert any(row.total_tokens == 7 and row.latency_ms is not None for row in logs)
+            report_log = next(
+                row for row in logs if row.task_type == "report_direct" and row.status == "ok"
+            )
+            assert (
+                report_log.prompt_tokens,
+                report_log.completion_tokens,
+                report_log.total_tokens,
+            ) == (8, 3, 11)
         probe = await admin.patch(
             PROVIDERS + "/" + saved["id"], json={"embedding_provider_id": saved["id"]}
         )
