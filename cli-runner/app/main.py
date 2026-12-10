@@ -122,8 +122,11 @@ async def models(provider_id: UUID, engine: Engine):
 @router.post("/providers/{provider_id}/logout")
 async def logout(provider_id: UUID, engine: Engine):
     async with sessions.lock:
-        sessions.close_provider(provider_id)
-        return await clear_credentials(provider_id, engine)
+        try:
+            await sessions.close_provider(provider_id)
+            return await clear_credentials(provider_id, engine)
+        except OSError:
+            raise RunnerError("CLI_CLEANUP_FAILED") from None
 
 
 async def clear_credentials(provider_id, engine):

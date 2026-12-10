@@ -18,16 +18,29 @@ router = APIRouter(
 )
 
 
-async def cli_provider(provider_id: UUID, _identity: Admin, db: DB):
-    provider = await get_provider(db, provider_id)
+async def get_cli_provider(db: DB, provider_id: UUID, *, lock: bool = False):
+    provider = await get_provider(db, provider_id, lock=lock)
     if provider.provider_type != "cli_native" or not provider.cli_engine:
         raise AppError(422, "CLI_PROVIDER_REQUIRED", "请选择原生 CLI 模型服务。")
+    return provider
+
+
+async def cli_provider(provider_id: UUID, _identity: Admin, db: DB):
+    provider = await get_cli_provider(db, provider_id)
     # 状态探测和长连接期间释放数据库连接。
     await db.commit()
     return provider
 
 
 Provider = Annotated[LLMProvider, Depends(cli_provider)]
+
+
+async def locked_cli_provider(provider_id: UUID, _identity: Admin, db: DB):
+    # 登录与注销持有目标配置锁直到 Runner 响应，避免与类型切换或删除交错。
+    return await get_cli_provider(db, provider_id, lock=True)
+
+
+LockedProvider = Annotated[LLMProvider, Depends(locked_cli_provider)]
 
 
 def session_path(provider, session_id, suffix=""):
@@ -43,7 +56,7 @@ async def status(provider: Provider, request: Request):
 
 
 @router.post("/sessions", status_code=201)
-async def start(provider: Provider, data: CLIAuthStart, request: Request):
+async def start(provider: LockedProvider, data: CLIAuthStart, request: Request):
     return await request.app.state.cli_runner.request(
         "/v1/auth/sessions",
         {
@@ -102,9 +115,8 @@ async def close(provider: Provider, session_id: UUID, request: Request):
 
 
 @router.post("/logout")
-async def logout(provider: Provider, request: Request, db: DB):
-    runner = request.app.state.cli_runner
-    await runner.request(f"/v1/providers/{provider.id}/logout?engine={provider.cli_engine}", {})
+async def logout(provider: LockedProvider, request: Request, db: DB):
+    await request.app.state.cli_runner.logout(provider.id, provider.cli_engine)
     provider.credential_updated_at = datetime.now(UTC)
     await db.commit()
     return await status(provider, request)

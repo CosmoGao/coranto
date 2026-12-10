@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -177,3 +178,22 @@ async def test_lifetime_capacity_replacement_and_ownership(client, monkeypatch):
     _, short = await start(client, "codex")
     await until(lambda: short.state == "expired")
     assert short.proc.poll() is not None and not short.run.exists()
+
+
+async def test_logout_reports_home_removal_failure(client, monkeypatch):
+    binding, session = await start(client, "codex")
+    remove = shutil.rmtree
+
+    def fail_on_home(path, *args, **kwargs):
+        if path == session.home:
+            raise PermissionError
+        return remove(path, *args, **kwargs)
+
+    path = f"/v1/providers/{session.provider_id}/logout"
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", fail_on_home)
+        failure = await client.post(path, params=binding)
+    assert failure.status_code == 502 and failure.json()["code"] == "CLI_CLEANUP_FAILED"
+    assert session.proc.poll() is not None and session.home.is_dir()
+    assert (await client.post(path, params=binding)).json() == {"authenticated": False}
+    assert not session.home.exists()

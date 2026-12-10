@@ -14,6 +14,7 @@ ERRORS = {
     "CLI_CALLBACK_FAILED": (502, "登录程序未能接收回调。"),
     "CALLBACK_PORT_NOT_OWNED": (400, "请粘贴当前登录会话的完整本机回调地址。"),
     "CLI_ALREADY_AUTHENTICATED": (409, "该服务已登录。"),
+    "CLI_CLEANUP_FAILED": (502, "Runner 未能确认凭据已清除，请检查后重试。"),
     "CLI_SESSION_NOT_FOUND": (404, "登录会话已结束，请重新连接。"),
     "CLI_RUNNER_DISABLED": (503, "尚未启用 CLI Runner。"),
     "CLI_RUNNER_UNAVAILABLE": (503, "无法连接 CLI Runner，请检查内部服务配置。"),
@@ -95,6 +96,11 @@ class CLIRunnerClient:
     async def request(self, path, body=None, *, method=None):
         async with aclosing(self.frames(path, body, method=method)) as frames:
             return await anext(frames)
+
+    async def logout(self, provider_id, engine):
+        result = await self.request(f"/v1/providers/{provider_id}/logout?engine={engine}", {})
+        if result.get("authenticated") is not False:
+            raise error("CLI_CLEANUP_FAILED")
 
     @asynccontextmanager
     async def auth_events(self, path, cursor):

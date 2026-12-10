@@ -447,13 +447,18 @@ async def update_llm_provider(
     db: DB,
 ) -> LLMProviderView:
     return await model_view(
-        db, await llm.save_provider(db, request.app.state.settings, data, provider_id)
+        db,
+        await llm.save_provider(
+            db, request.app.state.settings, data, provider_id, runner=request.app.state.cli_runner
+        ),
     )
 
 
 @router.delete("/llm-providers/{provider_id}", status_code=204)
-async def remove_llm_provider(provider_id: UUID, _identity: Admin, db: DB) -> None:
-    await llm.delete_provider(db, provider_id)
+async def remove_llm_provider(
+    provider_id: UUID, request: Request, _identity: Admin, db: DB
+) -> None:
+    await llm.delete_provider(db, provider_id, request.app.state.cli_runner)
 
 
 @router.post("/llm-providers/{provider_id}/test")
