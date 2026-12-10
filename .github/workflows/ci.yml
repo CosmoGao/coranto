@@ -70,7 +70,24 @@ jobs:
       - run: echo "CORANTO_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$GITHUB_ENV"
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      - run: uv run --locked alembic upgrade head
+      - name: 校验无 Runner 的旧版 HTTP 模型配置升级
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          uv run --locked alembic upgrade 0017_enrichment_retry_batches
+          sql() { docker exec -i "$PG_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U coranto -d coranto; }
+          sql <<'SQL'
+          INSERT INTO llm_providers (id, name, base_url, light_model, reasoning_model, is_default)
+          VALUES (gen_random_uuid(), 'upgrade-fixture', 'https://fixture.invalid/v1', 'light', 'reason', true);
+          SQL
+          uv run --locked alembic upgrade head
+          count=$(sql <<'SQL'
+          SELECT count(*) FROM llm_providers WHERE name = 'upgrade-fixture'
+            AND is_default AND provider_type = 'openai_compatible' AND cli_engine IS NULL
+            AND base_url = 'https://fixture.invalid/v1' AND light_model = 'light' AND reasoning_model = 'reason';
+          SQL
+          )
+          test "$count" = 1
       - run: uv run --locked pytest -v
 
   sandbox-ci:
@@ -189,6 +206,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import os
+          import secrets
           import subprocess
 
           expected_networks = {
@@ -197,11 +216,25 @@ jobs:
               "sandbox": {"sandbox_net"}, "cli-runner": {"cli_runner_net"},
           }
           for override in ([], ["-f", "docker-compose.build.yml"], ["-f", "docker-compose.dev.yml"]):
-              config = subprocess.check_output([
+              compose = [
                   "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
-                  *override, "--profile", "cli", "config", "--format", "json",
-              ])
+                  *override,
+              ]
+              config_args = ["config", "--format", "json"]
+              default = json.loads(subprocess.check_output([*compose, *config_args]))["services"]
+              assert "cli-runner" not in default
+              for name in ("backend", "worker"):
+                  assert "cli-runner" not in default[name].get("depends_on", {})
+                  assert default[name]["environment"]["CORANTO_CLI_RUNNER_URL"] == ""
+                  assert default[name]["environment"]["CORANTO_CLI_RUNNER_TOKEN"] == ""
+              token = secrets.token_hex(32)
+              config = subprocess.check_output(
+                  [*compose, "--profile", "cli", *config_args],
+                  env={**os.environ, "CORANTO_CLI_RUNNER_TOKEN": token},
+              )
               services = json.loads(config)["services"]
+              assert all(services[n]["environment"]["CORANTO_CLI_RUNNER_TOKEN"] == token
+                         for n in ("backend", "worker", "cli-runner"))
               for name, networks in expected_networks.items():
                   assert set(services[name]["networks"]) == networks, name
               runner = services["cli-runner"]

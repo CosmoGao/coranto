@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import secrets
 import tempfile
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +23,9 @@ async def verify():
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://runner",
+        headers={"X-CLI-Runner-Token": os.environ["CORANTO_CLI_RUNNER_TOKEN"]},
     ) as client:
         for engine, model in (("grok_build", "grok-build"), ("codex", "gpt-5.4")):
             path = f"/v1/providers/{uuid4()}"
@@ -113,6 +117,7 @@ async def verify():
 
 
 if __name__ == "__main__":
+    os.environ["CORANTO_CLI_RUNNER_TOKEN"] = secrets.token_hex(32)
     with tempfile.TemporaryDirectory() as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
