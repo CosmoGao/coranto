@@ -69,5 +69,26 @@ async def test_codex_setup_catalog_and_probe(app, new_client, runner, tmp_path, 
         response = await admin.post(path + "/test")
         assert response.status_code == 200, response.text
         assert (home / "probe-model").read_text() == selection["light_model"]
+        (home / "revoked").touch()
+        assert (await admin.get(path + "/cli-auth/status")).json()["authenticated"]
+        rejected = await admin.post(catalog, json=request)
+        assert (
+            rejected.status_code == 401 and rejected.json()["error"]["code"] == "CLI_AUTH_REQUIRED"
+        )
+        assert (home / ".codex/auth.json").is_file()
+        assert not (await admin.get(path + "/cli-auth/status")).json()["authenticated"]
+        assert (await admin.post(catalog, json=other)).json() == {"models": ["another-account"]}
+        (home / "approve").unlink()
+        retry = await admin.post(path + "/cli-auth/sessions", json={"mode": "device"})
+        assert retry.status_code == 201, retry.text
+        assert not (await admin.get(path + "/cli-auth/status")).json()["authenticated"]
+        (home / "revoked").unlink()
+        (home / "approve").touch()
+        async with asyncio.timeout(8):
+            events = await admin.get(
+                f"{path}/cli-auth/sessions/{retry.json()['session_id']}/events"
+            )
+        assert '"authenticated"' in events.text
+        assert (await admin.post(catalog, json=request)).json() == {"models": ["fixture-new"]}
         await admin.post(path + "/cli-auth/logout")
         assert (await admin.post(catalog, json=request)).status_code == 401

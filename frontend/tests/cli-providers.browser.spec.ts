@@ -11,7 +11,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       let attempt = 0;
       let requests = 0;
       let failCatalog = false;
-      let expireDuringRefresh = false;
+      let revoked = false;
+      let rejectedByRunner = false;
       const pending = { id: "native", name: "待配置", base_url: "", provider_type: "cli_native",
         cli_engine: "codex", light_model: "", reasoning_model: "", is_enabled: false };
       let reserved = false;
@@ -39,21 +40,27 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           json = pending;
         }
         if (path.endsWith("/cli-auth/status")) {
-          confirmed = authenticated;
-          json = { installed: true, authenticated, version: "1.2.3" };
+          confirmed = authenticated && !rejectedByRunner;
+          json = { installed: true, authenticated: confirmed, version: "1.2.3" };
         }
-        if (path.endsWith("/sessions")) json = { session_id: String(++attempt) };
+        if (path.endsWith("/sessions")) {
+          if (authenticated && !rejectedByRunner) return route.fulfill({ status: 409, json: {} });
+          json = { session_id: String(++attempt) };
+        }
         if (path.endsWith("/events")) {
           const status = retry && attempt === 1 ? "active" : retry && attempt === 2 ? "failed" : "authenticated";
           authenticated = status === "authenticated";
+          if (authenticated) revoked = rejectedByRunner = false;
           return route.fulfill({ contentType: "text/event-stream", body: `event: status\ndata: ${JSON.stringify({ status })}\n\n` });
         }
         if (path.endsWith("/models")) {
           expect(confirmed).toBe(true);
           expect(req.postDataJSON()).toEqual({ provider_type: "cli_native", cli_engine: "codex", provider_id: "native" });
           requests++;
-          if (expireDuringRefresh) {
-            authenticated = confirmed = false;
+          if (revoked) {
+            // 厂商拒绝凭据时，本地 CLI 的登录记录仍然存在。
+            expect(authenticated).toBe(true);
+            rejectedByRunner = true;
             return route.fulfill({ status: 401, json: { error: { code: "CLI_AUTH_REQUIRED", message: "请先登录。" } } });
           }
           if (failCatalog) return route.fulfill({ status: 502, json: {} });
@@ -143,17 +150,16 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await row.getByRole("button", { name: "测试连接" }).click();
       await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
       if (retry) {
+        revoked = true;
         await edit.click();
-        await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toBeVisible();
-        expireDuringRefresh = true;
-        await dialog.getByRole("button", { name: "刷新模型列表" }).click();
-        await expect(dialog.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
-        await dialog.getByRole("button", { name: "取消" }).click();
-        const before = requests;
-        await edit.click();
-        await expect(dialog.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+        await expect(dialog.getByText(/请重新登录 Codex/)).toBeVisible();
         await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
-        expect(requests).toBe(before);
+        const before = requests;
+        await dialog.getByRole("button", { name: "网页连接登录" }).click();
+        await start.click();
+        await expect(login).toHaveCount(0);
+        await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
+        expect(requests).toBe(before + 1);
       }
     });
   }

@@ -111,7 +111,6 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     retry: false, gcTime: 0,
   });
   const authenticated = !!target && auth.isSuccess && auth.isFetchedAfterMount && auth.data.authenticated;
-  const configure = !codexSetup || authenticated;
   function handleAuthError(failure: unknown) {
     if (target && failure instanceof ApiError && failure.code === "CLI_AUTH_REQUIRED") {
       client.setQueryData<CLIAuthStatus>(authKey, (info) => info && { ...info, authenticated: false });
@@ -132,6 +131,8 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
       }
     },
   });
+  const checkingCatalog = codexSetup && authenticated && accountModels.isPending;
+  const configure = !codexSetup || (authenticated && !checkingCatalog);
   const presets = useQuery({
     queryKey: ["admin", "llm-provider-presets", userId],
     queryFn: ({ signal }) => api<LLMProviderPreset[]>(PROVIDERS + "/presets", { signal }),
@@ -302,17 +303,20 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
             </Field>}
           {codexSetup && !authenticated && <div className="form-fields">
             <p role="status">{target && auth.isFetching ? "正在检查 Codex 登录状态…" :
-              auth.error ? errorMessage(auth.error) : "登录 Codex 后，即可选择该账号的轻量和推理模型。"}</p>
+              auth.error ? errorMessage(auth.error) : provider && !pendingSetup(provider)
+                ? "请重新登录 Codex。授权完成后将刷新当前账号的模型目录。"
+                : "登录 Codex 后，即可选择该账号的轻量和推理模型。"}</p>
             {auth.isError ? <Button variant="secondary" onClick={() => void auth.refetch()}>重新检测</Button> :
               <Button ref={loginButton} variant="secondary" loading={busy} loadingLabel="正在准备登录…"
                 disabled={!!target && auth.isFetching} onClick={() => void openLogin()}>网页连接登录</Button>}
             {target && <p className="muted">关闭后，可在模型服务列表继续配置或删除此服务。</p>}
           </div>}
-          {configure && <>
-          <Field label="名称" required error={fields.name}>
+          {(!codexSetup || authenticated) && <Field label="名称" required error={fields.name}>
             {(props) => <Input {...props} ref={nameInput} required value={draft.name} maxLength={128}
               onChange={(event) => edit("name", event.target.value)} />}
-          </Field>
+          </Field>}
+          {checkingCatalog && <p role="status">正在获取当前账号的模型目录…</p>}
+          {configure && <>
           {cli ? <>
             {([
               ["max_concurrency", "并发上限", 1, 8], ["timeout_seconds", "单次超时（秒）", 30, 600],

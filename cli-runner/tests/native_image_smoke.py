@@ -48,11 +48,18 @@ async def verify_codex_catalog():
         )
         template = json.loads(bundled)["models"][0]
         visible = ["fixture-fast", "fixture-deep"]
+        revoked = False
 
         class Catalog(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path.split("?")[0] != "/models":
                     self.send_error(404)
+                    return
+                if revoked:
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"code":"token_invalidated"}}')
                     return
                 models = [dict(template, slug=slug, visibility="list") for slug in visible]
                 models.append(dict(template, slug="fixture-hidden", visibility="hide"))
@@ -73,13 +80,30 @@ async def verify_codex_catalog():
                 assert await executor.codex_model_names(run, home, env) == visible
                 visible[1] = "fixture-new"
                 assert await executor.codex_model_names(run, home, env) == visible
+                revoked = True
+                try:
+                    await executor.codex_model_names(run, home, env)
+                except RunnerError as error:
+                    assert error.code == "CLI_AUTH_REQUIRED", error.code
+                else:
+                    raise AssertionError("厂商撤销授权后应要求重新登录")
+                rc, _ = await executor.capture(Command(["codex", "login", "status"]), run, env)
+                assert rc == 0 and not await executor.is_authenticated("codex", run, home, env)
+                # 模拟重新授权后的文件替换，验证旧凭据的拒绝标记不会影响新目录。
+                replacement = config / "login-fixture.json"
+                replacement.write_bytes((config / "auth.json").read_bytes())
+                replacement.replace(config / "auth.json")
+                revoked = False
+                assert await executor.is_authenticated("codex", run, home, env)
+                assert await executor.codex_model_names(run, home, env) == visible
             finally:
                 server.shutdown()
                 thread.join()
         try:
             await executor.codex_model_names(run, home, env)
         except RunnerError as error:
-            assert error.code == "CLI_EXECUTION_FAILED"
+            assert error.code == "CLI_EXECUTION_FAILED", error.code
+            assert await executor.is_authenticated("codex", run, home, env)
         else:
             raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
