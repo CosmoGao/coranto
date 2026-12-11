@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { CLI_ENGINES, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
+import { CLI_ENGINES, cliAuthStatusKey, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
 import type {
-  EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
+  CLIAuthStatus, EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
 } from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
@@ -12,7 +12,7 @@ import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
-import { CLIConnection } from "./CLILoginDrawer";
+import { CLIConnection, CLILoginDrawer } from "./CLILoginDrawer";
 import { LLMModelInput } from "./LLMModelInput";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
@@ -66,6 +66,10 @@ function ThinkingFields({ label, mode, effort, modeError, effortError, setMode, 
   </div>;
 }
 
+function pendingSetup(provider?: LLMProvider) {
+  return provider?.cli_engine === "codex" && provider.light_model === "";
+}
+
 function ProviderEditor({ provider, providers, runner, userId, close, saved, focusOnClose }: {
   provider?: LLMProvider; providers: LLMProvider[]; runner?: RunnerCapabilities; userId: string; close: () => void; saved: () => void;
   focusOnClose: () => HTMLElement | null;
@@ -77,7 +81,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     max_concurrency: String(provider?.cli_config?.max_concurrency ?? 1),
     timeout_seconds: String(provider?.cli_config?.timeout_seconds ?? 180),
     daily_call_limit: String(provider?.cli_config?.daily_call_limit ?? ""),
-    name: provider?.name ?? "", base_url: provider?.base_url ?? "",
+    name: pendingSetup(provider) ? "" : provider?.name ?? "", base_url: provider?.base_url ?? "",
     light_model: provider?.light_model ?? "", reasoning_model: provider?.reasoning_model ?? "",
     embedding_model: provider?.embedding_model ?? "",
     light_thinking_mode: provider?.light_thinking_mode ?? "default",
@@ -85,12 +89,51 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     reasoning_thinking_mode: provider?.reasoning_thinking_mode ?? "default",
     reasoning_reasoning_effort: provider?.reasoning_reasoning_effort ?? null,
     max_context_tokens: String(provider?.max_context_tokens ?? 128000),
-    is_enabled: provider?.is_enabled ?? true, is_default: provider?.is_default ?? false,
+    is_enabled: pendingSetup(provider) || (provider?.is_enabled ?? true), is_default: provider?.is_default ?? false,
     api_key: "", clear_credentials: false,
   }));
   const [draft, setDraft] = useState(initial);
   const cli = draft.provider_type === "cli_native";
   const detected = runner?.engines.find((engine) => engine.engine === draft.cli_engine);
+  const client = useQueryClient();
+  const [setup, setSetup] = useState<LLMProvider>();
+  const [loginOpen, setLoginOpen] = useState(false);
+  const loginButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const codex = cli && draft.cli_engine === "codex";
+  const codexSetup = codex && (!provider || provider.cli_engine === "codex");
+  const target = codexSetup ? provider ?? setup : undefined;
+  const authPath = target && `${PROVIDERS}/${target.id}/cli-auth`;
+  const authKey = cliAuthStatusKey(userId, target);
+  const auth = useQuery({
+    queryKey: authKey, enabled: !!authPath,
+    queryFn: ({ signal }) => api<CLIAuthStatus>(authPath + "/status", { signal }),
+    retry: false, refetchOnMount: "always",
+  });
+  const authenticated = !!target && auth.isSuccess && auth.isFetchedAfterMount && auth.data.authenticated;
+  async function handleAuthError(failure: unknown) {
+    if (target && failure instanceof ApiError && failure.code === "CLI_AUTH_REQUIRED") {
+      await client.cancelQueries({ queryKey: authKey, exact: true });
+      client.setQueryData<CLIAuthStatus>(authKey, (info) => info && { ...info, authenticated: false });
+    }
+  }
+  const catalogProviderId = authenticated ? target.id : null;
+  const accountModels = useQuery({
+    queryKey: ["admin", "codex-editor-models", userId, catalogProviderId],
+    enabled: authenticated, retry: false, gcTime: 0, refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) => {
+      try {
+        return await api<{ models: string[] }>(PROVIDERS + "/models", {
+          method: "POST", signal, body: { provider_type: "cli_native", cli_engine: "codex", provider_id: catalogProviderId },
+        });
+      } catch (failure) {
+        if (!signal.aborted) await handleAuthError(failure);
+        throw failure;
+      }
+    },
+  });
+  const checkingCatalog = codexSetup && authenticated && accountModels.isPending;
+  const configure = !codexSetup || (authenticated && !checkingCatalog);
   const presets = useQuery({
     queryKey: ["admin", "llm-provider-presets", userId],
     queryFn: ({ signal }) => api<LLMProviderPreset[]>(PROVIDERS + "/presets", { signal }),
@@ -111,7 +154,12 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
   const cancel = useRef<HTMLButtonElement>(null);
   const baseURL = useRef<HTMLInputElement>(null);
   const discovery = useRef<AbortController | null>(null);
-  const models = catalog.models ?? EMPTY_MODELS;
+  const visibleCatalog: Catalog = codexSetup ? {
+    pending: accountModels.isFetching,
+    error: accountModels.error ? errorMessage(accountModels.error) + " 可重试或手工输入模型 ID。" : undefined,
+    models: accountModels.isSuccess ? accountModels.data.models : undefined,
+  } : catalog;
+  const models = visibleCatalog.models ?? EMPTY_MODELS;
   const embeddings = [...models].sort((first, second) =>
     Number(EMBEDDING_MODEL.test(second)) - Number(EMBEDDING_MODEL.test(first)));
 
@@ -170,6 +218,23 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     }
   }
 
+  async function openLogin() {
+    setBusy(true);
+    setError("");
+    try {
+      if (!target) {
+        const pending = await api<LLMProvider>(PROVIDERS + "/codex-setup", { method: "POST" });
+        setSetup(pending);
+        void client.invalidateQueries({ queryKey: ["admin", "llm-providers", userId] });
+      }
+      setLoginOpen(true);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function requestClose() {
     if (busy) return;
     if (Object.entries(initial).some(([key, value]) => draft[key as keyof typeof draft] !== value)) {
@@ -181,15 +246,16 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || discard) return;
+    if (busy || discard || !configure) return;
     setBusy(true);
     setError("");
     setFields({});
     const { api_key, clear_credentials, cli_engine, base_url, embedding_model, embedding_provider_id,
       max_concurrency, timeout_seconds, daily_call_limit, ...settings } = draft;
     try {
-      await api(provider ? `${PROVIDERS}/${provider.id}` : PROVIDERS, {
-        method: provider ? "PATCH" : "POST",
+      const id = provider?.id ?? target?.id;
+      await api(id ? `${PROVIDERS}/${id}` : PROVIDERS, {
+        method: id ? "PATCH" : "POST",
         body: {
           ...settings, max_context_tokens: Number(settings.max_context_tokens),
           ...(cli ? {
@@ -206,6 +272,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
       });
       saved();
     } catch (failure) {
+      await handleAuthError(failure);
       setError(errorMessage(failure));
       if (failure instanceof ApiError) setFields(failure.fields);
     } finally {
@@ -226,20 +293,32 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
         <div className="overlay-body form-fields">
           <FormError message={error} />
           <Field label="接入类型">
-            {(props) => <Select {...props} value={draft.provider_type} options={[
+            {(props) => <Select {...props} value={draft.provider_type} disabled={busy} options={[
               { value: "openai_compatible", label: "OpenAI 兼容 HTTP" }, { value: "cli_native", label: "原生 CLI 订阅直调" },
             ]} onValueChange={(value) => edit("provider_type", value as LLMProvider["provider_type"])} />}
           </Field>
-          <Field label="名称" required error={fields.name}>
-            {(props) => <Input {...props} required value={draft.name} maxLength={128}
-              onChange={(event) => edit("name", event.target.value)} />}
-          </Field>
-          {cli ? <>
-            <Field label="CLI 引擎" help={runner?.healthy ? (detected?.installed ? `已安装 · ${detected.version}` : "尚未安装该引擎")
+          {cli && <Field label="CLI 引擎" help={runner?.healthy ? (detected?.installed ? `已安装 · ${detected.version}` : "尚未安装该引擎")
               : runner?.enabled ? "无法连接 Runner" : "Runner 尚未启用或状态未知"}>
-              {(props) => <Select {...props} value={draft.cli_engine} options={CLI_ENGINES.map((value) => ({ value, label: value }))}
+              {(props) => <Select {...props} value={draft.cli_engine} disabled={busy} options={CLI_ENGINES.map((value) => ({ value, label: value }))}
                 onValueChange={(value) => edit("cli_engine", value as CLIEngine)} />}
-            </Field>
+            </Field>}
+          {codexSetup && !authenticated && <div className="form-fields">
+            <p role="status">{target && auth.isFetching ? "正在检查 Codex 登录状态…" :
+              auth.error ? errorMessage(auth.error) : provider && !pendingSetup(provider)
+                ? "请重新登录 Codex。授权完成后将刷新当前账号的模型目录。"
+                : "登录 Codex 后，即可选择该账号的轻量和推理模型。"}</p>
+            {auth.isError ? <Button variant="secondary" onClick={() => void auth.refetch()}>重新检测</Button> :
+              <Button ref={loginButton} variant="secondary" loading={busy} loadingLabel="正在准备登录…"
+                disabled={!!target && auth.isFetching} onClick={() => void openLogin()}>网页连接登录</Button>}
+            {target && <p className="muted">关闭后，可在模型服务列表继续配置或删除此服务。</p>}
+          </div>}
+          {(!codexSetup || authenticated) && <Field label="名称" required error={fields.name}>
+            {(props) => <Input {...props} ref={nameInput} required value={draft.name} maxLength={128}
+              onChange={(event) => edit("name", event.target.value)} />}
+          </Field>}
+          {checkingCatalog && <p role="status">正在获取当前账号的模型目录…</p>}
+          {configure && <>
+          {cli ? <>
             {([
               ["max_concurrency", "并发上限", 1, 8], ["timeout_seconds", "单次超时（秒）", 30, 600],
               ["daily_call_limit", "每日调用上限（UTC）", 0, 100000],
@@ -279,15 +358,17 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
           {provider?.credential_configured && <Checkbox label="清空已保存的凭据" checked={draft.clear_credentials}
             disabled={!!draft.api_key} onCheckedChange={(value) => edit("clear_credentials", value === true)} />}
           </>}
+          {codex && !codexSetup ? <p className="muted">切换引擎后，可登录 Codex 并刷新账号模型目录。</p> :
           <div className="llm-catalog-actions">
-            <Button variant="secondary" loading={catalog.pending} loadingLabel="正在获取模型…"
-              disabled={busy || (!cli && !draft.base_url.trim())} onClick={() => void fetchModels()}>获取模型列表</Button>
+            <Button variant="secondary" loading={visibleCatalog.pending} loadingLabel="正在获取模型…"
+              disabled={busy || (!cli && !draft.base_url.trim())} onClick={() => codexSetup ? void accountModels.refetch() : void fetchModels()}>
+              {codexSetup ? "刷新模型列表" : "获取模型列表"}</Button>
             <div role="status">
-              {catalog.error && <p className="field-error">{catalog.error}</p>}
-              {catalog.models && <p className="llm-probe-ok">{catalog.models.length
-                ? `已获取 ${catalog.models.length} 个模型。` : "列表为空，可以手工输入模型 ID。"}</p>}
+              {visibleCatalog.error && <p className="field-error">{visibleCatalog.error}</p>}
+              {visibleCatalog.models && <p className="llm-probe-ok">{models.length
+                ? `已获取 ${models.length} 个模型。` : "列表为空，可以手工输入模型 ID。"}</p>}
             </div>
-          </div>
+          </div>}
           <LLMModelInput label="轻量模型" help="用于结构化加工和全文翻译。" required error={fields.light_model}
             value={draft.light_model} models={models} onChange={(value) => edit("light_model", value)} />
           <ThinkingFields label="轻量模型" mode={draft.light_thinking_mode} effort={draft.light_reasoning_effort}
@@ -319,13 +400,20 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
           }} />
           <Checkbox label="设为全局默认" checked={draft.is_default} disabled={!draft.is_enabled}
             onCheckedChange={(value) => edit("is_default", value === true)} />
+          </>}
         </div>
         <div className="form-actions">
           <Button variant="secondary" ref={cancel} disabled={busy} onClick={requestClose}>取消</Button>
-          <Button type="submit" loading={busy} loadingLabel="正在保存…">保存模型服务</Button>
+          {configure && <Button type="submit" loading={busy} loadingLabel="正在保存…">保存模型服务</Button>}
         </div>
       </form>
     </Drawer>
+    {loginOpen && target && authPath && <CLILoginDrawer provider={target} path={authPath}
+      focusOnClose={() => loginButton.current ?? nameInput.current ?? cancel.current}
+      close={() => { setLoginOpen(false); void auth.refetch(); }}
+      refresh={() => { void auth.refetch().then((result) => {
+        if (result.isSuccess && result.data.authenticated) setLoginOpen(false);
+      }); }} />}
     {discard && <Dialog open title="放弃修改？" description="关闭后需重新填写尚未保存的模型服务配置。"
       onOpenChange={setDiscard} focusOnOpen={() => keep.current} focusOnClose={() => cancel.current}>
       <div className="form-actions">
@@ -436,17 +524,17 @@ export function LLMProviders({ userId }: { userId: string }) {
           <div>
             <strong>{provider.name}</strong>
             <div className="muted">{provider.provider_type === "cli_native" ? `原生 CLI · ${provider.cli_engine}` : provider.base_url}</div>
-            <div className="llm-actions"><Badge>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
+            <div className="llm-actions"><Badge>{pendingSetup(provider) ? "待配置" : provider.is_enabled ? "已启用" : "已停用"}</Badge>
               {provider.is_default && <Badge tone="info">全局默认</Badge>}</div>
           </div>
-          <div className="llm-model-summary">
+          <div className="llm-model-summary">{pendingSetup(provider) ? <p>编辑服务以继续配置模型。</p> : <>
             <div><p>轻量 · {provider.light_model}</p>
               <p className="muted">{thinkingSummary(provider.light_thinking_mode, provider.light_reasoning_effort)}</p></div>
             <div><p>推理 · {provider.reasoning_model}</p>
               <p className="muted">{thinkingSummary(provider.reasoning_thinking_mode, provider.reasoning_reasoning_effort)}</p></div>
-            <p>向量 · {provider.embedding_provider_name ?? provider.embedding_model ?? "未配置"}</p>
+            <p>向量 · {provider.embedding_provider_name ?? provider.embedding_model ?? "未配置"}</p></>}
           </div>
-          <div>{provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
+          <div>{pendingSetup(provider) ? null : provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
             offline={runner.data?.healthy === false} refreshRunner={() => void runner.refetch()}
             test={() => void testProvider(provider)} probe={probe} /> : <p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>}
             {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
@@ -454,7 +542,7 @@ export function LLMProviders({ userId }: { userId: string }) {
           <div>
             <div className="llm-actions">
               <Button variant="secondary" size="compact" loading={probe?.busy} loadingLabel="正在测试…"
-                onClick={() => void testProvider(provider)}>测试连接</Button>
+                disabled={pendingSetup(provider)} onClick={() => void testProvider(provider)}>测试连接</Button>
               <Button variant="ghost" size="compact" aria-label={`编辑 ${provider.name}`} disabled={probe?.busy}
                 onClick={(event) => open(event, { kind: "edit", provider })}>编辑</Button>
               <Button variant="text" size="compact" aria-label={`删除 ${provider.name}`} disabled={probe?.busy}

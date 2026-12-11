@@ -18,6 +18,7 @@ from app.executor import (
     STATUSES,
     capacity,
     capture,
+    codex_model_names,
     execute,
     inspect_binary,
     is_authenticated,
@@ -104,6 +105,10 @@ async def status(provider_id: UUID, engine: Engine):
 @router.get("/providers/{provider_id}/models")
 async def models(provider_id: UUID, engine: Engine):
     adapter = ADAPTER_REGISTRY[engine]
+    if engine == "codex":
+        async with capacity.slot(provider_id, 1):
+            with workspace(provider_id, adapter) as (run, home, env):
+                return {"models": await codex_model_names(run, home, env)}
     names = list(adapter.models)
     if adapter.status_args == ("models",):
         async with capacity.slot(provider_id, 1):

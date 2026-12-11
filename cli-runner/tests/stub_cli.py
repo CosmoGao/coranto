@@ -16,6 +16,11 @@ assert home.stat().st_mode & 0o777 == 0o700
 if args == ["--version"]:
     print("fixture 1.2.3")
     sys.exit()
+if args == ["debug", "models"]:
+    catalog = json.dumps({"models": [{"slug": "fixture-light", "visibility": "list"}]})
+    (Path(os.environ["CODEX_HOME"]) / "models_cache.json").write_text(catalog)
+    print(catalog)
+    sys.exit()
 if args == ["models"]:
     print("fixture-model")
     sys.exit()

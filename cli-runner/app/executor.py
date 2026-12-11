@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid6 import uuid7
 
 from app.adapters import ADAPTER_REGISTRY, Command
+from app.codex_catalog import rejected_auth, retry_catalog
 from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -175,6 +176,48 @@ async def capture(command, run, env, timeout=8, *, check=False):
             chunks.extend(item)
 
 
+async def codex_model_names(run, home, env):
+    if not await is_authenticated("codex", run, home, env):
+        raise RunnerError("CLI_AUTH_REQUIRED")
+    # 0.175 的 debug models 会复用五分钟缓存，远端失败时还会成功输出内置目录。
+    # 在当前服务独占槽位内强制刷新，只接受 CLI 本次从账号取得并落盘的目录。
+    cache = Path(env["CODEX_HOME"]) / "models_cache.json"
+    previous = cache.with_suffix(".previous")
+    try:
+        if cache.exists():
+            cache.replace(previous)
+        try:
+            await capture(
+                Command(["codex", "debug", "models"]), run, env, timeout=30, check=True
+            )
+            if not cache.exists():
+                await retry_catalog(run, env, MAX_BYTES)
+            with cache.open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError
+            items = json.loads(raw)["models"]
+            if not isinstance(items, list):
+                raise ValueError
+        except BaseException:
+            if previous.exists():
+                previous.replace(cache)
+            raise
+        previous.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise RunnerError("CLI_EXECUTION_FAILED") from None
+    names = [
+        item["slug"]
+        for item in items
+        if isinstance(item, dict)
+        and item.get("visibility") == "list"
+        and isinstance(item.get("slug"), str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}", item["slug"])
+        and clean(item["slug"]) == item["slug"]
+    ]
+    return list(dict.fromkeys(names))
+
+
 async def execute(provider, request, stream):
     adapter = ADAPTER_REGISTRY[request.engine]
     timeout = request.timeout_seconds or int(
@@ -185,6 +228,8 @@ async def execute(provider, request, stream):
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             if request.engine == "codex":
+                if rejected_auth(Path(env["CODEX_HOME"])):
+                    raise RunnerError("CLI_AUTH_REQUIRED")
                 # 未登录的 exec 也会重试网络连接，先用同一凭据目录检查本地登录态。
                 await capture(
                     Command([adapter.binary, *adapter.status_args]), run, env, check=True
@@ -264,6 +309,8 @@ async def inspect_binary(adapter):
 
 async def is_authenticated(engine, run, home, env):
     adapter = ADAPTER_REGISTRY[engine]
+    if engine == "codex" and rejected_auth(Path(env["CODEX_HOME"])):
+        return False
     if adapter.status_args:
         rc, output = await capture(Command([adapter.binary, *adapter.status_args]), run, env)
         authenticated = rc == 0 and not AUTH_ERROR.search(output.encode())

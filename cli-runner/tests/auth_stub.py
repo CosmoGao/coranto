@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import socket
 import sys
@@ -26,6 +27,36 @@ if args == ["--version"]:
     sys.exit()
 if args in (["models"], ["login", "status"]):
     sys.exit(0 if credential.exists() else 1)
+if engine == "codex" and args == ["app-server"]:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request["method"] == "model/list" and (home / "revoked").exists():
+            print(
+                'event.name="codex.api_request" duration_ms=2 http.response.status_code=401 '
+                'success=false endpoint="/models" auth.header_attached=true auth.mode="test"',
+                file=sys.stderr,
+                flush=True,
+            )
+        print(json.dumps({"id": request["id"], "result": {}}), flush=True)
+    sys.exit()
+if engine == "codex" and args == ["debug", "models"]:
+    assert credential.exists() and Path(os.environ["CODEX_HOME"]) == credential.parent
+    cache = credential.parent / "models_cache.json"
+    upstream = credential.parent / "fixture-models.json"
+    if not cache.exists() and upstream.exists() and not (home / "revoked").exists():
+        cache.write_bytes(upstream.read_bytes())
+    print(
+        cache.read_text()
+        if cache.exists()
+        else '{"models":[{"slug":"bundled","visibility":"list"}]}'
+    )
+    sys.exit()
+if engine == "codex" and args[:1] == ["exec"]:
+    assert credential.exists() and "Reply with OK" in sys.stdin.read()
+    (home / "probe-model").write_text(args[args.index("--model") + 1])
+    Path(args[args.index("-o") + 1]).write_text("OK")
+    print('{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}')
+    sys.exit()
 if args == ["logout"]:
     sys.exit()
 assert os.isatty(0) and termios.tcgetwinsize(0) == (32, 500)
