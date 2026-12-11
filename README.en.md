@@ -76,7 +76,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-In production, pin `CORANTO_VERSION` to a published and verified release tag. Build from source to try unreleased features. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`. The Web and Tier 2 services use `ghcr.io/cosmogao/coranto-web` and `ghcr.io/cosmogao/coranto-sandbox` respectively. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
+In production, pin `CORANTO_VERSION` to a published and verified release tag. Build from source to try unreleased features. `backend` and `worker` share `ghcr.io/cosmogao/coranto-backend`. The Web and Tier 2 services use `ghcr.io/cosmogao/coranto-web` and `ghcr.io/cosmogao/coranto-sandbox` respectively. The optional `cli` profile uses the matching `ghcr.io/cosmogao/coranto-cli-runner` image. The default binding is `CORANTO_BIND_ADDR=127.0.0.1`, with the app available at `http://127.0.0.1:8080`.
 
 ```bash
 docker compose up -d --wait
@@ -97,7 +97,7 @@ Set an optional embedding model on the default provider to enable related covera
 
 ## Process articles with a CLI subscription
 
-Before upgrading from v0.2.4, follow the backup procedure below. The backend applies migrations 0018 and 0019 at startup. Existing HTTP providers, default models and automatic summaries keep their settings. HTTP-only installations can use their existing startup command.
+[v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) adds browser sign-in for four native CLIs and per-source control over automatic summaries. Before upgrading from v0.2.4, follow the backup procedure below. The backend applies `0018_ai_enrichment_controls` followed by `0019_cli_native_providers` at startup. Existing HTTP providers and default models carry over. Automatic summaries default to enabled, and sources inherit the global setting. HTTP-only installations can use their existing startup command.
 
 1. Use a runner image matching the backend, worker and web versions. Set `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` and a randomly generated shared `CORANTO_CLI_RUNNER_TOKEN` in the deployment environment, then run `docker compose --profile cli up -d`. If the shared token is blank, the runner's health check stays available and all business endpoints return HTTP 503. Allow outbound access to the vendors’ authentication and inference endpoints. Include the persistent `cli_homes` volume in encrypted backups. Each provider UUID has a separate credential directory.
 2. In Admin → LLM providers, create a native CLI provider. Choose Codex, agy (Gemini subscription), CodeBuddy or Grok Build, enter the model names and save. For semantic search, optionally bind a separate HTTP embedding provider with 1536-dimensional output.
@@ -105,6 +105,8 @@ Before upgrading from v0.2.4, follow the backup procedure below. The backend app
 4. To generate summaries on demand, turn off automatic AI enrichment on the same admin page. Enable individual sources to keep them on the automatic list. Readers can open other new articles immediately and generate a summary from the article detail using their own quota.
 
 When you delete a native CLI provider or switch it to HTTP on its card, the runner first ends its sign-in sessions and clears its local credentials. If the runner is offline or cleanup fails, the original CLI configuration stays on the admin page. Resolve the error and retry from the same card. Historical usage remains available.
+
+Before rollout, use a real subscription for each CLI to verify browser sign-in, a paid inference request and reuse of the saved login after recreating the runner.
 
 ## Deploy a Portainer Stack
 
@@ -114,7 +116,7 @@ When you delete a native CLI provider or switch it to HTTP on its card, the runn
 
 | Variable | Requirements and defaults |
 | --- | --- |
-| `CORANTO_VERSION` | Shared tag for all three Coranto images. Defaults to `latest`. Use a verified release tag in production. For digest pins, set the corresponding full `image` references in Compose for `backend`, `worker`, `web`, and `sandbox`. |
+| `CORANTO_VERSION` | Shared tag for all four Coranto images. Defaults to `latest`. Use a verified release tag in production. For digest pins, set the corresponding full `image` references in Compose for `backend`, `worker`, `web`, `sandbox`, and `cli-runner` when enabled. |
 | `CORANTO_BIND_ADDR`, `CORANTO_PORT` | Host bind address and port for Web, defaulting to `127.0.0.1` and `8080`. Update the entry point and allowed origins when changing either value. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Initial role, password, and database for the bundled PostgreSQL. The password is required. The role and database both default to `coranto`. |
 | `DATABASE_URL` | Required. Use `postgresql+asyncpg://` with the role, password, database name, and bundled address `postgres:5432` as shown in [`.env.example`](./.env.example). |
@@ -230,12 +232,12 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 )
 ```
 
-Store the logical backup and both volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of the Backend/Worker, Web, and Sandbox images and run `docker compose up -d --wait`. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying migrations in order from `v0.1.1` (`0003_reports`). When upgrading from `v0.2.2`, the database first reaches `0015_report_generation_attempt`. Upgrading from `v0.2.3` to `v0.2.4` applies `0016_article_enrichment_retry` and then `0017_enrichment_retry_batches`. Existing failed summaries are preserved. The upgrade does not enqueue retries. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of Backend/Worker, Web, Sandbox and the optional CLI Runner. Run `docker compose up -d --wait`, or `docker compose --profile cli up -d --wait` with CLI access enabled. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying migrations in order from `v0.1.1` (`0003_reports`). When upgrading from `v0.2.2`, the database first reaches `0015_report_generation_attempt`. Upgrading from `v0.2.3` to `v0.2.4` applies `0016_article_enrichment_retry` and then `0017_enrichment_retry_batches`. Existing failed summaries are preserved. The upgrade does not enqueue retries. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### Rollback
 
-1. Pause incoming traffic and stop the entire upgraded stack with `docker compose stop`. Keep its volumes. Restore the pre-upgrade PostgreSQL and Redis snapshots with their original configuration, encryption keys, and pinned images. The restored deployment returns to the backup point. Writes made after the backup remain on the upgraded volumes.
-2. Restore the pre-upgrade Compose file, environment settings, and keys. Use the original PostgreSQL and Redis images to restore both archives from the same backup into a pair of empty volumes. Run the following from the restored Compose directory. Set `backup_dir` to the backup directory and use an unused project name with `-p`.
+1. Pause incoming traffic. Before rolling back to v0.2.4, switch any default CLI provider to a working HTTP provider. Stop the entire upgraded stack with `docker compose stop`, or `docker compose --profile cli stop` with CLI access enabled. Keep its volumes. Restore the pre-upgrade PostgreSQL and Redis snapshots with their original configuration, encryption keys, and pinned images. The restored deployment returns to the backup point. Writes made after the backup remain on the upgraded volumes.
+2. Restore the pre-upgrade Compose file, environment settings, and keys. If the restored version also uses CLI access, restore `cli_homes` and the shared runner token from the same backup point. Use the original PostgreSQL and Redis images to restore both archives from the same backup into a pair of empty volumes. Run the following from the restored Compose directory. Set `backup_dir` to the backup directory and use an unused project name with `-p`.
 
    ```bash
    (
