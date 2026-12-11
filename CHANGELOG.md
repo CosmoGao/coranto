@@ -4,9 +4,56 @@
 
 ## 未发布 [Unreleased]
 
-- 管理员可配置 Codex、agy、CodeBuddy 或 Grok Build 原生订阅服务，在网页中完成授权、测试连接和注销。Runner 凭据按服务持久化，向量模型可独立绑定 HTTP 服务。
-- 入库自动 AI 加工支持全局开关和信息源覆盖。文章详情支持按需生成摘要，未加工的文章也可使用原文生成向量。
-- 从 v0.2.4 升级会依次应用 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`。原 HTTP 部署可保持 CLI profile 关闭。启用原生服务时，使用同版本的 Web、Backend/Worker、Runner，配置内部 Token 并备份 `cli_homes`。回退前切回可用 HTTP 服务，按升级前的同一恢复点还原数据、配置和密钥。
+## [v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) - 2026-12-11
+
+注释标签 `v0.3.0` 指向 `b9a246ae32ee00244f56cf53c9f962bf937e7aa3`。七项门禁及四镜像发布任务均通过。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48704053003)
+
+### 新增及修复
+
+- 入库自动摘要默认开启。管理员可调整全局开关，信息源可选择继承、强制开启或强制关闭。读者可在详情页按需生成，计入请求者配额。绑定向量服务后，无摘要文章也可用原文生成向量。[摘要策略 #37](https://github.com/CosmoGao/coranto/pull/37)
+- 管理员可在网页连接 Codex、agy（Gemini 订阅）、CodeBuddy 和 Grok Build，测试推理并注销。可选 Runner 按服务隔离凭据，向量检索可单独绑定 HTTP 服务。用量优先采用厂商计数，缺失时本地估算，历史记录仅保存最终计数。[模型路由 #38](https://github.com/CosmoGao/coranto/pull/38) · [网页登录 #39](https://github.com/CosmoGao/coranto/pull/39) · [用量说明 #40](https://github.com/CosmoGao/coranto/pull/40)
+- Runner 业务请求须通过共享令牌校验。删除 CLI 服务或将其切换为 HTTP 时，Runner 先结束会话并清理凭据，清理失败可从原卡片重试。[令牌校验 #41](https://github.com/CosmoGao/coranto/pull/41) · [凭据清理 #42](https://github.com/CosmoGao/coranto/pull/42)
+
+### 部署与升级
+
+首次部署时，为数据库密码和应用加密密钥分别生成随机值，在部署环境中设置 `CORANTO_VERSION=v0.3.0`。默认使用 HTTP 模型服务，原生 CLI 可按需启用。[快速启动](https://github.com/CosmoGao/coranto/blob/v0.3.0/README.md#快速启动ghcr-预构建镜像)
+
+#### 从 v0.2.4 升级与回退
+
+1. 记录原镜像的固定引用，暂停写入并等在途任务结束。在同一恢复点校验 PostgreSQL 逻辑导出和 PostgreSQL、Redis 卷备份，加密保存原 Compose、环境及应用密钥。对已启用 Runner 的部署，同时停止 Runner，备份 `cli_homes`（保留所有权与权限）及内部共享密钥。
+2. 用正式标签的 `docker-compose.yml` 更新现有部署。保留原项目名、数据卷映射、端口、网络、环境变量和密钥，合并本地覆盖设置，再设置 `CORANTO_VERSION=v0.3.0`。旧定义缺少 Runner 和 Backend、Worker 所需的 Runner 配置。[v0.3.0 Compose 文件](https://github.com/CosmoGao/coranto/blob/v0.3.0/docker-compose.yml)
+3. 如需 CLI，配置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和 Backend、Worker、Runner 共用的 `CORANTO_CLI_RUNNER_TOKEN`。按部署方式启动新版。
+
+   - 使用 Docker Compose 时，纯 HTTP 执行 `docker compose up -d --wait`。启用 CLI 时，先用 `docker compose --profile cli config --services` 确认包含 `cli-runner`，再执行 `docker compose --profile cli up -d --wait`。
+   - 使用 Portainer 时，在原 Stack 的 Editor 或其 Git 配置仓库中合并新版定义，核对原变量并重新部署。若需要 CLI 且界面无法指定 profile，可在该 Stack 定义中移除 Runner 的 `profiles: ["cli"]`。
+
+4. 新版 Backend 在启动时依次执行 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`，保留已有 HTTP 服务、默认模型和历史摘要。服务就绪后执行 `docker compose exec backend alembic current`（Portainer 可在 Backend 容器中运行 `alembic current`），确认当前 revision 为 `0019_cli_native_providers`，再核对探针、Worker 及既有数据。四款 CLI 的真实订阅授权、付费推理及重建后的登录态复用，留待上线前逐款实测。
+5. 如需回退，先将 CLI 默认服务切回可用的 HTTP 服务。停止新版 Stack（含启用的 Runner）并保留新版卷，把升级前的 PostgreSQL、Redis 备份恢复到空卷，以原密钥、配置及 v0.2.4 固定镜像启动。恢复后的数据截至备份时点。
+
+### 固定镜像
+
+每张镜像的 `v0.3.0`、`0.3` 和 `latest` 在发布核验时指向同一 OCI index。以下引用支持 `linux/amd64` 和 `linux/arm64`。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.3.0@sha256:9e061d440bd710e4376ed8df9e44c6934578fce7dbec324b6c1366722cc6439a`
+- `ghcr.io/cosmogao/coranto-web:v0.3.0@sha256:b32c794710d85c3d8f20112741f2ec16d8b6f3d9997ade0f1a4c29b35788e8ab`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.3.0@sha256:83b77f2bcef2fe7bdfed20d2c82f6798c6fa13bfd6dd185bfd2b9116bd0cecdf`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.3.0@sha256:2bf3e95ee1acd3f99a869e9d9e30802bef4a4e4a308e14697dd07b6c6ba4dbcb`
+
+<details>
+<summary>平台 manifest 和匿名拉取记录</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:f481ba61ea891192a4d8c909aae5a66ec4b525289a356913375b0f05649b2119` | `sha256:d437c1c38e57153f56a5ada2261f84e4dac3754d3c2c061a1a33a7ddbb9adbba` |
+| web | `sha256:205aa4ea11118ac0fdf928e2e7e20fe460815452c0e9784d28ec3a41a8a26ab3` | `sha256:93a8de27a26b109870aa34330cf0c77560f0b7eb4a2a772bb0ee84b1ccb908ff` |
+| sandbox | `sha256:52ae20ac337233986ec2921e5b073dbb75bf850da1ca17d6c72bf2fafe30cf06` | `sha256:fc0063428eb746ac1e364df00ef4b61b83825b532eed2efc44352071afe2afd6` |
+| cli-runner | `sha256:65db3fe20f24be0ad14ec53e260f082a13cb04a73292238990b4135d5ffa6c60` | `sha256:fe87cf043fb35b173857a90f7cce8893ad4f480b9786ce5208751828788bfe0a` |
+
+八份平台配置的 OCI 标签均为来源 `https://github.com/CosmoGao/coranto`、版本 `v0.3.0`、上述完整提交 SHA 和许可证 `Apache-2.0`。使用空 Docker 凭据配置按 index digest 匿名拉取四张 `linux/amd64` 镜像，全部成功。
+
+</details>
+
+[自 v0.2.4 起的完整变更](https://github.com/CosmoGao/coranto/compare/v0.2.4...v0.3.0)另含[上版发布记录 #36](https://github.com/CosmoGao/coranto/pull/36)。
 
 ## [v0.2.4](https://github.com/CosmoGao/coranto/releases/tag/v0.2.4) - 2026-12-09
 

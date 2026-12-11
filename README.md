@@ -76,7 +76,7 @@ cp .env.example .env
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。未发布的功能可从源码构建试用。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`。`web` 和 Tier 2 沙箱分别使用 `ghcr.io/cosmogao/coranto-web` 和 `ghcr.io/cosmogao/coranto-sandbox`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
+生产部署将 `CORANTO_VERSION` 固定为已发布且核验通过的正式版本。未发布的功能可从源码构建试用。`backend` 和 `worker` 共用 `ghcr.io/cosmogao/coranto-backend`。`web` 和 Tier 2 沙箱分别使用 `ghcr.io/cosmogao/coranto-web` 和 `ghcr.io/cosmogao/coranto-sandbox`。可选的 `cli` profile 使用同版本 `ghcr.io/cosmogao/coranto-cli-runner`。默认 `CORANTO_BIND_ADDR=127.0.0.1`，入口为 `http://127.0.0.1:8080`。
 
 ```bash
 docker compose up -d --wait
@@ -97,14 +97,16 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 ## 用 CLI 订阅加工文章
 
-从 v0.2.4 升级时先按下文备份。Backend 自动运行 0018、0019；原有 HTTP 服务、默认模型和自动摘要继续生效。仅使用 HTTP 的部署可沿用原启动命令。
+[v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) 新增四款原生 CLI 的网页登录和按源控制的自动摘要。从 v0.2.4 升级时，先完成备份，更新到正式标签的 Compose 文件并启动新版，再验证数据库迁移。已有 HTTP 服务和默认模型继续生效，自动摘要默认开启，信息源默认继承全局策略。[从 v0.2.4 升级到 v0.3.0](#从-v024-升级到-v030)
 
-1. 在与 Backend、Worker 和 Web 匹配的版本中启用可选 Runner。在部署环境中设置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和随机生成的内部共享密钥 `CORANTO_CLI_RUNNER_TOKEN`，运行 `docker compose --profile cli up -d`。共享令牌留空时，Runner 的健康探针仍可用，所有业务接口均返回 503。Runner 需要访问厂商认证和模型端点。将持久卷 `cli_homes` 纳入加密备份，每个 Provider UUID 有独立的登录凭据。
+1. 在与 Backend、Worker 和 Web 匹配的版本中启用可选 Runner。在部署环境中设置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和随机生成的内部共享密钥 `CORANTO_CLI_RUNNER_TOKEN`，运行 `docker compose --profile cli up -d --wait`。共享令牌留空时，Runner 的健康探针仍可用，所有业务接口均返回 503。Runner 需要访问厂商认证和模型端点。将持久卷 `cli_homes` 纳入加密备份，每个 Provider UUID 有独立的登录凭据。
 2. 在「管理 → LLM Provider 配置」新建原生 CLI 服务，选择 Codex、agy（Gemini 订阅）、CodeBuddy 或 Grok Build，填写模型后保存。需要语义检索时可绑定另一个提供 1536 维向量的 HTTP 服务。
 3. 选择「网页连接登录 → 开始登录」。Codex、Grok 使用设备码；agy 在菜单中选择登录方式并回填授权码；CodeBuddy 选择站点后，将浏览器跳转到的完整 localhost 回调地址粘贴到抽屉。Grok 也支持回调模式。页面自动更新登录状态，可直接执行原生 CLI 探针。凭据失效或损坏时，即使卡片显示「未登录」，管理员仍可选择「注销凭据」并确认清理。整个过程通过 HTTPS 反代的 SSE 和 POST 完成，无需 SSH。
 4. 若希望按需使用 AI，可在同页关闭自动摘要，在需要持续加工的信息源上选择强制开启。其余新文章可直接阅读，详情页「生成 AI 摘要」按请求者配额执行。
 
 删除原生 CLI 服务，或在原卡片上将接入类型改为 HTTP 时，Runner 会先结束该服务的登录会话并清除其本地凭据。Runner 离线或清理失败时，原 CLI 配置会保留。解决错误后可在同一张卡片上重试。历史用量仍可在管理页查看。
+
+上线前，请使用实际订阅账号逐款验证网页登录、一次付费推理，以及重建 Runner 后的登录态复用。
 
 ## Portainer Stack 部署
 
@@ -114,7 +116,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 | 变量 | 要求与说明 |
 | --- | --- |
-| `CORANTO_VERSION` | 三个 Coranto 镜像共用的标签。默认 `latest`，生产填写已核验的正式标签。按 digest 固定时，在 Compose 中为 `backend`、`worker`、`web` 和 `sandbox` 分别填写对应的完整 `image` 引用。 |
+| `CORANTO_VERSION` | 四张 Coranto 镜像共用的标签。默认 `latest`，生产填写已核验的正式标签。按 digest 固定时，在 Compose 中为 `backend`、`worker`、`web`、`sandbox` 及启用的 `cli-runner` 分别填写对应的完整 `image` 引用。 |
 | `CORANTO_BIND_ADDR`、`CORANTO_PORT` | Web 的宿主机绑定地址和端口，默认 `127.0.0.1` 和 `8080`。变更后同步调整入口和允许的来源。 |
 | `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` | 内置 PostgreSQL 的初始角色、密码和库名。密码必填，角色和库名默认 `coranto`。 |
 | `DATABASE_URL` | 必填。使用 `postgresql+asyncpg://`，按 [`.env.example`](./.env.example) 填写内置服务 `postgres:5432` 的角色、密码和库名。 |
@@ -230,12 +232,24 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 )
 ```
 
-将逻辑备份和两个卷归档加密存放，并保留它们与原配置的对应关系。备份验证通过后，更新到已核验的同版本镜像（Backend/Worker、Web 和 Sandbox），执行 `docker compose up -d --wait`，再核对三个探针、登录、既有订阅/报告和新功能。后端启动时自动执行 `alembic upgrade head`，从 `v0.1.1` 的 `0003_reports` 顺序执行迁移。由 `v0.2.2` 升级时，先经过 `0015_report_generation_attempt`。由 `v0.2.3` 升至 `v0.2.4` 时，再依次执行 `0016_article_enrichment_retry` 和 `0017_enrichment_retry_batches`。原有失败摘要保留，升级不会自动补跑。可用 `docker compose exec backend alembic current` 核对迁移版本。 [逐步迁移记录](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+启用了 CLI 的部署还须在同一停写窗口停止 Runner，归档 `cli_homes` 并保留其所有权和权限。将凭据卷、逻辑备份和数据卷归档加密存放，并保留它们与原配置的对应关系。
+
+#### 从 v0.2.4 升级到 v0.3.0
+
+1. 备份验证通过后，用正式标签的 `docker-compose.yml` 更新现有部署。保留原项目名、数据卷映射、端口、网络、环境变量和密钥，逐项合并本地覆盖设置，并将 `CORANTO_VERSION` 固定为 `v0.3.0`。旧文件缺少 Runner 服务以及 Backend、Worker 的 Runner 配置。[v0.3.0 Compose 文件](https://github.com/CosmoGao/coranto/blob/v0.3.0/docker-compose.yml)
+2. 如需 CLI，配置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和 Backend、Worker、Runner 共用的 `CORANTO_CLI_RUNNER_TOKEN`。按部署方式启动新版。
+
+   - **Docker Compose**：纯 HTTP 执行 `docker compose up -d --wait`。启用 CLI 时，先确认 `docker compose --profile cli config --services` 列出 `cli-runner`，再执行 `docker compose --profile cli up -d --wait`。
+   - **Portainer**：在现有 Stack 的 Editor 中合并新版定义；Git 管理的 Stack 在其配置仓库中合并。核对 Stack 变量并重新部署。若需要 CLI 且部署界面无法指定 profile，在该 Stack 定义中移除 `cli-runner` 服务的 `profiles: ["cli"]`，使其随 Stack 启动。[Portainer Stack 编辑说明](https://docs.portainer.io/user/docker/stacks/edit)
+
+3. 新版 Backend 启动时依次执行 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`。服务就绪后，运行 `docker compose exec backend alembic current`（Portainer 在 Backend 容器控制台运行 `alembic current`），确认当前 revision 为 `0019_cli_native_providers`。再检查健康、就绪和版本探针、Worker 及既有订阅和报告。
+
+后端启动时自动执行 `alembic upgrade head`，从 `v0.1.1` 的 `0003_reports` 顺序执行迁移。由 `v0.2.2` 升级时，先经过 `0015_report_generation_attempt`。由 `v0.2.3` 升至 `v0.2.4` 时，再依次执行 `0016_article_enrichment_retry` 和 `0017_enrichment_retry_batches`。原有失败摘要保留，升级不会自动补跑。可用 `docker compose exec backend alembic current` 核对迁移版本。 [逐步迁移记录](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL 文件级备份](https://www.postgresql.org/docs/16/backup-file.html) · [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### 回退
 
-1. 暂停入口流量，执行 `docker compose stop` 停止升级后的整个栈。保留升级后的卷。回退使用迁移前的 PostgreSQL、Redis 快照以及原配置、加密密钥和固定镜像。快照切换会回到备份时点，升级后写入的数据仍在升级卷中。
-2. 恢复升级前的 Compose、原环境配置和密钥。使用原 PostgreSQL 和 Redis 镜像，将同一份备份中的两份卷归档恢复到一组空卷。下方在恢复的 Compose 文件目录中运行，将 `backup_dir` 改为备份目录，并为 `-p` 选择一个未用过的项目名。
+1. 暂停入口流量。回退至 v0.2.4 前，若使用 CLI 默认服务，先切回可用的 HTTP 服务。执行 `docker compose stop`（启用 CLI 时使用 `docker compose --profile cli stop`）停止升级后的整个栈。保留升级后的卷。回退使用迁移前的 PostgreSQL、Redis 快照以及原配置、加密密钥和固定镜像。快照切换会回到备份时点，升级后写入的数据仍在升级卷中。
+2. 恢复升级前的 Compose、原环境配置和密钥。若恢复目标也启用了 CLI，使用同一恢复点的 `cli_homes` 和 Runner 共享密钥。使用原 PostgreSQL 和 Redis 镜像，将同一份备份中的两份卷归档恢复到一组空卷。下方在恢复的 Compose 文件目录中运行，将 `backup_dir` 改为备份目录，并为 `-p` 选择一个未用过的项目名。
 
    ```bash
    (
@@ -249,7 +263,14 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
    ```
 
    也可用 `pg_restore` 将 `postgres.dump` 恢复到已初始化的空 PostgreSQL 数据库，作为恢复 PostgreSQL 卷的替代方法。仍需恢复同一维护窗口的 Redis 卷。
-3. 确认恢复项目选用上一套部署的固定镜像，执行 `docker compose -p coranto-rollback up -d --wait`。核对健康、就绪、版本、登录和既有数据，再恢复代理流量。如果代理直连 Docker 网络，先将上游切换到恢复项目的 Web 服务。
+3. 确认恢复项目使用原固定镜像，按**恢复目标**的配置启动。
+
+   | 恢复目标 | 启动命令 |
+   | --- | --- |
+   | 纯 HTTP（包括 v0.2.4） | `docker compose -p coranto-rollback up -d --wait` |
+   | 启用了 CLI 的版本 | `docker compose -p coranto-rollback --profile cli up -d --wait` |
+
+   核对健康、就绪、版本、登录和既有数据。启用了 CLI 时，还要确认 Runner 健康且可复用恢复的登录态。核验通过后再恢复代理流量。如果代理直连 Docker 网络，先将上游切换到恢复项目的 Web 服务。
 
 ## 更新记录与发版
 
