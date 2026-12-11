@@ -175,6 +175,46 @@ async def capture(command, run, env, timeout=8, *, check=False):
             chunks.extend(item)
 
 
+async def codex_model_names(run, home, env):
+    if not await is_authenticated("codex", run, home, env):
+        raise RunnerError("CLI_AUTH_REQUIRED")
+    # 0.175 的 debug models 会复用五分钟缓存，远端失败时还会成功输出内置目录。
+    # 在当前服务独占槽位内强制刷新，只接受 CLI 本次从账号取得并落盘的目录。
+    cache = Path(env["CODEX_HOME"]) / "models_cache.json"
+    previous = cache.with_suffix(".previous")
+    try:
+        if cache.exists():
+            cache.replace(previous)
+        try:
+            await capture(
+                Command(["codex", "debug", "models"]), run, env, timeout=30, check=True
+            )
+            with cache.open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ValueError
+            items = json.loads(raw)["models"]
+            if not isinstance(items, list):
+                raise ValueError
+        except BaseException:
+            if previous.exists():
+                previous.replace(cache)
+            raise
+        previous.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise RunnerError("CLI_EXECUTION_FAILED") from None
+    names = [
+        item["slug"]
+        for item in items
+        if isinstance(item, dict)
+        and item.get("visibility") == "list"
+        and isinstance(item.get("slug"), str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}", item["slug"])
+        and clean(item["slug"]) == item["slug"]
+    ]
+    return list(dict.fromkeys(names))
+
+
 async def execute(provider, request, stream):
     adapter = ADAPTER_REGISTRY[request.engine]
     timeout = request.timeout_seconds or int(

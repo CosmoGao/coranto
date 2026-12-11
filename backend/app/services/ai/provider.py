@@ -257,6 +257,24 @@ async def reserve_provider_name(db: AsyncSession, provider_id: UUID, name: str) 
         raise AppError(409, "CONFLICT", "模型服务名称已存在。")
 
 
+async def create_codex_setup(db: AsyncSession) -> LLMProvider:
+    # 登录会话与凭据目录都按服务 ID 隔离，管理员可以稍后回来完成配置。
+    provider_id = uuid7()
+    provider = LLMProvider(
+        id=provider_id,
+        name=f"Codex 待配置 · {provider_id.hex[-12:]}",
+        provider_type="cli_native",
+        cli_engine="codex",
+        light_model="",
+        reasoning_model="",
+        is_enabled=False,
+        is_default=False,
+    )
+    db.add(provider)
+    await db.commit()
+    return provider
+
+
 async def save_provider(
     db: AsyncSession,
     settings: Settings,
@@ -290,6 +308,7 @@ async def save_provider(
             if not clear and key is None:
                 raise
 
+    completing_setup = previous_engine == "codex" and not provider.light_model
     previous_name = provider.name
     values = data.model_dump(
         exclude_unset=True,
@@ -316,6 +335,19 @@ async def save_provider(
             effort_field,
             (getattr(provider, effort_field) or "medium") if mode == "on" else None,
         )
+
+    if not provider.light_model or not provider.reasoning_model:
+        raise AppError(422, "VALIDATION_ERROR", "请填写轻量和推理模型。")
+    if (
+        completing_setup
+        and provider.cli_engine == "codex"
+        and provider.provider_type == "cli_native"
+    ):
+        status = await (runner or CLIRunnerClient(settings)).request(
+            f"/v1/providers/{provider.id}/status?engine=codex"
+        )
+        if status.get("authenticated") is not True:
+            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录当前 Codex 服务。")
 
     redact = SecretRedactor(value for value in (key, previous_key) if value)
     http = SafeHttpClient.for_provider(settings)

@@ -6,6 +6,16 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
   for (const theme of ["light", "dark"] as const) {
     test(`原生 CLI 配置 · ${width} × ${height} · ${theme}`, async ({ page }, info) => {
       let saved: Record<string, unknown> | undefined;
+      let authenticated = false;
+      let confirmed = false;
+      let attempt = 0;
+      let requests = 0;
+      let failCatalog = false;
+      let expireDuringRefresh = false;
+      const pending = { id: "native", name: "待配置", base_url: "", provider_type: "cli_native",
+        cli_engine: "codex", light_model: "", reasoning_model: "", is_enabled: false };
+      let reserved = false;
+      const retry = width === 1440 && theme === "light";
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.route("**/api/v1/**", (route) => {
@@ -18,10 +28,40 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           { engine: "codex", installed: true, version: "1.2.3" },
         ] };
         if (path.endsWith("/llm-providers")) {
-          if (req.method() === "POST") saved = req.postDataJSON();
+          expect(req.method()).toBe("GET");
           json = [{ id: "vectors", name: "向量服务", provider_type: "openai_compatible",
             embedding_model: "fixture-vector", is_enabled: true },
-            ...(saved ? [{ ...saved, id: "native", embedding_provider_name: "向量服务" }] : [])];
+            ...(saved ? [{ ...pending, ...saved, embedding_provider_name: "向量服务" }] : reserved ? [pending] : [])];
+        }
+        if (path.endsWith("/codex-setup")) {
+          expect(reserved).toBe(false);
+          reserved = true;
+          json = pending;
+        }
+        if (path.endsWith("/cli-auth/status")) {
+          confirmed = authenticated;
+          json = { installed: true, authenticated, version: "1.2.3" };
+        }
+        if (path.endsWith("/sessions")) json = { session_id: String(++attempt) };
+        if (path.endsWith("/events")) {
+          const status = retry && attempt === 1 ? "active" : retry && attempt === 2 ? "failed" : "authenticated";
+          authenticated = status === "authenticated";
+          return route.fulfill({ contentType: "text/event-stream", body: `event: status\ndata: ${JSON.stringify({ status })}\n\n` });
+        }
+        if (path.endsWith("/models")) {
+          expect(confirmed).toBe(true);
+          expect(req.postDataJSON()).toEqual({ provider_type: "cli_native", cli_engine: "codex", provider_id: "native" });
+          requests++;
+          if (expireDuringRefresh) {
+            authenticated = confirmed = false;
+            return route.fulfill({ status: 401, json: { error: { code: "CLI_AUTH_REQUIRED", message: "请先登录。" } } });
+          }
+          if (failCatalog) return route.fulfill({ status: 502, json: {} });
+          json = { models: requests === 1 ? ["fixture-light", "fixture-reasoning"] : ["fixture-light", "fixture-new"] };
+        }
+        if (path.endsWith("/native") && req.method() === "PATCH") {
+          saved = req.postDataJSON();
+          json = { ...saved, id: "native" };
         }
         if (path.endsWith("/test")) json = { ok: true, latency_ms: 12, embedding_status: "ok", embedding_latency_ms: 24 };
         return route.fulfill({ json });
@@ -40,9 +80,42 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await page.keyboard.press("Enter");
       await expect(dialog.getByText(/已安装 · 1.2.3/)).toBeVisible();
       await expect(dialog.getByLabel("API Key", { exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole("textbox", { name: "轻量模型", exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
+      await dialog.getByRole("button", { name: "网页连接登录" }).click();
+      const login = page.getByRole("dialog", { name: "网页连接登录" });
+      const start = login.getByRole("button", { name: "开始登录" });
+      expect(requests).toBe(0);
+      if (retry) {
+        await start.click();
+        await login.getByRole("button", { name: "结束并关闭" }).click();
+        await dialog.getByRole("button", { name: "网页连接登录" }).click();
+        await start.click();
+        await expect(login.getByText("登录未完成，请重新连接。")).toBeVisible();
+        expect(requests).toBe(0);
+      }
+      await start.click();
+      await expect(login).toHaveCount(0);
+      await expect(dialog.getByRole("textbox", { name: "名称", exact: true })).toBeFocused();
       await dialog.getByRole("textbox", { name: "名称", exact: true }).fill("本地 CLI");
-      await dialog.getByRole("textbox", { name: "轻量模型", exact: true }).fill("fixture-light");
-      await dialog.getByRole("textbox", { name: "推理模型", exact: true }).fill("fixture-reasoning");
+      await dialog.getByRole("button", { name: "显示轻量模型候选" }).click();
+      await expect(dialog.getByRole("option")).toHaveText(["fixture-light", "fixture-reasoning"]);
+      await dialog.getByRole("option", { name: "fixture-light" }).click();
+      await dialog.getByRole("button", { name: "显示推理模型候选" }).click();
+      await dialog.getByRole("option", { name: "fixture-reasoning" }).click();
+      if (retry) {
+        failCatalog = true;
+        await dialog.getByRole("button", { name: "刷新模型列表" }).click();
+        await expect(dialog.getByText(/可重试或手工输入/)).toBeVisible();
+        await dialog.getByRole("textbox", { name: "推理模型", exact: true }).fill("manual-model");
+        failCatalog = false;
+        await dialog.getByRole("button", { name: "刷新模型列表" }).click();
+        await expect(dialog.getByRole("combobox", { name: "推理模型", exact: true })).toHaveValue("manual-model");
+        await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
+        await dialog.getByRole("button", { name: "显示推理模型候选" }).click();
+        await expect(dialog.getByRole("option")).toHaveText(["fixture-light", "fixture-new"]);
+        await dialog.getByRole("option", { name: "fixture-new" }).click();
+      }
       await dialog.getByRole("combobox", { name: "独立向量服务" }).click();
       await page.getByRole("option", { name: "向量服务" }).click();
       await dialog.getByRole("spinbutton", { name: /每日调用上限/ }).fill("12");
@@ -62,8 +135,26 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       expect(saved).not.toHaveProperty("api_key");
       const row = page.getByRole("listitem").filter({ hasText: "本地 CLI" });
       await expect(row.getByText("向量 · 向量服务")).toBeVisible();
+      const edit = row.getByRole("button", { name: "编辑 本地 CLI" });
+      await edit.click();
+      await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
+      await expect(dialog.getByRole("combobox", { name: "推理模型", exact: true })).toHaveValue(retry ? "fixture-new" : "fixture-reasoning");
+      await dialog.getByRole("button", { name: "取消" }).click();
       await row.getByRole("button", { name: "测试连接" }).click();
       await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
+      if (retry) {
+        await edit.click();
+        await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toBeVisible();
+        expireDuringRefresh = true;
+        await dialog.getByRole("button", { name: "刷新模型列表" }).click();
+        await expect(dialog.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+        await dialog.getByRole("button", { name: "取消" }).click();
+        const before = requests;
+        await edit.click();
+        await expect(dialog.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+        await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
+        expect(requests).toBe(before);
+      }
     });
   }
 }

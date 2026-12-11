@@ -15,9 +15,9 @@ const STATUS: Record<string, string> = {
 type Prompt = { url?: string; device_code?: string };
 type Probe = { busy?: boolean; error?: string; result?: LLMProviderProbe };
 
-function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, test, probe }: {
+export function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, test, probe }: {
   provider: LLMProvider; path: string; close: () => void; focusOnClose: () => HTMLElement | null;
-  refresh: () => void; test: () => void; probe?: Probe;
+  refresh: () => void; test?: () => void; probe?: Probe;
 }) {
   const engine = provider.cli_engine;
   const [mode, setMode] = useState(engine === "agy" ? "authorization_code" : engine === "codebuddy" ? "callback" : "device");
@@ -129,7 +129,7 @@ function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, test, pr
           <Button type="submit" variant="secondary" disabled={busy || !callback}>回递回调地址</Button>
         </form>}
       </>}
-      {status === "authenticated" && <>
+      {status === "authenticated" && test && <>
         <Button onClick={test} loading={probe?.busy} loadingLabel="正在测试…">执行原生 CLI 探针测试</Button>
         {probe?.result && <p role="status">聊天模型连接成功 · {probe.result.latency_ms} ms</p>}
         <FormError message={probe?.error} />

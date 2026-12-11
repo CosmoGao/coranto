@@ -246,7 +246,7 @@ ADAPTER_REGISTRY: dict[Engine, CLIAdapter] = {
         "codex",
         "OpenAI Codex",
         ".codex",
-        ("gpt-5.4",),
+        (),
         ("device",),
         ("login", "status"),
         ("logout",),

@@ -100,8 +100,8 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 [v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) 新增四款原生 CLI 的网页登录和按源控制的自动摘要。从 v0.2.4 升级时，先完成备份，更新到正式标签的 Compose 文件并启动新版，再验证数据库迁移。已有 HTTP 服务和默认模型继续生效，自动摘要默认开启，信息源默认继承全局策略。[从 v0.2.4 升级到 v0.3.0](#从-v024-升级到-v030)
 
 1. 在与 Backend、Worker 和 Web 匹配的版本中启用可选 Runner。在部署环境中设置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和随机生成的内部共享密钥 `CORANTO_CLI_RUNNER_TOKEN`，运行 `docker compose --profile cli up -d --wait`。共享令牌留空时，Runner 的健康探针仍可用，所有业务接口均返回 503。Runner 需要访问厂商认证和模型端点。将持久卷 `cli_homes` 纳入加密备份，每个 Provider UUID 有独立的登录凭据。
-2. 在「管理 → LLM Provider 配置」新建原生 CLI 服务，选择 Codex、agy（Gemini 订阅）、CodeBuddy 或 Grok Build，填写模型后保存。需要语义检索时可绑定另一个提供 1536 维向量的 HTTP 服务。
-3. 选择「网页连接登录 → 开始登录」。Codex、Grok 使用设备码；agy 在菜单中选择登录方式并回填授权码；CodeBuddy 选择站点后，将浏览器跳转到的完整 localhost 回调地址粘贴到抽屉。Grok 也支持回调模式。页面自动更新登录状态，可直接执行原生 CLI 探针。凭据失效或损坏时，即使卡片显示「未登录」，管理员仍可选择「注销凭据」并确认清理。整个过程通过 HTTPS 反代的 SSE 和 POST 完成，无需 SSH。
+2. 在「管理 → LLM Provider 配置」新建原生 CLI 服务。在当前源码版本中，选择 Codex 后即可点击「网页连接登录 → 开始登录」，用设备码授权。表单随后读取该账号的模型目录。选择轻量和推理模型、填写名称并保存，再点击「测试连接」。可以刷新目录或手工输入模型 ID。中途关闭后可在服务列表继续配置。
+3. agy、CodeBuddy 和 Grok Build 先填写模型并保存，再打开网页登录抽屉。agy（Gemini 订阅）在菜单中选择登录方式并回填授权码。CodeBuddy 选择站点后粘贴浏览器跳转到的完整 localhost 回调地址。Grok 支持设备码和回调模式。登录状态自动更新。各 CLI 服务均可绑定另一个提供 1536 维向量的 HTTP 服务。凭据失效或损坏时，可在服务卡片点击「注销凭据」后重新登录。
 4. 若希望按需使用 AI，可在同页关闭自动摘要，在需要持续加工的信息源上选择强制开启。其余新文章可直接阅读，详情页「生成 AI 摘要」按请求者配额执行。
 
 删除原生 CLI 服务，或在原卡片上将接入类型改为 HTTP 时，Runner 会先结束该服务的登录会话并清除其本地凭据。Runner 离线或清理失败时，原 CLI 配置会保留。解决错误后可在同一张卡片上重试。历史用量仍可在管理页查看。

@@ -410,6 +410,8 @@ async def list_llm_provider_models(
                     f"/v1/providers/{provider.id}/models?engine={data.cli_engine}"
                 )
                 return LLMModelList.model_validate(models)
+        if data.cli_engine == "codex":
+            raise AppError(422, "CLI_PROVIDER_REQUIRED", "请先登录当前 Codex 服务。")
         engines = (await runner.capabilities())["engines"]
         return LLMModelList(
             models=next(
@@ -421,6 +423,11 @@ async def list_llm_provider_models(
     return LLMModelList(
         models=await model_catalog.discover_models(db, request.app.state.settings, data)
     )
+
+
+@router.post("/llm-providers/codex-setup", status_code=201)
+async def start_codex_setup(_identity: Admin, db: DB) -> LLMProviderView:
+    return await model_view(db, await llm.create_codex_setup(db))
 
 
 @router.post("/llm-providers", status_code=201)
@@ -470,6 +477,8 @@ async def probe_llm_provider(
 ) -> LLMProviderTestResult:
     state = request.app.state
     provider = await llm.get_provider(db, provider_id)
+    if not provider.light_model or not provider.reasoning_model:
+        raise AppError(422, "VALIDATION_ERROR", "请先完成模型配置并保存。")
     bound = await llm.resolve_embedding_provider(db, provider)
     await db.commit()
     client = llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings))

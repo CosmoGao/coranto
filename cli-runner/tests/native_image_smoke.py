@@ -1,11 +1,13 @@
-"""在断网成品镜像里检查 Codex/Grok 认证以及真实 Grok 的模型请求和响应。"""
+"""在断网成品镜像里检查登录、Codex 账号目录和 Grok 推理。"""
 
 import asyncio
+import base64
 import json
 import os
 import secrets
 import tempfile
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -15,11 +17,75 @@ from uuid import uuid4
 import httpx
 
 from app import executor
-from app.adapters import Execute
+from app.adapters import ADAPTER_REGISTRY, Command, Execute
 from app.main import app
+from app.output import RunnerError
+
+
+async def verify_codex_catalog():
+    with executor.workspace(uuid4(), ADAPTER_REGISTRY["codex"]) as (run, home, env):
+        config = Path(env["CODEX_HOME"])
+        # 断网容器中的合成账号，凭据只供本地目录夹具使用。
+        claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        token = f"e30.{payload}.Zg"
+        (config / "auth.json").write_text(
+            json.dumps(
+                {
+                    "auth_mode": "chatgpt",
+                    "tokens": {
+                        "id_token": token,
+                        "access_token": token,
+                        "refresh_token": "fixture",
+                        "account_id": "fixture",
+                    },
+                    "last_refresh": datetime.now(UTC).isoformat(),
+                }
+            )
+        )
+        _, bundled = await executor.capture(
+            Command(["codex", "debug", "models", "--bundled"]), run, env
+        )
+        template = json.loads(bundled)["models"][0]
+        visible = ["fixture-fast", "fixture-deep"]
+
+        class Catalog(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.split("?")[0] != "/models":
+                    self.send_error(404)
+                    return
+                models = [dict(template, slug=slug, visibility="list") for slug in visible]
+                models.append(dict(template, slug="fixture-hidden", visibility="hide"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"models": models}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with (config / "config.toml").open("a") as stream:
+                    stream.write(f'openai_base_url = "http://127.0.0.1:{server.server_port}"\n')
+                assert await executor.codex_model_names(run, home, env) == visible
+                visible[1] = "fixture-new"
+                assert await executor.codex_model_names(run, home, env) == visible
+            finally:
+                server.shutdown()
+                thread.join()
+        try:
+            await executor.codex_model_names(run, home, env)
+        except RunnerError as error:
+            assert error.code == "CLI_EXECUTION_FAILED"
+        else:
+            raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
 
 async def verify():
+    await verify_codex_catalog()
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(
@@ -121,4 +187,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
-    print("Codex 和 Grok 认证检查通过；Grok 零工具、流式分片和真实用量检查通过。")
+    print("Codex 账号目录刷新、断网回退、CLI 认证与 Grok 推理检查通过。")
