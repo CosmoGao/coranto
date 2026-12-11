@@ -97,9 +97,9 @@ Set an optional embedding model on the default provider to enable related covera
 
 ## Process articles with a CLI subscription
 
-[v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) adds browser sign-in for four native CLIs and per-source control over automatic summaries. Before upgrading from v0.2.4, follow the backup procedure below. The backend applies `0018_ai_enrichment_controls` followed by `0019_cli_native_providers` at startup. Existing HTTP providers and default models carry over. Automatic summaries default to enabled, and sources inherit the global setting. HTTP-only installations can use their existing startup command.
+[v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) adds browser sign-in for four native CLIs and per-source control over automatic summaries. When upgrading from v0.2.4, back up the deployment, update the Compose file to the tagged version and start the new services before checking the database revision. Existing HTTP providers and default models carry over. Automatic summaries default to enabled, and sources inherit the global setting. [Upgrade from v0.2.4 to v0.3.0](#upgrade-from-v024-to-v030)
 
-1. Use a runner image matching the backend, worker and web versions. Set `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` and a randomly generated shared `CORANTO_CLI_RUNNER_TOKEN` in the deployment environment, then run `docker compose --profile cli up -d`. If the shared token is blank, the runner's health check stays available and all business endpoints return HTTP 503. Allow outbound access to the vendors’ authentication and inference endpoints. Include the persistent `cli_homes` volume in encrypted backups. Each provider UUID has a separate credential directory.
+1. Use a runner image matching the backend, worker and web versions. Set `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` and a randomly generated shared `CORANTO_CLI_RUNNER_TOKEN` in the deployment environment, then run `docker compose --profile cli up -d --wait`. If the shared token is blank, the runner's health check stays available and all business endpoints return HTTP 503. Allow outbound access to the vendors’ authentication and inference endpoints. Include the persistent `cli_homes` volume in encrypted backups. Each provider UUID has a separate credential directory.
 2. In Admin → LLM providers, create a native CLI provider. Choose Codex, agy (Gemini subscription), CodeBuddy or Grok Build, enter the model names and save. For semantic search, optionally bind a separate HTTP embedding provider with 1536-dimensional output.
 3. Open the web sign-in drawer and start a session. Codex and Grok display a device code. For agy, select the login method and paste the authorization code. For CodeBuddy, select the site and paste the complete localhost callback URL from your browser. Grok also offers callback mode. The drawer updates the login status and offers a native inference probe. Use the sign-out confirmation on the provider card to clear local credentials, including invalid credentials when the card shows you are signed out. The browser uses SSE and POST through the HTTPS proxy. SSH access is unnecessary.
 4. To generate summaries on demand, turn off automatic AI enrichment on the same admin page. Enable individual sources to keep them on the automatic list. Readers can open other new articles immediately and generate a summary from the article detail using their own quota.
@@ -232,7 +232,19 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 )
 ```
 
-If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration. After verifying the backup, pin matching versions of Backend/Worker, Web, Sandbox and the optional CLI Runner. Run `docker compose up -d --wait`, or `docker compose --profile cli up -d --wait` with CLI access enabled. Verify all three probes, local sign-in, existing subscriptions and reports, and the new features. The backend runs `alembic upgrade head` at startup, applying migrations in order from `v0.1.1` (`0003_reports`). When upgrading from `v0.2.2`, the database first reaches `0015_report_generation_attempt`. Upgrading from `v0.2.3` to `v0.2.4` applies `0016_article_enrichment_retry` and then `0017_enrichment_retry_batches`. Existing failed summaries are preserved. The upgrade does not enqueue retries. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.2.4 to v0.3.0
+
+1. Once the backup is verified, update the existing deployment using the tagged `docker-compose.yml`. Keep the project name, volume mappings, ports, networks, environment and keys. Merge local overrides and pin `CORANTO_VERSION=v0.3.0`. The old file lacks the runner service and the runner settings for the backend and worker. [v0.3.0 Compose file](https://github.com/CosmoGao/coranto/blob/v0.3.0/docker-compose.yml)
+2. For CLI access, set `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` and a shared `CORANTO_CLI_RUNNER_TOKEN` for the backend, worker and runner. Start the new version using your deployment method.
+
+   - **Docker Compose**. For HTTP only, run `docker compose up -d --wait`. For CLI access, check that `docker compose --profile cli config --services` lists `cli-runner`, then run `docker compose --profile cli up -d --wait`.
+   - **Portainer**. Merge the new definition in the existing stack's Editor or in the configuration repository for a Git-managed stack. Verify the stack variables and redeploy. If CLI access is needed and the deployment interface has no profile selector, remove `profiles: ["cli"]` from the `cli-runner` service in that stack definition so it starts with the stack. [Edit a Portainer stack](https://docs.portainer.io/user/docker/stacks/edit)
+
+3. At startup, the new backend applies `0018_ai_enrichment_controls` followed by `0019_cli_native_providers`. Once the services are ready, run `docker compose exec backend alembic current` (or `alembic current` in the backend container console in Portainer). Confirm the revision is `0019_cli_native_providers`, then check the health, readiness and version endpoints, the worker, and existing subscriptions and reports.
+
+The backend runs `alembic upgrade head` at startup, applying migrations in order from `v0.1.1` (`0003_reports`). When upgrading from `v0.2.2`, the database first reaches `0015_report_generation_attempt`. Upgrading from `v0.2.3` to `v0.2.4` applies `0016_article_enrichment_retry` and then `0017_enrichment_retry_batches`. Existing failed summaries are preserved. The upgrade does not enqueue retries. Run `docker compose exec backend alembic current` to verify the revision. [Migration history](./CHANGELOG.md#部署与升级迁移) · [PostgreSQL file system backup](https://www.postgresql.org/docs/16/backup-file.html) · [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 
 ### Rollback
 
@@ -251,7 +263,14 @@ If CLI access is enabled, stop the runner during the same write freeze and archi
    ```
 
    As an alternative to restoring the PostgreSQL volume, use `pg_restore` to load `postgres.dump` into a newly initialized empty PostgreSQL database. Restore the Redis volume from the same maintenance window either way.
-3. Confirm the restored project uses the pinned images from the previous stack, then run `docker compose -p coranto-rollback up -d --wait`. Verify health, readiness, version, sign-in, and existing data before restoring proxy traffic. If the proxy connects directly to a Docker network, point it at the restored Web service first.
+3. Confirm the restored project uses its original pinned images. Choose the startup command for the **restored deployment**.
+
+   | Restored deployment | Startup command |
+   | --- | --- |
+   | HTTP only (including v0.2.4) | `docker compose -p coranto-rollback up -d --wait` |
+   | CLI enabled | `docker compose -p coranto-rollback --profile cli up -d --wait` |
+
+   Verify health, readiness, version, sign-in and existing data. For CLI access, also check runner health and reuse of the restored login. Restore proxy traffic after these checks. If the proxy connects directly to a Docker network, point it at the restored Web service first.
 
 ## Changelog and Releases
 

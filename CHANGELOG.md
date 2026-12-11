@@ -21,9 +21,14 @@
 #### 从 v0.2.4 升级与回退
 
 1. 记录原镜像的固定引用，暂停写入并等在途任务结束。在同一恢复点校验 PostgreSQL 逻辑导出和 PostgreSQL、Redis 卷备份，加密保存原 Compose、环境及应用密钥。对已启用 Runner 的部署，同时停止 Runner，备份 `cli_homes`（保留所有权与权限）及内部共享密钥。
-2. 将 `CORANTO_VERSION` 固定为 `v0.3.0`。Backend 在启动时依次执行 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`，保留已有 HTTP 服务、默认模型和历史摘要。用 `docker compose exec backend alembic current` 核对 0019，再检查就绪探针、Worker 及既有数据。
-3. 纯 HTTP 部署沿用原启动方式。启用原生 CLI 时使用同版本 Runner，配置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 及两端一致的 `CORANTO_CLI_RUNNER_TOKEN`，用 `docker compose --profile cli up -d --wait` 启动。四款 CLI 的真实订阅授权、付费推理及重建后的登录态复用，留待上线前逐款实测。
-4. 如需回退，先将 CLI 默认服务切回可用的 HTTP 服务。停止新版 Stack（含启用的 Runner）并保留新版卷，把升级前的 PostgreSQL、Redis 备份恢复到空卷，以原密钥、配置及 v0.2.4 固定镜像启动。恢复后的数据截至备份时点。
+2. 用正式标签的 `docker-compose.yml` 更新现有部署。保留原项目名、数据卷映射、端口、网络、环境变量和密钥，合并本地覆盖设置，再设置 `CORANTO_VERSION=v0.3.0`。旧定义缺少 Runner 和 Backend、Worker 所需的 Runner 配置。[v0.3.0 Compose 文件](https://github.com/CosmoGao/coranto/blob/v0.3.0/docker-compose.yml)
+3. 如需 CLI，配置 `CORANTO_CLI_RUNNER_URL=http://cli-runner:8095` 和 Backend、Worker、Runner 共用的 `CORANTO_CLI_RUNNER_TOKEN`。按部署方式启动新版。
+
+   - 使用 Docker Compose 时，纯 HTTP 执行 `docker compose up -d --wait`。启用 CLI 时，先用 `docker compose --profile cli config --services` 确认包含 `cli-runner`，再执行 `docker compose --profile cli up -d --wait`。
+   - 使用 Portainer 时，在原 Stack 的 Editor 或其 Git 配置仓库中合并新版定义，核对原变量并重新部署。若需要 CLI 且界面无法指定 profile，可在该 Stack 定义中移除 Runner 的 `profiles: ["cli"]`。
+
+4. 新版 Backend 在启动时依次执行 `0018_ai_enrichment_controls` 和 `0019_cli_native_providers`，保留已有 HTTP 服务、默认模型和历史摘要。服务就绪后执行 `docker compose exec backend alembic current`（Portainer 可在 Backend 容器中运行 `alembic current`），确认当前 revision 为 `0019_cli_native_providers`，再核对探针、Worker 及既有数据。四款 CLI 的真实订阅授权、付费推理及重建后的登录态复用，留待上线前逐款实测。
+5. 如需回退，先将 CLI 默认服务切回可用的 HTTP 服务。停止新版 Stack（含启用的 Runner）并保留新版卷，把升级前的 PostgreSQL、Redis 备份恢复到空卷，以原密钥、配置及 v0.2.4 固定镜像启动。恢复后的数据截至备份时点。
 
 ### 固定镜像
 
