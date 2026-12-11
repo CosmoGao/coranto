@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { CLI_ENGINES, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
+import { CLI_ENGINES, cliAuthStatusKey, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
 import type {
   CLIAuthStatus, EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
 } from "../../api/ai";
@@ -104,15 +104,16 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
   const codexSetup = codex && (!provider || provider.cli_engine === "codex");
   const target = codexSetup ? provider ?? setup : undefined;
   const authPath = target && `${PROVIDERS}/${target.id}/cli-auth`;
-  const authKey = ["admin", "codex-editor-status", userId, target?.id];
+  const authKey = cliAuthStatusKey(userId, target);
   const auth = useQuery({
     queryKey: authKey, enabled: !!authPath,
     queryFn: ({ signal }) => api<CLIAuthStatus>(authPath + "/status", { signal }),
-    retry: false, gcTime: 0,
+    retry: false, refetchOnMount: "always",
   });
   const authenticated = !!target && auth.isSuccess && auth.isFetchedAfterMount && auth.data.authenticated;
-  function handleAuthError(failure: unknown) {
+  async function handleAuthError(failure: unknown) {
     if (target && failure instanceof ApiError && failure.code === "CLI_AUTH_REQUIRED") {
+      await client.cancelQueries({ queryKey: authKey, exact: true });
       client.setQueryData<CLIAuthStatus>(authKey, (info) => info && { ...info, authenticated: false });
     }
   }
@@ -126,7 +127,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
           method: "POST", signal, body: { provider_type: "cli_native", cli_engine: "codex", provider_id: catalogProviderId },
         });
       } catch (failure) {
-        if (!signal.aborted) handleAuthError(failure);
+        if (!signal.aborted) await handleAuthError(failure);
         throw failure;
       }
     },
@@ -271,7 +272,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
       });
       saved();
     } catch (failure) {
-      handleAuthError(failure);
+      await handleAuthError(failure);
       setError(errorMessage(failure));
       if (failure instanceof ApiError) setFields(failure.fields);
     } finally {

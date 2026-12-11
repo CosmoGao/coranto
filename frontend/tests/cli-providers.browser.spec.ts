@@ -32,6 +32,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           expect(req.method()).toBe("GET");
           json = [{ id: "vectors", name: "向量服务", provider_type: "openai_compatible",
             embedding_model: "fixture-vector", is_enabled: true },
+            ...(retry ? [{ ...pending, id: "other", name: "另一订阅", light_model: "other-fast", reasoning_model: "other-deep" }] : []),
             ...(saved ? [{ ...pending, ...saved, embedding_provider_name: "向量服务" }] : reserved ? [pending] : [])];
         }
         if (path.endsWith("/codex-setup")) {
@@ -40,6 +41,9 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           json = pending;
         }
         if (path.endsWith("/cli-auth/status")) {
+          if (path.endsWith("/other/cli-auth/status")) {
+            return route.fulfill({ json: { installed: true, authenticated: true, version: "1.2.3" } });
+          }
           confirmed = authenticated && !rejectedByRunner;
           json = { installed: true, authenticated: confirmed, version: "1.2.3" };
         }
@@ -150,16 +154,30 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await row.getByRole("button", { name: "测试连接" }).click();
       await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
       if (retry) {
+        const other = page.getByRole("listitem").filter({ hasText: "另一订阅" });
+        await expect(row.getByText("已登录", { exact: true })).toBeVisible();
         revoked = true;
         await edit.click();
         await expect(dialog.getByText(/请重新登录 Codex/)).toBeVisible();
         await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
+        await dialog.getByRole("button", { name: "取消" }).click();
+        await expect(row.getByText("未登录", { exact: true })).toBeVisible();
+        await expect(row.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+        await expect(other.getByText("已登录", { exact: true })).toBeVisible();
+        await expect(other.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
+        await edit.click();
+        await expect(dialog.getByText(/请重新登录 Codex/)).toBeVisible();
         const before = requests;
         await dialog.getByRole("button", { name: "网页连接登录" }).click();
         await start.click();
         await expect(login).toHaveCount(0);
         await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
         expect(requests).toBe(before + 1);
+        await dialog.getByRole("button", { name: "保存模型服务" }).click();
+        await row.getByRole("button", { name: "测试连接" }).click();
+        await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
+        await expect(row.getByText("已登录", { exact: true })).toBeVisible();
+        await expect(row.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
       }
     });
   }

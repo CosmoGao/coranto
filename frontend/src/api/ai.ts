@@ -66,3 +66,5 @@ export type UsagePage = Page<UsageEntry> & {
 };
 
 export type CLIAuthStatus = { installed: boolean; version: string | null; authenticated: boolean };
+export const cliAuthStatusKey = (userId: string, provider?: LLMProvider) =>
+  ["admin", "cli-auth", userId, provider?.id, provider?.cli_engine] as const;

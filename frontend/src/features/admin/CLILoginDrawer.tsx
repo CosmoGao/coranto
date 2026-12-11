@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { CLIAuthStatus, LLMProvider, LLMProviderProbe } from "../../api/ai";
+import { cliAuthStatusKey, type CLIAuthStatus, type LLMProvider, type LLMProviderProbe } from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { Field, Input, Select } from "../../components/ui/Fields";
@@ -145,7 +145,7 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
 }) {
   const path = "/admin/llm-providers/" + provider.id + "/cli-auth";
   const client = useQueryClient();
-  const queryKey = ["admin", "cli-auth", userId, provider.id, provider.cli_engine];
+  const queryKey = cliAuthStatusKey(userId, provider);
   const status = useQuery({ queryKey, enabled: !offline, queryFn: ({ signal }) => api<CLIAuthStatus>(path + "/status", { signal }), retry: false });
   const [dialog, setDialog] = useState<"login" | "logout" | null>(null);
   const focusTarget = useRef<HTMLButtonElement>(null);
