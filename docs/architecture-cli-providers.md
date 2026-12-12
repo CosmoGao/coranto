@@ -39,6 +39,17 @@
 | codebuddy · 2.190.0（WorkBuddy） | Node.js 22，`npm install -g @tencent-ai/codebuddy-code` | Linux 专属 HOME 下的 .local/share/CodeBuddyExtension/Data/Public/auth/ 保存订阅凭据。文件状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 启动 `codebuddy --permission-mode dontAsk --tools "" --strict-mcp-config`，首次仅确认当次临时目录，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
 | grok_build · 1.0.106 | 安装 `https://x.ai/cli/grok-<ver>-linux-<arch>.gz` 到 /usr/local/bin/grok，或用 `@xai-official/grok` 包 | 专属 HOME 下的 .grok/auth.json。`grok models` 未登录也可能退出 0，须识别首行 `You are not authenticated.`。 | `grok login --device-auth` 输出 accounts.x.ai/oauth2/device 链接与 8 位设备码并轮询，也支持 `--oauth` 回调。`grok logout` 注销。 |
 
+### 账号模型目录与编辑会话
+
+| 固定版本 | 目录来源 | 鉴权与临时错误 |
+| --- | --- | --- |
+| Codex 0.175.0 | 在独占槽位中轮转缓存后运行 `codex debug models`，读取本次写入的可见条目。 | 未生成新缓存时用 app-server 的 `model/list` 区分远端 401 和网络失败。 |
+| agy 1.5.27-6126849739325440 | `agy models` 提供文本列表，仅支持帮助选项。 | 未登录时退出 1 并写 stderr，网络超时单独报错。 |
+| CodeBuddy 2.190.0 | 此版会将位置参数 `models` 作为对话内容。使用 `--acp` 的 `initialize` 和 `session/new` 读取 `result.models.availableModels[].modelId`。 | 本地轮询检查有效的 `*.info`。ACP 会拒绝损坏的登录，离线时也可能返回站点内置清单；实际可调用性由所选轻量模型的连接探针验证。 |
+| Grok Build 1.0.106 | `grok models` 会复用新鲜缓存；轮转旧文件后只读取本次写出的 `.grok/models_cache.json`。 | 401 和网络中断均可能退出 0 并输出内置清单。Runner 只在临时目录检查诊断，复原旧缓存，向调用者返回错误码。 |
+
+新建调用 `POST /admin/llm-providers/cli-setup`，旧入口 `codex-setup` 仍可使用。修改已有服务时，临时登录由管理员会话发起，Redis 将临时 ID 绑定到服务和目标引擎一小时。登录事件、状态、目录均在隔离的 `.staging/<UUID>` 下处理。放弃修改会清理临时目录及会话，业务推理始终使用正式服务目录。创建与清理临时会话时顺带回收超过两小时且未使用的临时目录。
+
 ```text
 codex exec --model <m> --sandbox read-only --skip-git-repo-check --ephemeral --color never --json [--output-schema <schema.json>] [-o <last_msg.txt>] -C <run_dir> -c cli_auth_credentials_store="file" -c approval_policy="never" [-c model_reasoning_effort=<e>] -
 agy --input-format stream-json --output-format stream-json [--json-schema <schema.json>] --model <m> [--effort <none|low|medium|high>] --disable-slash-commands --sandbox --print-timeout <Ns> --settings <deny_tools.json>

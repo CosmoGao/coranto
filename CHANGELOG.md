@@ -4,6 +4,8 @@
 
 ## 未发布 [Unreleased]
 
+- Codex、agy、CodeBuddy 和 Grok Build 新建服务统一先登录再选模。目录按服务账号获取，凭据失效时可重新授权；暂时无法读取目录时可刷新或手填模型 ID。新建途中更换接入方式会清理旧草稿。
+
 ## [v0.3.1](https://github.com/CosmoGao/coranto/releases/tag/v0.3.1) - 2026-12-12
 
 新建原生 Codex 服务时，选择 Codex 即可开始设备授权。登录成功后，表单从该账号读取可见模型，供管理员选择轻量和推理模型。保存后可用「测试连接」验证所选轻量模型。[Codex 接入修复 #45](https://github.com/CosmoGao/coranto/pull/45)
