@@ -1,9 +1,11 @@
 import json
 import re
+from typing import TYPE_CHECKING
 
 import regex
 
-from app.adapters import Engine
+if TYPE_CHECKING:
+    from app.adapters import Engine
 
 SECRET = regex.compile(
     r"""(?i)(?:Bearer\s+[\w./+=~-]+|(?:sk-|xai-|AIza)[\w-]+|eyJ[\w-]+\.[\w-]+\.[\w-]+|"""
@@ -46,7 +48,7 @@ def clean(value):
 
 
 AUTH_ERROR = re.compile(
-    rb"authentication required|authentication failed or timed out|"
+    rb"authentication required|authentication failed|"
     rb"not authenticated|not (?:logged|signed) in|please (?:log|sign) in|unauthorized",
     re.I,
 )
@@ -59,7 +61,7 @@ class RunnerError(Exception):
 
 
 class Output:
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: "Engine"):
         self.engine = engine
         self.usage = None
         self.structured = None

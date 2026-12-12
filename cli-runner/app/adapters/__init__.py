@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.output import clean
+
 Engine = Literal["codex", "agy", "codebuddy", "grok_build"]
 
 
@@ -255,18 +257,16 @@ ADAPTER_REGISTRY: dict[Engine, CLIAdapter] = {
         "agy",
         "Google Antigravity",
         ".gemini/antigravity-cli",
-        ("gemini-3-pro",),
+        (),
         ("authorization_code",),
         ("models",),
     ),
-    "codebuddy": CodeBuddy(
-        "codebuddy", "腾讯 CodeBuddy", ".codebuddy", ("auto",), ("callback",)
-    ),
+    "codebuddy": CodeBuddy("codebuddy", "腾讯 CodeBuddy", ".codebuddy", (), ("callback",)),
     "grok_build": Grok(
         "grok",
         "xAI Grok Build",
         ".grok",
-        ("grok-build",),
+        (),
         ("device", "oauth"),
         ("models",),
         ("logout",),
@@ -274,5 +274,22 @@ ADAPTER_REGISTRY: dict[Engine, CLIAdapter] = {
 }
 
 
+def valid_names(values) -> list[str]:
+    return list(
+        dict.fromkeys(
+            name
+            for name in values
+            if isinstance(name, str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}", name)
+            and clean(name) == name
+        )
+    )[:200]
+
+
 def model_names(output: str) -> list[str]:
-    return re.findall(r"^\s*([\w][\w./:-]*-[\w./:-]+)(?=\s|$)", output, re.MULTILINE)[:200]
+    names = []
+    for line in output.splitlines():
+        entry = re.fullmatch(r"(?:[*•-]\s+)?([^\s]+)(?:\s+\([^)]*\))?", line.strip())
+        if entry and not entry[1].endswith(":"):
+            names.append(entry[1])
+    return valid_names(names)

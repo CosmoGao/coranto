@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 from uuid import UUID
 
 import pytest
@@ -23,28 +23,34 @@ HTTP = {"provider_type": "openai_compatible", "base_url": "https://fixture.examp
 
 @pytest.mark.asyncio
 async def test_original_cli_cleanup_after_changing_type(app, new_client, monkeypatch):
-    logout = AsyncMock()
-    monkeypatch.setattr(app.state.cli_runner, "logout", logout)
+    prepare, finish = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(app.state.cli_runner, "adopt_staging", prepare)
+    monkeypatch.setattr(app.state.cli_runner, "resolve_handoff", finish)
     async with new_client() as admin:
         assert (await setup(admin)).status_code == 201
         path = await create_provider(admin, "接入类型验收", CLI)
         converted = await admin.patch(path, json=HTTP)
         assert converted.status_code == 200
-        logout.assert_awaited_once_with(UUID(path.split("/")[-1]), "codex")
+        pid = UUID(path.split("/")[-1])
+        prepare.assert_awaited_once_with(pid, None, None, "codex", handoff_id=ANY)
+        finish.assert_awaited_once_with(
+            pid, prepare.await_args.kwargs["handoff_id"], committed=True
+        )
         deleted = await admin.delete(path)
         assert deleted.status_code == 204
-        assert logout.await_count == 1
+        assert prepare.await_count == finish.await_count == 1
 
 
 @pytest.mark.parametrize("convert", [False, True], ids=["delete", "convert"])
 async def test_http_deletion_during_cli_cleanup(app, new_client, monkeypatch, convert):
     entered, released = asyncio.Event(), asyncio.Event()
 
-    async def slow_runner(*args):
+    async def slow_runner(*args, **kwargs):
         entered.set()
         await released.wait()
 
-    monkeypatch.setattr(app.state.cli_runner, "logout", slow_runner)
+    monkeypatch.setattr(app.state.cli_runner, "adopt_staging" if convert else "logout", slow_runner)
+    monkeypatch.setattr(app.state.cli_runner, "resolve_handoff", AsyncMock())
     async with new_client() as admin:
         assert (await setup(admin)).status_code == 201
         cli = await create_provider(admin, "原生服务", {**CLI, "is_default": True})

@@ -39,6 +39,16 @@ ProviderType = Literal["openai_compatible", "cli_native"]
 CLIEngine = Literal["codex", "agy", "codebuddy", "grok_build"]
 
 
+class CLISetupCreate(InputModel):
+    cli_engine: CLIEngine
+
+
+class CLIStagingView(BaseModel):
+    staging_id: UUID
+    provider_id: UUID
+    cli_engine: CLIEngine
+
+
 class CLIRuntimeConfig(InputModel):
     max_concurrency: int = Field(1, ge=1, le=8)
     timeout_seconds: int = Field(180, ge=30, le=600)
@@ -69,6 +79,7 @@ class LLMProviderCreate(CLIFields):
 
 
 class LLMProviderPatch(CLIFields):
+    cli_staging_id: UUID | None = None
     provider_type: ProviderType | None = None
     name: ProviderName | None = None
     base_url: ProviderURL | None = None
@@ -126,6 +137,7 @@ class LLMProviderPreset(BaseModel, frozen=True):
 
 
 class LLMModelListRequest(InputModel):
+    staging_id: UUID | None = None
     provider_type: ProviderType = "openai_compatible"
     cli_engine: CLIEngine | None = None
     base_url: ProviderURL | None = None

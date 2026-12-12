@@ -137,7 +137,7 @@ async def test_delete_closes_active_login_and_serializes_new_login(
 @pytest.mark.parametrize("cli_runner_url", ["auth_stub.py"], indirect=True)
 @pytest.mark.parametrize("authenticated", [False, True], ids=["signing-in", "signed-in"])
 async def test_switch_to_http_retries_with_original_cli(
-    new_client, runner, cli_runner_url, tmp_path, unused_tcp_port, authenticated
+    new_client, runner, cli_runner_url, tmp_path, unused_tcp_port, authenticated, monkeypatch
 ):
     async with new_client() as admin:
         assert (await setup(admin)).status_code == 201
@@ -161,15 +161,20 @@ async def test_switch_to_http_retries_with_original_cli(
 
         runner.url = cli_runner_url
         assert (await admin.get(path + "/cli-auth/status")).json()["authenticated"] == authenticated
-        # 临时 HOME 中模拟配置文件损坏，让在线 Runner 的目录清理返回失败。
-        config = home / ".codex/config.toml"
-        config.unlink()
-        config.mkdir()
-        failed = await admin.patch(path, json=http)
-        assert failed.status_code == 502 and failed.json()["error"]["code"] == "CLI_CLEANUP_FAILED"
-        assert (await admin.get(path)).json() == original
-        config.rmdir()
+
+        async def interrupted(*args, **kwargs):
+            assert kwargs["committed"]
+            raise AppError(502, "CLI_CLEANUP_FAILED", "清理中断")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "resolve_handoff", interrupted)
+            failed = await admin.patch(path, json=http)
+        assert failed.status_code == 502 and failed.json()["error"]["code"] == "CLI_HANDOFF_PENDING"
+        assert (await admin.get(path)).json()["provider_type"] == "openai_compatible"
+        (backup,) = (home.parent / ".handoffs").glob("*.old")
+        assert (backup / ".codex/auth.json").is_file() == authenticated
         converted = await admin.patch(path, json=http)
+        assert not backup.exists()
         assert converted.status_code == 200
         assert converted.json()["provider_type"] == "openai_compatible"
         assert converted.json()["cli_engine"] is None

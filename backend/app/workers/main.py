@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import make_engine
 from app.core.logging import configure_logging
+from app.services.ai.cli_handoff import recover_cli_handoffs_cron
 from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
@@ -84,6 +85,7 @@ class WorkerSettings:
         ),
     ]
     cron_jobs = [
+        cron(recover_cli_handoffs_cron, second=20, timeout=120, max_tries=1, unique=True),
         cron(poll_due_report_schedules_cron, second=30, timeout=30, max_tries=1, unique=True),
         cron(recover_pending_reports_cron, second=35, timeout=30, max_tries=1, unique=True),
         cron(recover_deliveries_cron, second=45, timeout=30, max_tries=1, unique=True),

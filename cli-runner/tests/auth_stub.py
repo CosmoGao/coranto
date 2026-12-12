@@ -26,7 +26,23 @@ if args == ["--version"]:
     print("1.2.3")
     sys.exit()
 if args in (["models"], ["login", "status"]):
-    sys.exit(0 if credential.exists() else 1)
+    if not credential.exists():
+        print("Please sign in", file=sys.stderr)
+        sys.exit(1)
+    print("fixture-model")
+    sys.exit()
+if engine == "codebuddy" and args[:1] == ["--acp"]:
+    for line in sys.stdin:
+        req = json.loads(line)
+        result = {"models": {"availableModels": [{"modelId": "fixture-model"}]}}
+        print(json.dumps({"id": req["id"], "result": result}), flush=True)
+    sys.exit()
+if engine == "grok" and args[:2] == ["models", "--debug"]:
+    (home / ".grok/models_cache.json").write_text(
+        '{"models":{"fixture-model":{"hidden":false}}}'
+    )
+    print("  * fixture-model (default)")
+    sys.exit()
 if engine == "codex" and args == ["app-server"]:
     for line in sys.stdin:
         request = json.loads(line)
@@ -58,6 +74,7 @@ if engine == "codex" and args[:1] == ["exec"]:
     print('{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}')
     sys.exit()
 if args == ["logout"]:
+    credential.unlink(missing_ok=True)
     sys.exit()
 assert os.isatty(0) and termios.tcgetwinsize(0) == (32, 500)
 assert not os.environ.get("CORANTO_CLI_RUNNER_TOKEN")

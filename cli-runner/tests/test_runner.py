@@ -11,6 +11,7 @@ import pytest
 
 from app import executor
 from app.adapters import ADAPTER_REGISTRY, Command
+from app.credentials import credential_dir
 from app.main import app
 from app.output import Output
 
@@ -67,11 +68,20 @@ async def test_native_calls(engine, client):
             "total_tokens": 8 + completion,
         },
     }
+    params = {"engine": engine}
+    if engine in {"grok_build", "codebuddy"}:
+        assert (await client.get(path + "/models", params=params)).status_code == 401
+        config = credential_dir(engine, executor.HOMES / str(provider))
+        config.mkdir(parents=True, exist_ok=True)
+        (config / ("fixture.info" if engine == "codebuddy" else "auth.json")).write_text("{}")
+    assert (await client.get(path + "/models", params=params)).json()["models"]
     async with asyncio.timeout(2):
         failure = await client.post(path + "/execute", json={**body, "model": "unauth"})
     assert failure.status_code == 401 and failure.json() == {"code": "CLI_AUTH_REQUIRED"}
     assert (await client.get(path + "/status", params={"engine": engine})).json()["installed"]
-    assert (await client.get(path + "/models", params={"engine": engine})).json()["models"]
+    if engine in {"grok_build", "codebuddy"}:
+        assert not (await client.get(path + "/status", params=params)).json()["authenticated"]
+        assert (await client.get(path + "/models", params=params)).status_code == 401
     assert (await client.post(path + "/logout", params={"engine": engine})).status_code == 200
     assert not (executor.HOMES / str(provider)).exists()
 
@@ -221,3 +231,89 @@ async def test_cancel_stops_child_group(tmp_path):
         await work
     await asyncio.sleep(0.45)
     assert not done.exists()
+
+
+@pytest.mark.parametrize(
+    ("message", "status"),
+    [
+        ("authentication failed: session expired", 401),
+        ("Please sign in to view available models.", 401),
+        ("upstream unavailable", 502),
+        ("timed out waiting for available models", 504),
+    ],
+)
+async def test_agy_stderr(client, message, status):
+    provider = uuid4()
+    home = executor.HOMES / str(provider)
+    home.mkdir(mode=0o700)
+    (home / "diagnostic").write_text(message)
+    response = await client.get(f"/v1/providers/{provider}/models?engine=agy")
+    assert response.status_code == status
+    assert message not in response.text
+
+
+@pytest.mark.parametrize("engine", ["grok_build", "codebuddy"])
+async def test_staged_catalog_rejection_and_relogin(client, engine):
+    provider = uuid4()
+    path = f"/v1/providers/{provider}"
+    params = {"engine": engine, "staged": "true"}
+    assert (await client.get(path + "/models", params=params)).status_code == 401
+    home = executor.HOMES / ".staging" / str(provider)
+    config = credential_dir(engine, home)
+    config.mkdir(parents=True, exist_ok=True)
+    credential = config / ("fixture.info" if engine == "codebuddy" else "auth.json")
+    credential.write_text("{}")
+    names = ["account-model"] if engine == "codebuddy" else ["fixture-fast", "fixture-deep"]
+    assert (await client.get(path + "/models", params=params)).json() == {"models": names}
+    if engine == "grok_build":
+        cache = config / "models_cache.json"
+        old = cache.read_bytes()
+        (home / "diagnostic").write_text("Failed to fetch models: 500")
+        assert (await client.get(path + "/models", params=params)).status_code == 502
+        assert cache.read_bytes() == old
+        assert not (config / ".coranto-rejected-auth").exists()
+        (home / "diagnostic").write_text("Failed to fetch models: 401")
+    else:
+        (home / "revoked").touch()
+    assert (await client.get(path + "/models", params=params)).status_code == 401
+    assert not (await client.get(path + "/status", params=params)).json()["authenticated"]
+    (home / "diagnostic").unlink(missing_ok=True)
+    (home / "revoked").unlink(missing_ok=True)
+    credential.write_text("renewed")
+    assert (await client.get(path + "/models", params=params)).json() == {"models": names}
+    assert (await client.get(path + "/models", params={"engine": engine})).status_code == 401
+    assert (await client.post(path + "/logout", params=params)).status_code == 200
+    assert not home.exists() and (executor.HOMES / str(provider)).exists()
+
+
+@pytest.mark.parametrize("engine", ["grok_build", "codebuddy"])
+async def test_handoff_after_temporary_catalog_failure(engine, client):
+    provider, staging, op = uuid4(), uuid4(), uuid4()
+    stage = executor.HOMES / ".staging" / str(staging)
+    live = executor.HOMES / str(provider)
+    with executor.workspace(provider, ADAPTER_REGISTRY["codex"]):
+        original = live / ".codex/auth.json"
+        original.write_text("original")
+    with executor.workspace(staging, ADAPTER_REGISTRY[engine], staged=True):
+        config = credential_dir(engine, stage)
+        config.mkdir(parents=True, exist_ok=True)
+        credential = config / ("auth.json" if engine == "grok_build" else "fixture.info")
+        credential.write_text("temporary-login")
+    diagnostic = stage / "diagnostic"
+    diagnostic.write_text("Network(status: 500)")
+    path = f"/v1/providers/{provider}"
+    body = dict(
+        handoff_id=str(op), staging_id=str(staging), engine=engine, previous_engine="codex"
+    )
+    failed = await client.post(path + "/adopt-staging", json=body)
+    assert failed.status_code == 502 and failed.json()["code"] == "CLI_EXECUTION_FAILED"
+    assert original.read_text() == "original" and credential.read_text() == "temporary-login"
+    assert (await client.get("/v1/handoffs")).json() == {"handoffs": []}
+
+    diagnostic.unlink()
+    assert (await client.post(path + "/adopt-staging", json=body)).is_success
+    assert (
+        await client.post(f"{path}/handoffs/{op}/resolve", json={"committed": True})
+    ).is_success
+    assert not stage.exists() and not original.exists()
+    assert (live / credential.relative_to(stage)).read_text() == "temporary-login"

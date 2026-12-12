@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import secrets
+import shutil
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -18,12 +19,15 @@ import httpx
 
 from app import executor
 from app.adapters import ADAPTER_REGISTRY, Command, Execute
+from app.catalog import provider_model_names
+from app.handoffs import Handoff, Transfer
 from app.main import app
 from app.output import RunnerError
 
 
 async def verify_codex_catalog():
-    with executor.workspace(uuid4(), ADAPTER_REGISTRY["codex"]) as (run, home, env):
+    provider = uuid4()
+    with executor.workspace(provider, ADAPTER_REGISTRY["codex"]) as (run, home, env):
         config = Path(env["CODEX_HOME"])
         # 断网容器中的合成账号，凭据只供本地目录夹具使用。
         claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
@@ -48,18 +52,18 @@ async def verify_codex_catalog():
         )
         template = json.loads(bundled)["models"][0]
         visible = ["fixture-fast", "fixture-deep"]
-        revoked = False
 
         class Catalog(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path.split("?")[0] != "/models":
                     self.send_error(404)
                     return
-                if revoked:
-                    self.send_response(401)
+                if self.server.reply != 200:
+                    self.send_response(self.server.reply)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(b'{"error":{"code":"token_invalidated"}}')
+                    if self.server.reply == 401:
+                        self.wfile.write(b'{"error":{"code":"token_invalidated"}}')
                     return
                 models = [dict(template, slug=slug, visibility="list") for slug in visible]
                 models.append(dict(template, slug="fixture-hidden", visibility="hide"))
@@ -72,6 +76,7 @@ async def verify_codex_catalog():
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
+            server.reply = 200
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -80,7 +85,8 @@ async def verify_codex_catalog():
                 assert await executor.codex_model_names(run, home, env) == visible
                 visible[1] = "fixture-new"
                 assert await executor.codex_model_names(run, home, env) == visible
-                revoked = True
+                await verify_codex_switch(config, server)
+                server.reply = 401
                 try:
                     await executor.codex_model_names(run, home, env)
                 except RunnerError as error:
@@ -93,7 +99,7 @@ async def verify_codex_catalog():
                 replacement = config / "login-fixture.json"
                 replacement.write_bytes((config / "auth.json").read_bytes())
                 replacement.replace(config / "auth.json")
-                revoked = False
+                server.reply = 200
                 assert await executor.is_authenticated("codex", run, home, env)
                 assert await executor.codex_model_names(run, home, env) == visible
             finally:
@@ -107,9 +113,204 @@ async def verify_codex_catalog():
         else:
             raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
+    return provider
+
+
+async def verify_codex_switch(selected_config, server):
+    # 临时账号沿用刚选模的凭据和缓存，厂商在保存前改变响应。
+    target, stage_id = uuid4(), uuid4()
+    staged = executor.HOMES / ".staging" / str(stage_id)
+    shutil.copytree(selected_config, staged / ".codex")
+    with executor.workspace(target, ADAPTER_REGISTRY["grok_build"]) as (_, home, _):
+        old = home / ".grok/auth.json"
+        old.write_text("original-fixture")
+    workspace = executor.workspace
+
+    @contextmanager
+    def test_workspace(*args, **kwargs):
+        with workspace(*args, **kwargs) as work:
+            if "CODEX_HOME" in work[2]:
+                with (Path(work[2]["CODEX_HOME"]) / "config.toml").open("a") as config:
+                    config.write(f'openai_base_url = "http://127.0.0.1:{server.server_port}"\n')
+            yield work
+
+    with patch.object(executor, "workspace", test_workspace):
+        transfer = Transfer(
+            target,
+            Handoff(
+                handoff_id=uuid4(),
+                staging_id=stage_id,
+                engine="codex",
+                previous_engine="grok_build",
+            ),
+        )
+        credential = staged / ".codex/auth.json"
+        before = credential.read_bytes()
+        cache = staged / ".codex/models_cache.json"
+        selected = cache.read_bytes()
+        for status, expected in [(503, "CLI_EXECUTION_FAILED"), (401, "CLI_AUTH_REQUIRED")]:
+            server.reply = status
+            try:
+                await transfer.prepare()
+            except RunnerError as error:
+                assert error.code == expected, error.code
+            else:
+                raise AssertionError("Codex 目录校验失败时应在交接前返回")
+            assert old.read_text() == "original-fixture" and credential.read_bytes() == before
+            assert cache.read_bytes() == selected
+            assert not transfer.record.exists() and not transfer.backup.exists()
+
+        # 模拟重新登录替换凭据，再用同一临时目录保存。
+        replacement = credential.with_suffix(".renewed")
+        replacement.write_bytes(before)
+        replacement.replace(credential)
+        server.reply = 200
+        await transfer.prepare()
+        assert (transfer.backup / ".grok/auth.json").read_text() == "original-fixture"
+        await transfer.finish()
+        assert not transfer.backup.exists() and not staged.exists()
+        with executor.workspace(target, ADAPTER_REGISTRY["codex"]) as work:
+            assert await executor.is_authenticated("codex", *work)
+
+
+async def expect_catalog_error(engine, workspace, code):
+    try:
+        await provider_model_names(engine, *workspace)
+    except RunnerError as error:
+        assert error.code == code, error.code
+    else:
+        raise AssertionError(f"{engine} 应返回 {code}")
+
+
+async def expect_handoff_error(provider, staging_id, engine, code, **fixture_env):
+    transfer = Transfer(
+        provider,
+        Handoff(
+            handoff_id=uuid4(), staging_id=staging_id, engine=engine, previous_engine="codex"
+        ),
+    )
+    original = transfer.live / ".codex/auth.json"
+    before = original.read_bytes()
+    workspace = executor.workspace
+
+    @contextmanager
+    def staged_workspace(*args, **kwargs):
+        with workspace(*args, **kwargs) as work:
+            work[2].update(fixture_env)
+            yield work
+
+    with patch.object(executor, "workspace", staged_workspace):
+        try:
+            await transfer.prepare()
+        except RunnerError as error:
+            assert error.code == code, error.code
+        else:
+            raise AssertionError("目标账号校验失败时应保留原凭据")
+    assert (
+        transfer.stage.is_dir()
+        and not transfer.record.exists()
+        and not transfer.backup.exists()
+    )
+    assert original.read_bytes() == before
+
+
+async def verify_grok_catalog(provider):
+    status = 200
+    name = "fixture-fast"
+
+    class Models(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {
+                        "object": "list",
+                        "data": [
+                            {"id": name, "object": "model", "created": 0, "owned_by": "fixture"}
+                        ],
+                    }
+                ).encode()
+            )
+
+        def log_message(self, *args):
+            pass
+
+    staged = uuid4()
+    with executor.workspace(staged, ADAPTER_REGISTRY["grok_build"], staged=True) as work:
+        run, home, env = work
+        config = home / ".grok"
+        (config / "auth.json").write_text("{}")
+        with ThreadingHTTPServer(("127.0.0.1", 0), Models) as server:
+            env.update(
+                XAI_API_KEY="fixture",
+                GROK_MODELS_LIST_URL=f"http://127.0.0.1:{server.server_port}/v1/models",
+            )
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                assert await provider_model_names("grok_build", *work) == [name]
+                name = "fixture-deep"
+                assert await provider_model_names("grok_build", *work) == [name]
+                status = 401
+                await expect_catalog_error("grok_build", work, "CLI_AUTH_REQUIRED")
+                assert not await executor.is_authenticated("grok_build", *work)
+                credential = config / "auth.json"
+                credential.write_text('{"renewed":true}')
+                status = 200
+                assert await provider_model_names("grok_build", *work) == [name]
+                cached = (config / "models_cache.json").read_bytes()
+                for response_status, code in [
+                    (500, "CLI_EXECUTION_FAILED"),
+                    (401, "CLI_AUTH_REQUIRED"),
+                ]:
+                    status = response_status
+                    await expect_handoff_error(
+                        provider,
+                        staged,
+                        "grok_build",
+                        code,
+                        XAI_API_KEY="fixture",
+                        GROK_MODELS_LIST_URL=env["GROK_MODELS_LIST_URL"],
+                    )
+                    assert (config / "models_cache.json").read_bytes() == cached
+                    assert credential.read_text() == '{"renewed":true}'
+                credential.write_text('{"renewed":"again"}')
+            finally:
+                server.shutdown()
+                thread.join()
+        previous = (config / "models_cache.json").read_bytes()
+        await expect_catalog_error("grok_build", work, "CLI_EXECUTION_FAILED")
+        assert (config / "models_cache.json").read_bytes() == previous
+        assert await executor.is_authenticated("grok_build", *work)
+
+
+async def verify_codebuddy_catalog(provider):
+    staged = uuid4()
+    with executor.workspace(staged, ADAPTER_REGISTRY["codebuddy"], staged=True) as work:
+        _, home, env = work
+        config = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
+        config.mkdir(parents=True)
+        credential = config / "test.info"
+        credential.write_text("invalid")
+        await expect_catalog_error("codebuddy", work, "CLI_AUTH_REQUIRED")
+        assert not await executor.is_authenticated("codebuddy", *work)
+        credential.write_text("damaged-after-selection")
+        await expect_handoff_error(provider, staged, "codebuddy", "CLI_AUTH_REQUIRED")
+        assert credential.read_text() == "damaged-after-selection"
+        # 合成 API Key 仅传入断网子进程，验证固定版本 ACP 的实际响应形状。
+        env["CODEBUDDY_API_KEY"] = "offline-fixture"
+        credential.write_text("{}")
+        names = await provider_model_names("codebuddy", *work)
+        assert {"default-model", "fast-model"} <= set(names)
+
 
 async def verify():
-    await verify_codex_catalog()
+    codex = await verify_codex_catalog()
+    await verify_grok_catalog(codex)
+    await verify_codebuddy_catalog(codex)
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(
@@ -117,6 +318,29 @@ async def verify():
         base_url="http://runner",
         headers={"X-CLI-Runner-Token": os.environ["CORANTO_CLI_RUNNER_TOKEN"]},
     ) as client:
+        # 使用上面的本地合成账号，直接用固定版本 Codex 检查交接回滚后仍能登录。
+        path = f"/v1/providers/{codex}"
+        for committed in (False, True):
+            op = str(uuid4())
+            prepared = await client.post(
+                path + "/adopt-staging", json={"previous_engine": "codex", "handoff_id": op}
+            )
+            assert prepared.is_success, prepared.text
+            backup = executor.HOMES / ".handoffs" / (op + ".old")
+            assert (backup / ".codex/auth.json").is_file()
+            resolved = await client.post(
+                f"{path}/handoffs/{op}/resolve", json={"committed": committed}
+            )
+            assert resolved.is_success and not backup.exists()
+            status = await client.get(path + "/status?engine=codex")
+            assert status.json()["authenticated"] == (not committed)
+        for engine in ADAPTER_REGISTRY:
+            response = await client.get(
+                f"/v1/providers/{uuid4()}/models", params={"engine": engine}
+            )
+            assert response.status_code == 401 and response.json() == {
+                "code": "CLI_AUTH_REQUIRED"
+            }, (engine, response.text)
         for engine, model in (("grok_build", "grok-build"), ("codex", "gpt-5.4")):
             path = f"/v1/providers/{uuid4()}"
             body = request.model_dump() | {"engine": engine, "model": model}
@@ -211,4 +435,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
-    print("Codex 账号目录刷新、断网回退、CLI 认证与 Grok 推理检查通过。")
+    print("四款 CLI 目录鉴权、Grok 推理与 Codex 凭据交接回滚和提交通过。")

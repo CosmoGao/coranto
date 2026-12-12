@@ -21,7 +21,58 @@ if args == ["debug", "models"]:
     (Path(os.environ["CODEX_HOME"]) / "models_cache.json").write_text(catalog)
     print(catalog)
     sys.exit()
+if args[:2] == ["models", "--debug"]:
+    assert engine == "grok" and "GROK_SANDBOX" not in os.environ
+    cache = home / ".grok/models_cache.json"
+    assert not cache.exists()
+    if (home / "diagnostic").exists():
+        Path(args[-1]).write_bytes((home / "diagnostic").read_bytes())
+        print("  * bundled (default)")
+    else:
+        cache.write_text(
+            json.dumps(
+                {
+                    "models": {
+                        "fixture-deep": {},
+                        "fixture-fast": {},
+                        "hidden": {"info": {"hidden": True}},
+                    }
+                }
+            )
+        )
+        print("Available models:\n  * fixture-fast (default)\n  - fixture-deep")
+    sys.exit()
+if args[:1] == ["--acp"]:
+    assert args == [
+        "--acp",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ]
+    for line in sys.stdin:
+        request = json.loads(line)
+        reply = {"result": {"protocolVersion": 1}}
+        if request["method"] == "session/new":
+            assert request["params"] == {"cwd": str(run), "mcpServers": []}
+            if (home / "diagnostic").exists():
+                reply = {"error": {"code": -32603, "message": "temporarily unavailable"}}
+            elif (home / "revoked").exists():
+                reply = {"error": {"code": -32000, "message": "Authentication required"}}
+            else:
+                entries = [
+                    {"modelId": name}
+                    for name in ("account-model", "account-model", "sk-fixture")
+                ]
+                reply = {"result": {"models": {"availableModels": entries}}}
+        print(json.dumps({"id": request["id"], **reply}), flush=True)
+    sys.exit()
 if args == ["models"]:
+    if (home / "diagnostic").exists():
+        print((home / "diagnostic").read_text(), file=sys.stderr)
+        sys.exit(1)
     print("fixture-model")
     sys.exit()
 if args == ["login", "status"] or args == ["logout"]:
