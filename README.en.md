@@ -108,6 +108,8 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
+The v0.4.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`. Upgrades from v0.3.1 use the same database revision, `0019_cli_native_providers`. [v0.4.0 image pins, upgrade and rollback](https://github.com/CosmoGao/coranto/releases/tag/v0.4.0)
+
 Deleting a CLI provider ends its sign-in sessions and clears its local credentials before removing the provider. Retry a failed deletion from the same card. Historical usage remains available.
 
 Before rollout, use a real subscription for each CLI to verify browser sign-in, a paid inference request and reuse of the saved login after recreating the runner.
