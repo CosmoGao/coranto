@@ -451,11 +451,8 @@ async def save_provider(
         and provider.provider_type == "cli_native"
         and previous_engine == provider.cli_engine
     ):
-        status = await runner.request(
-            f"/v1/providers/{provider.id}/status?engine={provider.cli_engine}"
-        )
-        if status.get("authenticated") is not True:
-            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录当前 CLI 服务。")
+        # 选模后授权可能已失效。用账号目录复核授权，允许保存手工填写的模型 ID。
+        await runner.request(f"/v1/providers/{provider.id}/models?engine={provider.cli_engine}")
     changing = provider_id is not None and provider.cli_engine != previous_engine
     if staging_id:
         if not changing or not provider.cli_engine:

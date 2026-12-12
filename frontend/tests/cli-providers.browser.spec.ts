@@ -74,6 +74,15 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           json = { models: requests === 1 ? ["fixture-light", "fixture-reasoning"] : ["fixture-light", "fixture-new"] };
         }
         if (path.endsWith("/native") && req.method() === "PATCH") {
+          if (failCatalog) return route.fulfill({ status: 502, json: {
+            error: { code: "CLI_EXECUTION_FAILED", message: "账号目录暂时不可用。" },
+          } });
+          if (revoked) {
+            rejectedByRunner = true;
+            return route.fulfill({ status: 401, json: {
+              error: { code: "CLI_AUTH_REQUIRED", message: "请先登录。" },
+            } });
+          }
           saved = req.postDataJSON();
           json = { ...saved, id: "native" };
         }
@@ -144,6 +153,21 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       expect(violations.map((v) => v.id)).toEqual([]);
       await page.screenshot({ path: info.outputPath("cli-editor.png") });
       const save = dialog.getByRole("button", { name: "保存模型服务" });
+      if (retry) {
+        failCatalog = true;
+        await save.click();
+        await expect(dialog.getByText("账号目录暂时不可用。")).toBeVisible();
+        await expect(dialog.getByRole("textbox", { name: "名称", exact: true })).toHaveValue("本地 CLI");
+        await expect(dialog.getByRole("combobox", { name: "推理模型", exact: true })).toHaveValue("fixture-new");
+        failCatalog = false;
+        revoked = true;
+        await save.click();
+        await expect(save).toHaveCount(0);
+        await dialog.getByRole("button", { name: "网页连接登录" }).click();
+        await start.click();
+        await expect(login).toHaveCount(0);
+        await expect(dialog.getByRole("combobox", { name: "推理模型", exact: true })).toHaveValue("fixture-new");
+      }
       await save.focus();
       await page.keyboard.press("Enter");
       await expect(add).toBeFocused();
