@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 
 from app.api.v1 import cli_auth
+from app.api.v1.cli_auth import resolve_cli_target
 from app.api.v1.oauth import reject_authorization
 from app.core.db import DB
 from app.core.errors import AppError
@@ -15,6 +16,7 @@ from app.models.accounts import User
 from app.models.providers import LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
 from app.schemas.ai import (
+    CLISetupCreate,
     EmbeddingStatus,
     LLMModelList,
     LLMModelListRequest,
@@ -400,23 +402,15 @@ async def list_llm_provider_models(
     data: LLMModelListRequest, request: Request, _identity: Admin, db: DB
 ) -> LLMModelList:
     if data.provider_type == "cli_native":
-        if not data.cli_engine:
-            raise AppError(422, "VALIDATION_ERROR", "请选择 CLI 引擎。")
-        runner = request.app.state.cli_runner
-        if data.provider_id:
-            provider = await llm.get_provider(db, data.provider_id)
-            if provider.cli_engine == data.cli_engine:
-                models = await runner.request(
-                    f"/v1/providers/{provider.id}/models?engine={data.cli_engine}"
-                )
-                return LLMModelList.model_validate(models)
-        if data.cli_engine == "codex":
-            raise AppError(422, "CLI_PROVIDER_REQUIRED", "请先登录当前 Codex 服务。")
-        engines = (await runner.capabilities())["engines"]
-        return LLMModelList(
-            models=next(
-                (e["suggested_models"] for e in engines if e["engine"] == data.cli_engine), []
-            )
+        if not data.provider_id or not data.cli_engine:
+            raise AppError(422, "CLI_PROVIDER_REQUIRED", "请选择已绑定的原生 CLI 服务。")
+        provider = await llm.get_provider(db, data.provider_id)
+        target = await resolve_cli_target(provider, request, data.staging_id)
+        if target.engine != data.cli_engine:
+            raise AppError(422, "CLI_PROVIDER_REQUIRED", "模型目录与所选引擎不匹配。")
+        await db.commit()
+        return LLMModelList.model_validate(
+            await request.app.state.cli_runner.request(target.path("models"))
         )
     if not data.base_url:
         raise AppError(422, "VALIDATION_ERROR", "请填写 HTTP 服务地址。")
@@ -425,9 +419,14 @@ async def list_llm_provider_models(
     )
 
 
+@router.post("/llm-providers/cli-setup", status_code=201)
+async def start_cli_setup(data: CLISetupCreate, _identity: Admin, db: DB) -> LLMProviderView:
+    return await model_view(db, await llm.create_cli_setup(db, data.cli_engine))
+
+
 @router.post("/llm-providers/codex-setup", status_code=201)
 async def start_codex_setup(_identity: Admin, db: DB) -> LLMProviderView:
-    return await model_view(db, await llm.create_codex_setup(db))
+    return await model_view(db, await llm.create_cli_setup(db, "codex"))
 
 
 @router.post("/llm-providers", status_code=201)

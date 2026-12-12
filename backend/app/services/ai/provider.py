@@ -257,14 +257,22 @@ async def reserve_provider_name(db: AsyncSession, provider_id: UUID, name: str) 
         raise AppError(409, "CONFLICT", "模型服务名称已存在。")
 
 
-async def create_codex_setup(db: AsyncSession) -> LLMProvider:
+CLI_LABELS = {
+    "codex": "OpenAI Codex",
+    "agy": "Google Antigravity (agy)",
+    "codebuddy": "腾讯 CodeBuddy",
+    "grok_build": "xAI Grok Build",
+}
+
+
+async def create_cli_setup(db: AsyncSession, engine: str) -> LLMProvider:
     # 登录会话与凭据目录都按服务 ID 隔离，管理员可以稍后回来完成配置。
     provider_id = uuid7()
     provider = LLMProvider(
         id=provider_id,
-        name=f"Codex 待配置 · {provider_id.hex[-12:]}",
+        name=f"{CLI_LABELS[engine]} 待配置 · {provider_id.hex[-12:]}",
         provider_type="cli_native",
-        cli_engine="codex",
+        cli_engine=engine,
         light_model="",
         reasoning_model="",
         is_enabled=False,
@@ -273,6 +281,20 @@ async def create_codex_setup(db: AsyncSession) -> LLMProvider:
     db.add(provider)
     await db.commit()
     return provider
+
+
+async def validate_embedding_binding(db, provider, data):
+    if provider.provider_type == "cli_native":
+        if "embedding_provider_id" in data.model_fields_set:
+            provider.embedding_provider_id = data.embedding_provider_id
+        with db.no_autoflush:
+            binding = await resolve_embedding_provider(db, provider)
+        if provider.embedding_provider_id and (
+            provider.embedding_provider_id == provider.id or not binding
+        ):
+            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
+    else:
+        provider.embedding_provider_id = None
 
 
 async def save_provider(
@@ -308,7 +330,9 @@ async def save_provider(
             if not clear and key is None:
                 raise
 
-    completing_setup = previous_engine == "codex" and not provider.light_model
+    completing_setup = provider.provider_type == "cli_native" and (
+        not provider.light_model or not provider.reasoning_model
+    )
     previous_name = provider.name
     values = data.model_dump(
         exclude_unset=True,
@@ -338,17 +362,6 @@ async def save_provider(
 
     if not provider.light_model or not provider.reasoning_model:
         raise AppError(422, "VALIDATION_ERROR", "请填写轻量和推理模型。")
-    if (
-        completing_setup
-        and provider.cli_engine == "codex"
-        and provider.provider_type == "cli_native"
-    ):
-        status = await (runner or CLIRunnerClient(settings)).request(
-            f"/v1/providers/{provider.id}/status?engine=codex"
-        )
-        if status.get("authenticated") is not True:
-            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录当前 Codex 服务。")
-
     redact = SecretRedactor(value for value in (key, previous_key) if value)
     http = SafeHttpClient.for_provider(settings)
     if provider.provider_type == "cli_native":
@@ -399,9 +412,29 @@ async def save_provider(
     if data.is_default is True and not provider.is_enabled:
         raise AppError(422, "VALIDATION_ERROR", "默认模型服务必须处于启用状态。")
 
+    await validate_embedding_binding(db, provider, data)
     if provider.name != previous_name:
         with db.no_autoflush:
             await reserve_provider_name(db, provider.id, provider.name)
+    if (
+        completing_setup
+        and provider.provider_type == "cli_native"
+        and previous_engine == provider.cli_engine
+    ):
+        status = await (runner or CLIRunnerClient(settings)).request(
+            f"/v1/providers/{provider.id}/status?engine={provider.cli_engine}"
+        )
+        if status.get("authenticated") is not True:
+            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录当前 CLI 服务。")
+    if (
+        provider_id
+        and provider.provider_type == "cli_native"
+        and provider.cli_engine != previous_engine
+    ):
+        if (runner or CLIRunnerClient(settings)).url:
+            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录目标 CLI 服务。")
+        if previous_engine:
+            await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
     if previous_engine and provider.provider_type == "openai_compatible":
         await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
 
@@ -411,17 +444,7 @@ async def save_provider(
         if provider_id is not None:
             # 其他服务可能在清理期间被设为默认或被删除（外键 ON DELETE SET NULL）。
             await db.refresh(provider, ["is_default", "embedding_provider_id"])
-    if provider.provider_type == "cli_native":
-        if "embedding_provider_id" in data.model_fields_set:
-            provider.embedding_provider_id = data.embedding_provider_id
-        with db.no_autoflush:
-            binding = await resolve_embedding_provider(db, provider)
-        if provider.embedding_provider_id and (
-            provider.embedding_provider_id == provider.id or not binding
-        ):
-            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
-    else:
-        provider.embedding_provider_id = None
+    await validate_embedding_binding(db, provider, data)
     if data.is_default is True:
         await db.execute(
             update(LLMProvider)

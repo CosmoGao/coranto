@@ -97,8 +97,11 @@ class CLIRunnerClient:
         async with aclosing(self.frames(path, body, method=method)) as frames:
             return await anext(frames)
 
-    async def logout(self, provider_id, engine):
-        result = await self.request(f"/v1/providers/{provider_id}/logout?engine={engine}", {})
+    async def logout(self, provider_id, engine, *, staged=False):
+        suffix = "&staged=true" if staged else ""
+        result = await self.request(
+            f"/v1/providers/{provider_id}/logout?engine={engine}{suffix}", {}
+        )
         if result.get("authenticated") is not False:
             raise error("CLI_CLEANUP_FAILED")
 
