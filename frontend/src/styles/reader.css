@@ -205,6 +205,16 @@
 .llm-results .table-scroll { min-width: 0; }
 .llm-results .table td { overflow-wrap: anywhere; }
 .llm-results .table th { min-width: 96px; }
+.llm-section-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.llm-section-header > div { flex: 1 1 24rem; min-width: 0; }
+.llm-section-header p { margin-block-start: var(--space-1); }
+.llm-provider-list li > * { min-width: 0; }
 .llm-probe-ok { color: var(--color-success-text); }
 .llm-provider-list li {
   display: grid;

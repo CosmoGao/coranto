@@ -17,14 +17,11 @@ export type LLMProvider = {
   provider_type: "openai_compatible" | "cli_native";
   cli_engine?: CLIEngine | null;
   cli_config?: { max_concurrency: number; timeout_seconds: number; daily_call_limit: number | null } | null;
-  embedding_provider_id?: string | null;
-  embedding_provider_name?: string | null;
   id: string;
   name: string;
   base_url: string;
   light_model: string;
   reasoning_model: string;
-  embedding_model: string | null;
   light_thinking_mode: ThinkingMode;
   light_reasoning_effort: ReasoningEffort | null;
   reasoning_thinking_mode: ThinkingMode;
@@ -39,12 +36,25 @@ export type LLMProviderPreset = { id: string; name: string; base_url: string };
 export type UsageTask = "enrich" | "translate_full" | "report_direct" | "report_map" | "report_reduce"
   | "health_check" | "scraper_generate" | "scraper_refine" | "scraper_repair" | "embed";
 export type UsageTier = "light" | "reasoning" | "embedding";
-export type EmbeddingStatus = "not_configured" | "ok" | "unsupported" | "dimension_mismatch" | "error";
-export type LLMProviderProbe = {
+export type LLMProviderProbe = { ok: boolean; latency_ms: number };
+export type EmbeddingProvider = {
+  id: string;
+  name: string;
+  base_url: string;
+  embedding_model: string;
+  is_default: boolean;
+  is_enabled: boolean;
+  credential_configured: boolean;
+  credential_updated_at: string | null;
+  updated_at: string;
+};
+export type EmbeddingProbeStatus = "ok" | "unsupported" | "dimension_mismatch" | "rate_limited" | "auth_failed" | "error";
+export type EmbeddingProviderProbe = {
   ok: boolean;
+  status: EmbeddingProbeStatus;
   latency_ms: number;
-  embedding_status: EmbeddingStatus;
-  embedding_latency_ms: number | null;
+  dimensions: number | null;
+  message: string | null;
 };
 export type UsageScope = "user" | "system_shared";
 type UsageBucket = {
@@ -57,6 +67,8 @@ type TokenCounts = { prompt_tokens: number; completion_tokens: number; total_tok
 type UsageTotals = TokenCounts & { calls: number; errors: number; quota_blocked: number };
 export type UsageEntry = UsageBucket & TokenCounts & {
   id: string;
+  provider_id: string | null;
+  embedding_provider_id: string | null;
   model_name: string;
   source_id: string | null;
   status: "running" | "ok" | "error" | "quota_blocked";
