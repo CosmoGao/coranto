@@ -1,11 +1,13 @@
 import asyncio
 from uuid import UUID
 
+import pytest
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, update
 
 from app.models.providers import EmbeddingProvider, LLMUsageLog
+from app.models.reader import ArticleEnrichment
 from app.models.sources import Article
 from app.workers import ai_jobs
 from tests.fixtures.llm_server import KEY
@@ -27,6 +29,55 @@ from tests.integration.test_semantic_clusters import context, seed
 from tests.integration.test_sources import accounts, rss
 
 VECTORS = "/api/v1/admin/embedding-providers"
+
+
+@pytest.mark.parametrize("mode", ["vector_only", "vector_late", "chat_disabled", "chat_deleted"])
+async def test_auto_summary_without_chat_does_not_block_rss_embeddings(
+    app, new_client, model_server, rss_network, worker_queue, mode
+):
+    async with new_client() as admin, new_client() as member, new_client() as tool:
+        await accounts(admin, member)
+        _, key = await make_key(member, "read:articles")
+        if mode != "vector_late":
+            await configure_embedding(admin, model_server)
+        if mode in {"chat_disabled", "chat_deleted"}:
+            chat = await configure(admin, model_server, name="旧对话")
+            path = PROVIDERS + "/" + chat["id"]
+            if mode == "chat_disabled":
+                assert (await admin.patch(path, json={"is_enabled": False})).status_code == 200
+            else:
+                assert (await admin.delete(path)).status_code == 204
+
+        assert (await member.post(SOURCES, json=rss())).json()["effective_auto_enrich"]
+        await drain(app, worker_queue)
+        async with app.state.sessions() as db:
+            article = (await db.scalars(select(Article))).one()
+            assert await db.scalar(select(ArticleEnrichment.status)) == "pending"
+            if mode == "vector_late":
+                assert article.embedding_status == "skipped" and article.embedding_model is None
+            else:
+                assert article.embedding_status == "completed"
+        if mode == "vector_late":
+            await configure_embedding(admin, model_server)
+        for _ in range(2):
+            await ai_jobs.recover_ai_queue_cron(context(app))
+            await drain(app, worker_queue)
+        assert not model_server.calls
+        (request,) = model_server.embedding_requests
+        assert article.title in request["input"]
+
+        # 对话服务恢复后只补摘要，必须复用已写入的向量。
+        await configure(admin, model_server)
+        await ai_jobs.recover_ai_queue_cron(context(app))
+        await drain(app, worker_queue)
+        async with app.state.sessions() as db:
+            assert await db.scalar(select(ArticleEnrichment.status)) == "completed"
+            assert await db.scalar(select(Article.embedding_status)) == "completed"
+            usage = await db.scalars(select(LLMUsageLog).where(LLMUsageLog.task_type == "embed"))
+            assert usage.one().article_id == article.id
+        assert len(model_server.embedding_requests) == 1
+        hits = await search(tool, auth_header(key), q="field", mode="semantic")
+        assert [hit["id"] for hit in hits["items"]] == [str(article.id)]
 
 
 async def test_catalog_and_write_only_credentials(app, new_client, model_server):

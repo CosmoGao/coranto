@@ -13,9 +13,9 @@ from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
 from app.services.ai.embedder import (
     EMBED_SKIP_CODES,
+    blocking_enrichments,
     completed_enrichments,
     embedding_input,
-    in_flight_enrichments,
 )
 from app.services.ai.embedding_provider import EmbeddingClient, default_embedding_provider
 from app.services.ai.enricher import active_enrichment_claim, enrich
@@ -119,7 +119,7 @@ async def recover_ai_queue_cron(ctx) -> None:
                         or_(
                             Article.embedding.is_not(None),
                             completed_enrichments().exists(),
-                            ~in_flight_enrichments().exists(),
+                            ~blocking_enrichments().exists(),
                         ),
                         or_(
                             Article.embedding_status == "pending",
@@ -434,19 +434,12 @@ async def _start_embedding(ctx, article_id: UUID):
             else:
                 value = await embedding_input(db, article)
                 if value is None:
-                    if not await db.scalar(
-                        select(ArticleEnrichment.id)
-                        .where(
-                            ArticleEnrichment.article_id == article.id,
-                            ArticleEnrichment.status.in_(("pending", "processing", "completed")),
-                        )
-                        .limit(1)
-                    ):
-                        article.embedding_status = "skipped"
-                        article.embedding_model = model
-                        await db.commit()
                     return None
                 article.embedding_model = model
+                if not value:
+                    article.embedding_status = "skipped"
+                    await db.commit()
+                    return None
 
         await db.execute(
             update(JobRun)

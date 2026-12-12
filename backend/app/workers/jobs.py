@@ -15,7 +15,8 @@ from app.models.reports import Report
 from app.models.sources import Article, JobRun, Source
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
-from app.services.ai.embedding_provider import default_embedding_provider
+from app.services.ai.embedding_provider import default_embedding_provider_query
+from app.services.ai.provider import default_provider_query
 from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.drift_service import observe_capture
@@ -370,22 +371,30 @@ async def _finish(
 
 
 async def _enqueue_saved(ctx, saved: SavedArticles) -> None:
-    if saved.pending_enrichments:
-        await enqueue_ai(ctx["redis"], "enrich", saved.pending_enrichments)
-    elif saved.article_ids:
-        async with ctx["sessions"]() as db:
-            if await default_embedding_provider(db) is None:
-                await db.execute(
-                    update(Article)
-                    .where(
-                        Article.id.in_(saved.article_ids),
-                        Article.embedding_status == "pending",
-                        Article.embedding.is_(None),
-                    )
-                    .values(embedding_status="skipped", embedding_model=None)
+    if not saved.article_ids:
+        return
+    async with ctx["sessions"]() as db:
+        chat, embedding = (
+            await db.execute(
+                select(
+                    default_provider_query().exists(), default_embedding_provider_query().exists()
                 )
-                await db.commit()
-                return
+            )
+        ).one()
+        if not embedding:
+            await db.execute(
+                update(Article)
+                .where(
+                    Article.id.in_(saved.article_ids),
+                    Article.embedding_status == "pending",
+                    Article.embedding.is_(None),
+                )
+                .values(embedding_status="skipped", embedding_model=None)
+            )
+            await db.commit()
+    if chat and saved.pending_enrichments:
+        await enqueue_ai(ctx["redis"], "enrich", saved.pending_enrichments)
+    elif embedding:
         await enqueue_embeddings(ctx["redis"], saved.article_ids)
 
 

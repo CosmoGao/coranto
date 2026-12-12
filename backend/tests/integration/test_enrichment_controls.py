@@ -204,7 +204,7 @@ async def test_pending_cleanup_and_worker_recheck(app, new_client):
         assert (await admin.get(url)).json()["enrichment"] is None
 
 
-async def test_embedding_fallback_waits_for_active_languages(app, new_client):
+async def test_embedding_fallback_waits_for_active_languages(app, new_client, model_server):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         uid = (await member.get("/api/v1/auth/me")).json()["id"]
@@ -213,14 +213,18 @@ async def test_embedding_fallback_waits_for_active_languages(app, new_client):
             article = await db.get(Article, aid)
             article.content_text = " "
             article.content_markdown = "**首段**\n\n" + "后文" * 1000
-            row = ArticleEnrichment(article_id=aid, target_lang="en", status="pending")
+            row = ArticleEnrichment(article_id=aid, target_lang="en", status="processing")
             db.add(row)
             assert await embedding_input(db, article) is None
-            row.status = "failed"
-            value = await embedding_input(db, article)
-            assert value.startswith(article.title + "\n首段") and len(value) == 1500
-            article.title = article.content_markdown = ""
+            row.status = "pending"
+            fallback = await embedding_input(db, article)
+            assert fallback.startswith(article.title + "\n首段") and len(fallback) == 1500
+            await configure(admin, model_server)
             assert await embedding_input(db, article) is None
+            row.status = "failed"
+            assert await embedding_input(db, article) == fallback
+            article.title = article.content_markdown = ""
+            assert await embedding_input(db, article) == ""
 
 
 async def test_recovery_embeds_failed_summary_and_skips_empty_article(
