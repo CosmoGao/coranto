@@ -78,22 +78,22 @@ for (const theme of THEMES) {
       expect((await page.request.delete("/api/v1/basket", { headers: { Origin: baseURL! } })).ok()).toBeTruthy();
 
       await page.goto("/admin?tab=llm-providers");
-      const edit = page.getByRole("button", { name: "编辑 本地向量验收" });
+      const edit = page.getByRole("button", { name: "编辑向量服务 本地向量验收" });
       await edit.press("Enter");
-      const settings = page.getByRole("dialog", { name: "编辑模型服务" });
-      const embedding = settings.getByRole("textbox", { name: "向量模型（Embedding）" });
+      const settings = page.getByRole("dialog", { name: "编辑向量模型服务" });
+      const embedding = settings.getByRole("textbox", { name: "向量模型 ID" });
       await expect(embedding).toHaveValue("embedding-fallback");
       await embedding.focus();
       await expect(embedding).toBeInViewport();
       await accessibility(page);
       await shot(page, info, "01-provider-form");
       await focusInside(page, settings);
-      await settings.getByRole("button", { name: "保存模型服务" }).press("Enter");
+      await settings.getByRole("button", { name: "保存向量服务" }).press("Enter");
       await expect(settings).toHaveCount(0);
       await expect(edit).toBeFocused();
       await page.getByRole("button", { name: "测试连接" }).press("Enter");
       await expect(page.getByText(/向量模型可用/)).toBeVisible();
-      await expect(page.getByText(/聊天模型连接成功/)).toBeVisible();
+      await expect(page.getByText(/聊天模型连接成功/)).toHaveCount(0);
       await reflow(page);
       await shot(page, info, "02-provider-probe");
 
@@ -228,6 +228,20 @@ test("中间视口和 200% / 400% 浏览器缩放下保持重排", async ({ page
         for (const path of ["/admin?tab=llm-providers", "/admin?tab=llm-usage", "/reader", "/wall"]) {
           await zoomed.goto(baseURL + path);
           await expect(zoomed.locator("main h1")).toBeVisible();
+          if (path === "/admin?tab=llm-providers") {
+            const edit = zoomed.getByRole("button", { name: "编辑向量服务 本地向量验收" });
+            await edit.press("Enter");
+            const editor = zoomed.getByRole("dialog", { name: "编辑向量模型服务" });
+            const last = editor.getByRole("checkbox", { name: "设为全局默认" });
+            await last.focus();
+            await last.scrollIntoViewIfNeeded();
+            await expect(last).toBeInViewport({ ratio: 1 });
+            await expect(editor.getByRole("button", { name: "保存向量服务" })).toBeInViewport({ ratio: 1 });
+            expect(await editor.locator(".overlay-body").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+            await shot(zoomed, info, `vector-${factor}x-${theme}`);
+            await zoomed.keyboard.press("Escape");
+            await expect(edit).toBeFocused();
+          }
           await reflow(zoomed);
         }
         const event = zoomed.getByRole("region", { name: "热点事件" })
@@ -243,4 +257,47 @@ test("中间视口和 200% / 400% 浏览器缩放下保持重排", async ({ page
   } finally {
     await browser.close();
   }
+});
+
+test("在独立验收库中创建纯向量服务并核对探测与删除", async ({ page }) => {
+  await login(page);
+  await page.goto("/admin?tab=llm-providers");
+  await expect(page.getByText("暂无对话模型服务")).toBeVisible();
+  const add = page.getByRole("button", { name: "新建向量模型服务" });
+  const editor = page.getByRole("dialog", { name: /向量模型服务/ });
+  const save = editor.getByRole("button", { name: "保存向量服务" });
+  await add.press("Enter");
+  await editor.getByRole("textbox", { name: "名称" }).fill("目录验收");
+  await editor.getByRole("textbox", { name: "API Base URL" }).fill(process.env.CORANTO_E2E_LLM_URL!);
+  await editor.getByLabel("API Key", { exact: true }).fill("local-llm-fixture-credential");
+  await editor.getByRole("button", { name: "获取模型列表" }).press("Enter");
+  const picker = editor.getByRole("combobox", { name: "向量模型 ID", exact: true });
+  await picker.press("ArrowDown");
+  await expect(editor.getByRole("option").first()).toHaveText("bge-fixture");
+  await picker.press("Enter");
+  await editor.getByRole("checkbox", { name: "设为全局默认" }).press("Space");
+  await save.press("Enter");
+  await expect(add).toBeFocused();
+  const list = page.getByRole("list", { name: "向量模型服务列表" });
+  const row = list.getByRole("listitem").filter({ hasText: "目录验收" });
+  await expect(row.getByText("全局默认")).toBeVisible();
+  const probe = row.getByRole("button", { name: /测试连接/ });
+  await probe.press("Enter");
+  await expect(row.getByRole("status")).toContainText("1536 维");
+  const edit = row.getByRole("button", { name: "编辑向量服务 目录验收" });
+  await edit.press("Enter");
+  await expect(editor.getByLabel("API Key", { exact: true })).toHaveValue("");
+  await editor.getByRole("textbox", { name: "向量模型 ID" }).fill("embedding-short");
+  await editor.getByRole("checkbox", { name: "启用向量服务" }).press("Space");
+  await save.press("Enter");
+  await expect(edit).toBeFocused();
+  await expect(row.getByText("已停用")).toBeVisible();
+  await expect(list.getByText("全局默认")).toHaveCount(0);
+  await probe.press("Enter");
+  await expect(row.getByRole("status")).toContainText("实测 2 维");
+  await row.getByRole("button", { name: "删除向量服务 目录验收" }).press("Enter");
+  await page.getByRole("button", { name: "删除向量模型服务" }).press("Enter");
+  await expect(add).toBeFocused();
+  await expect(row).toHaveCount(0);
+  await expect(list.getByRole("listitem")).toHaveCount(1);
 });
