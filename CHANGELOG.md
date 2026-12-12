@@ -4,6 +4,51 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.3.1](https://github.com/CosmoGao/coranto/releases/tag/v0.3.1) - 2026-12-12
+
+新建原生 Codex 服务时，选择 Codex 即可开始设备授权。登录成功后，表单从该账号读取可见模型，供管理员选择轻量和推理模型。保存后可用「测试连接」验证所选轻量模型。[Codex 接入修复 #45](https://github.com/CosmoGao/coranto/pull/45)
+
+### 修复
+
+- 取消登录或关闭表单后，可从列表继续配置。两档模型配齐前，服务保持停用，无法执行探针或承担业务请求。
+- 刷新目录保留已填模型。暂时无法获取目录时，可重试或手填模型 ID。厂商拒绝凭据时，可在原表单重新授权，服务卡片同步显示登录状态。
+
+### 部署与回退
+
+首次部署按快速启动生成独立的数据库密码和应用密钥，固定 `CORANTO_VERSION=v0.3.1`。使用 Codex 时启用 `cli` profile，配置 Runner 地址和共享密钥。[部署说明](https://github.com/CosmoGao/coranto/blob/v0.3.1/README.md#快速启动ghcr-预构建镜像)
+
+1. 从 v0.3.0 升级前，记录原镜像摘要，暂停写入并等待在途任务结束。在同一恢复点校验 PostgreSQL 逻辑与数据卷备份和 Redis 卷备份，加密保存原配置与密钥。启用 CLI 的部署同时停止 Runner，备份 `cli_homes`，保留所有权与权限。
+2. 保留原 Compose 项目、卷映射和 profile，将应用镜像固定到下列 v0.3.1 引用。使用版本变量的部署设置 `CORANTO_VERSION=v0.3.1`。纯 HTTP 执行 `docker compose up -d --wait`，启用 CLI 时执行 `docker compose --profile cli up -d --wait`。Portainer 在原 Stack 更新镜像引用或版本变量后重新部署。
+3. 本补丁沿用 v0.3.0 的 Compose 定义和数据库 revision `0019_cli_native_providers`。核对 `/api/v1/healthz`、`/api/v1/readyz`、Worker 和既有数据。`/api/v1/version` 应返回 `v0.3.1 / 9f79570`。在「系统管理 → LLM Provider 配置」复核 Codex 登录、选模和连接测试。修复的浏览器验收使用模拟厂商端点，真实订阅授权与付费推理待有授权账号时实测。
+4. 如需回退，停止新版 Stack 及已启用的 Runner，保留新版卷。从升级前的同一恢复点还原 PostgreSQL、Redis 及启用的 `cli_homes` 到空卷，以原配置、密钥、profile 和固定镜像启动。恢复的数据截至备份时点。[v0.3.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0)
+
+### 发布核验
+
+正式注释标签 `v0.3.1` 指向 `9f7957039779828a9af537269c17534dcd3cb570`。主干和标签工作流的七项门禁与 `publish` 均通过。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/48798991791) · [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48929799402)
+
+发布时，每张镜像的 `v0.3.1`、`0.3` 和 `latest` 指向同一多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.3.1@sha256:e85947e2fedfa335a2e8278eae30e753463b4b990f6afc04f5129e9956dd9b6a`
+- `ghcr.io/cosmogao/coranto-web:v0.3.1@sha256:47db58360409b680688d2c7e5434dac62ba5d699bc32666b5bcddc0197218d11`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.3.1@sha256:e8ab759a1936b9ca71c31e7bf89eab8b66e89fdcc0c644799ef02a1b0e222c63`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.3.1@sha256:98a0e9c59c7f6e2c7f2c1e15cad4b382f2caa3f636f08db4c7c293dfc86a77f8`
+
+<details>
+<summary>平台清单与匿名拉取结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:6dfa45f36a02313d8f8d53cad1944fcdada0648d380e6ab32dc64a602afe9c2b` | `sha256:1b2e3cad5572fc44fcea77c0d941d88873d41ccdc657322ee97a76087b7abe63` |
+| web | `sha256:d8fc06138d0874c785f665f195c0026af6d05fc536721055f0a9aaf25ce4a6c5` | `sha256:de4ad3846f0c556168bf5aadc1f5e972eb9685615a4646d77453dc34783051ed` |
+| sandbox | `sha256:fbd142730c2013bad634ad2da650ef8464f45fbf53121901672fab50de949931` | `sha256:dccfa3a3ea02c72bc40db83d7f6e4086221cd807a25ca6270bd749aec60c0e7f` |
+| cli-runner | `sha256:c467953cec6955d2cd71def598114b25191407e459df960bce550ea72acce595` | `sha256:17f72a44f7b94bd29f2ddd75e10dc886ea3da38759f5443f44ec696d02187a04` |
+
+八份平台配置均标注版本 `v0.3.1`、上述完整 revision、来源 `https://github.com/CosmoGao/coranto` 和许可证 `Apache-2.0`。使用空 Docker 凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+</details>
+
+本版还包含上一版发布记录的文档更新。[发布文档 #44](https://github.com/CosmoGao/coranto/pull/44) · [完整变更](https://github.com/CosmoGao/coranto/compare/v0.3.0...v0.3.1)
+
 ## [v0.3.0](https://github.com/CosmoGao/coranto/releases/tag/v0.3.0) - 2026-12-11
 
 注释标签 `v0.3.0` 指向 `b9a246ae32ee00244f56cf53c9f962bf937e7aa3`。七项门禁及四镜像发布任务均通过。[标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48704053003)
