@@ -16,6 +16,7 @@ from tests.integration.test_reader import (
     SOURCES,
     USERS,
     configure,
+    configure_embedding,
     create_article,
     drain,
     failed_summary,
@@ -40,11 +41,13 @@ async def test_disabled_ingest_embeds_and_manual_generation_bills_subscriber(
         assert (await member.get(SETTINGS)).status_code == 403
         assert (await member.patch(SETTINGS, json=OFF)).status_code == 403
         assert (await admin.patch(SETTINGS, json=OFF)).json() == OFF
-        await configure(admin, model_server, embedding_model="fixture-embedding")
+        await configure_embedding(admin, model_server)
         source = (await member.post(SOURCES, json=rss())).json()
         assert source["auto_enrich_mode"] == "inherit" and not source["effective_auto_enrich"]
         await drain(app, worker_queue)
         assert not model_server.calls["enrich"]
+        assert len(model_server.embedding_requests) == 1
+        await configure(admin, model_server)
         (article,) = (await member.get(ARTICLES)).json()["items"]
         path = f"{ARTICLES}/{article['id']}"
         detail = (await member.get(path)).json()
@@ -201,7 +204,7 @@ async def test_pending_cleanup_and_worker_recheck(app, new_client):
         assert (await admin.get(url)).json()["enrichment"] is None
 
 
-async def test_embedding_fallback_waits_for_active_languages(app, new_client):
+async def test_embedding_fallback_waits_for_active_languages(app, new_client, model_server):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         uid = (await member.get("/api/v1/auth/me")).json()["id"]
@@ -210,14 +213,18 @@ async def test_embedding_fallback_waits_for_active_languages(app, new_client):
             article = await db.get(Article, aid)
             article.content_text = " "
             article.content_markdown = "**首段**\n\n" + "后文" * 1000
-            row = ArticleEnrichment(article_id=aid, target_lang="en", status="pending")
+            row = ArticleEnrichment(article_id=aid, target_lang="en", status="processing")
             db.add(row)
             assert await embedding_input(db, article) is None
-            row.status = "failed"
-            value = await embedding_input(db, article)
-            assert value.startswith(article.title + "\n首段") and len(value) == 1500
-            article.title = article.content_markdown = ""
+            row.status = "pending"
+            fallback = await embedding_input(db, article)
+            assert fallback.startswith(article.title + "\n首段") and len(fallback) == 1500
+            await configure(admin, model_server)
             assert await embedding_input(db, article) is None
+            row.status = "failed"
+            assert await embedding_input(db, article) == fallback
+            article.title = article.content_markdown = ""
+            assert await embedding_input(db, article) == ""
 
 
 async def test_recovery_embeds_failed_summary_and_skips_empty_article(
@@ -226,7 +233,7 @@ async def test_recovery_embeds_failed_summary_and_skips_empty_article(
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         uid = (await member.get("/api/v1/auth/me")).json()["id"]
-        await configure(admin, model_server, embedding_model="fixture-embedding")
+        await configure_embedding(admin, model_server)
         failed, _ = await failed_summary(app, uid)
         empty_id = UUID(await create_article(app, uid))
         async with app.state.sessions() as db:

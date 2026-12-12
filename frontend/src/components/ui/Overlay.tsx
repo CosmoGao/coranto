@@ -8,6 +8,7 @@ type OverlayProps = {
   onOpenChange: (open: boolean) => void;
   title: string;
   description: string;
+  scrollableDescription?: boolean;
   children: ReactNode;
   trigger?: ReactElement;
   side?: "left" | "right";
@@ -18,7 +19,7 @@ type OverlayProps = {
 };
 
 function Overlay({
-  open, onOpenChange, title, description, trigger, side, focusOnClose, focusOnOpen,
+  open, onOpenChange, title, description, scrollableDescription, trigger, side, focusOnClose, focusOnOpen,
   onEscapeKeyDown, children, className = "",
 }: OverlayProps) {
   return (
@@ -48,7 +49,9 @@ function Overlay({
           <div className="overlay-header">
             <div>
               <DialogPrimitive.Title>{title}</DialogPrimitive.Title>
-              <DialogPrimitive.Description>{description}</DialogPrimitive.Description>
+              <DialogPrimitive.Description tabIndex={scrollableDescription ? 0 : undefined}>
+                {description}
+              </DialogPrimitive.Description>
             </div>
             <DialogPrimitive.Close asChild>
               <Button variant="ghost" iconOnly aria-label="关闭"><X aria-hidden="true" /></Button>

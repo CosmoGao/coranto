@@ -11,6 +11,7 @@ from app.workers.ai_jobs import _start, embed_article_job, enrich_article_job, r
 from tests.integration.test_reader import (
     accounts,
     configure,
+    configure_embedding,
     create_article,
     drain,
     summary_worker_context,
@@ -94,7 +95,8 @@ async def test_shared_manual_summary_reports_personal_charge(app, new_client, mo
 async def test_two_unenriched_articles_can_join_same_cluster(app, new_client, model_server):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
-        await configure(admin, model_server, embedding_model="fixture-embedding")
+        await configure(admin, model_server)
+        await configure_embedding(admin, model_server)
         assert (
             await admin.patch("/api/v1/admin/system-settings", json={"auto_enrich_enabled": False})
         ).status_code == 200

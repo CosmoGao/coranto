@@ -32,10 +32,9 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         ] };
         if (path.endsWith("/llm-providers")) {
           expect(req.method()).toBe("GET");
-          json = [{ id: "vectors", name: "向量服务", provider_type: "openai_compatible",
-            embedding_model: "fixture-vector", is_enabled: true },
+          json = [
             ...(retry ? [{ ...pending, id: "other", name: "另一订阅", light_model: "other-fast", reasoning_model: "other-deep" }] : []),
-            ...(saved ? [{ ...pending, ...saved, embedding_provider_name: "向量服务" }] : reserved ? [pending] : [])];
+            ...(saved ? [{ ...pending, ...saved }] : reserved ? [pending] : [])];
         }
         if (path.endsWith("/cli-setup")) {
           expect(req.postDataJSON()).toEqual({ cli_engine: engine });
@@ -86,11 +85,11 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
           saved = req.postDataJSON();
           json = { ...saved, id: "native" };
         }
-        if (path.endsWith("/test")) json = { ok: true, latency_ms: 12, embedding_status: "ok", embedding_latency_ms: 24 };
+        if (path.endsWith("/test")) json = { ok: true, latency_ms: 12 };
         return route.fulfill({ json });
       });
       await page.goto("/admin?tab=llm-providers");
-      const add = page.getByRole("button", { name: "新建模型服务" });
+      const add = page.getByRole("button", { name: "新建对话模型服务" });
       await add.focus();
       await page.keyboard.press("Enter");
       const dialog = page.getByRole("dialog");
@@ -143,8 +142,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(dialog.getByRole("option")).toHaveText(["fixture-light", "fixture-new"]);
         await dialog.getByRole("option", { name: "fixture-new" }).click();
       }
-      await dialog.getByRole("combobox", { name: "独立向量服务" }).click();
-      await page.getByRole("option", { name: "向量服务" }).click();
+      await expect(dialog.getByText(/向量/)).toHaveCount(0);
       await dialog.getByRole("spinbutton", { name: /每日调用上限/ }).fill("12");
       expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -152,7 +150,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
       expect(violations.map((v) => v.id)).toEqual([]);
       await page.screenshot({ path: info.outputPath("cli-editor.png") });
-      const save = dialog.getByRole("button", { name: "保存模型服务" });
+      const save = dialog.getByRole("button", { name: "保存对话模型服务" });
       if (retry) {
         failCatalog = true;
         await save.click();
@@ -172,18 +170,19 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await page.keyboard.press("Enter");
       await expect(add).toBeFocused();
       expect(saved).toMatchObject({ provider_type: "cli_native", cli_engine: engine,
-        embedding_provider_id: "vectors", cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: 12 } });
+        cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: 12 } });
       expect(saved).not.toHaveProperty("base_url");
       expect(saved).not.toHaveProperty("api_key");
       const row = page.getByRole("listitem").filter({ hasText: "本地 CLI" });
-      await expect(row.getByText("向量 · 向量服务")).toBeVisible();
+      await expect(row.getByText(/向量/)).toHaveCount(0);
+      expect(saved).not.toHaveProperty("embedding_provider_id");
       const edit = row.getByRole("button", { name: "编辑 本地 CLI" });
       await edit.click();
       await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
       await expect(dialog.getByRole("combobox", { name: "推理模型", exact: true })).toHaveValue(retry ? "fixture-new" : "fixture-reasoning");
       await dialog.getByRole("button", { name: "取消" }).click();
       await row.getByRole("button", { name: "测试连接" }).click();
-      await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
+      await expect(row.getByText("聊天模型连接成功 · 12 ms")).toBeVisible();
       if (retry) {
         const other = page.getByRole("listitem").filter({ hasText: "另一订阅" });
         await expect(row.getByText("已登录", { exact: true })).toBeVisible();
@@ -204,9 +203,9 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(login).toHaveCount(0);
         await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-light");
         expect(requests).toBe(before + 1);
-        await dialog.getByRole("button", { name: "保存模型服务" }).click();
+        await dialog.getByRole("button", { name: "保存对话模型服务" }).click();
         await row.getByRole("button", { name: "测试连接" }).click();
-        await expect(row.getByText("向量模型可用 · 24 ms")).toBeVisible();
+        await expect(row.getByText("聊天模型连接成功 · 12 ms")).toBeVisible();
         await expect(row.getByText("已登录", { exact: true })).toBeVisible();
         await expect(row.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
       }
@@ -290,8 +289,8 @@ for (const [source, save] of [
       return route.fulfill({ json: [] });
     });
     await page.goto("/admin?tab=llm-providers");
-    await page.getByRole("button", { name: editing ? "编辑 原服务" : "新建模型服务" }).click();
-    const editor = page.getByRole("dialog", { name: editing ? "编辑模型服务" : "新建模型服务" });
+    await page.getByRole("button", { name: editing ? "编辑 原服务" : "新建对话模型服务" }).click();
+    const editor = page.getByRole("dialog", { name: editing ? "编辑对话模型服务" : "新建对话模型服务" });
     if (source !== "cli_native") {
       await editor.getByRole("combobox", { name: "接入类型" }).click();
       await page.getByRole("option", { name: "原生 CLI 订阅直调" }).click();
@@ -299,7 +298,7 @@ for (const [source, save] of [
     const engines = editor.getByRole("combobox", { name: "CLI 引擎" });
     await engines.click();
     await page.getByRole("option", { name: "Google Antigravity (agy)" }).click();
-    await expect(editor.getByRole("button", { name: "保存模型服务" })).toHaveCount(0);
+    await expect(editor.getByRole("button", { name: "保存对话模型服务" })).toHaveCount(0);
     await editor.getByRole("button", { name: "网页连接登录" }).click();
     expect(modelCalls).toBe(0);
     await page.getByRole("button", { name: "开始登录" }).click();
@@ -310,7 +309,7 @@ for (const [source, save] of [
         await editor.getByRole("button", { name: "显示" + tier + "模型候选" }).click();
         await editor.getByRole("option", { name: "account-model", exact: true }).click();
       }
-      await editor.getByRole("button", { name: "保存模型服务" }).click();
+      await editor.getByRole("button", { name: "保存对话模型服务" }).click();
       const row = page.getByRole("listitem").filter({ hasText: "原服务" });
       await expect(row.getByText("原生 CLI · agy")).toBeVisible();
       await expect(row.getByText("已登录", { exact: true })).toBeVisible();
@@ -320,7 +319,7 @@ for (const [source, save] of [
       await page.getByRole("option", { name: "OpenAI 兼容 HTTP" }).click();
       await editor.getByRole("textbox", { name: "API Base URL" }).fill("https://after.fixture.example/v1");
       for (const tier of ["轻量", "推理"]) await editor.getByRole("textbox", { name: tier + "模型", exact: true }).fill("http-model");
-      await editor.getByRole("button", { name: "保存模型服务" }).click();
+      await editor.getByRole("button", { name: "保存对话模型服务" }).click();
       await expect(row.getByText("https://after.fixture.example/v1")).toBeVisible();
       expect(patches).toBe(2);
       expect(cleanupCalls).toBe(0);
@@ -346,7 +345,7 @@ for (const [source, save] of [
       await engines.click();
       await page.getByRole("option", { name: "xAI Grok Build" }).click();
       await expect(engines).toHaveText(/Grok Build/);
-      await expect(editor.getByRole("button", { name: "保存模型服务" })).toHaveCount(0);
+      await expect(editor.getByRole("button", { name: "保存对话模型服务" })).toHaveCount(0);
       expect(pending).toBe(false);
       await changeBack();
     } else await changeBack();
@@ -404,7 +403,7 @@ test("保存时临时登录过期后，重新绑定后能选模并保存", async
   });
   await page.goto("/admin?tab=llm-providers");
   await page.getByRole("button", { name: "编辑 原服务" }).click();
-  const editor = page.getByRole("dialog", { name: "编辑模型服务" });
+  const editor = page.getByRole("dialog", { name: "编辑对话模型服务" });
   await editor.getByRole("combobox", { name: "接入类型" }).click();
   await page.getByRole("option", { name: "原生 CLI 订阅直调" }).click();
   async function login() {
@@ -416,14 +415,14 @@ test("保存时临时登录过期后，重新绑定后能选模并保存", async
     await editor.getByRole("button", { name: "显示" + tier + "模型候选" }).click();
     await editor.getByRole("option", { name: "account-model", exact: true }).click();
   }
-  await editor.getByRole("button", { name: "保存模型服务" }).click();
+  await editor.getByRole("button", { name: "保存对话模型服务" }).click();
   await login();
   await expect.poll(() => sessionTargets.length).toBe(2);
   expect(sessionTargets[1]).not.toBe(sessionTargets[0]);
   await expect(editor.getByRole("button", { name: "刷新模型列表" })).toBeVisible();
   await editor.getByRole("button", { name: "显示轻量模型候选" }).click();
   await editor.getByRole("option", { name: "renewed-model", exact: true }).click();
-  await editor.getByRole("button", { name: "保存模型服务" }).click();
+  await editor.getByRole("button", { name: "保存对话模型服务" }).click();
   await expect(editor).toHaveCount(0);
   await expect(page.getByText("轻量 · renewed-model")).toBeVisible();
 });

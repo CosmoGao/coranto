@@ -53,7 +53,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         if (path.endsWith("/sessions")) json = { session_id: "one" };
         if (path.endsWith("/one") && req.method() === "DELETE") ended = true;
         if (path.endsWith("/logout")) { authenticated = false; json = { installed: true, authenticated, version: "1.2.3" }; }
-        if (path.endsWith("/test")) json = { latency_ms: 12, embedding_status: "not_configured" };
+        if (path.endsWith("/test")) json = { ok: true, latency_ms: 12 };
         if (path.endsWith("/input") || path.endsWith("/callback")) {
           const key = engine === "agy" ? "text" : "callback_url";
           expect(req.postDataJSON()[key]).toBe(engine === "agy" ? "fixture-code" : "http://localhost:12345/callback");

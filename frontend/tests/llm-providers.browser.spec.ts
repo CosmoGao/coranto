@@ -62,7 +62,7 @@ async function layout(page: Page, drawer?: Locator) {
   const last = drawer.getByRole("checkbox", { name: "设为全局默认" });
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport({ ratio: 1 });
-  for (const name of ["取消", "保存模型服务"]) {
+  for (const name of ["取消", "保存对话模型服务"]) {
     await expect(drawer.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
   }
   const form = drawer.locator(".overlay-body");
@@ -105,8 +105,8 @@ async function checkZoom(page: Page, origin: string, info: TestInfo, name: strin
       for (const theme of themes) {
         await zoomPage.emulateMedia({ colorScheme: theme });
         await zoomPage.getByRole("button", { name: `编辑 ${name}` }).click();
-        const drawer = zoomPage.getByRole("dialog", { name: "编辑模型服务" });
-        await tabTo(zoomPage, drawer.getByRole("button", { name: "保存模型服务" }));
+        const drawer = zoomPage.getByRole("dialog", { name: "编辑对话模型服务" });
+        await tabTo(zoomPage, drawer.getByRole("button", { name: "保存对话模型服务" }));
         await layout(zoomPage, drawer);
         await zoomPage.keyboard.press("Escape");
         await expect(drawer).toHaveCount(0);
@@ -134,14 +134,14 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
   await page.route("**" + providers + "/presets", (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await page.goto(path);
   const name = "验收模型服务 " + Date.now().toString().slice(-6);
-  const add = page.getByRole("button", { name: "新建模型服务" });
+  const add = page.getByRole("button", { name: "新建对话模型服务" });
   await expect(page.getByRole("heading", { name: "LLM Provider 配置" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "无法加载模型服务" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "无法加载对话模型服务" })).toBeVisible();
   await page.getByRole("button", { name: "重试", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "暂无模型服务" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "暂无对话模型服务" })).toBeVisible();
   await tabTo(page, add);
   await page.keyboard.press("Enter");
-  const editor = page.getByRole("dialog", { name: "新建模型服务" });
+  const editor = page.getByRole("dialog", { name: "新建对话模型服务" });
   const preset = editor.getByRole("combobox", { name: "提供商预设" });
   const field = (name: string) => editor.getByRole("textbox", { name, exact: true });
   await expect(editor.getByRole("status").filter({ hasText: "无法加载提供商预设" })).toBeVisible();
@@ -193,11 +193,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
   await expect(reasoning).toHaveValue("fixture-think");
   await reasoning.fill("fixture-think-manual");
   await expect(editor.getByText("没有匹配的模型，可以直接使用输入的 ID。")).toBeVisible();
-  await editor.getByRole("button", { name: "显示向量模型（Embedding）候选" }).click();
-  const vectors = editor.getByRole("listbox", { name: "向量模型（Embedding）候选" });
-  await expect(vectors.getByRole("option").first()).toHaveText("bge-fixture");
-  await vectors.getByRole("option", { name: "fixture-embedding" }).click();
-  await expect(editor.getByRole("combobox", { name: "向量模型（Embedding）", exact: true })).toHaveValue("fixture-embedding");
+  await expect(editor.getByText(/向量/)).toHaveCount(0);
   for (const [label, option] of [
     ["轻量模型思考模式", "开启思考"], ["轻量模型思考深度", "高"],
     ["推理模型思考模式", "开启思考"], ["推理模型思考深度", "低"], ["推理模型思考模式", "关闭思考"],
@@ -207,7 +203,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
     await expect(editor.getByRole("combobox", { name: label })).toContainText(option);
   }
   await expect(editor.getByRole("combobox", { name: "推理模型思考深度" })).toHaveCount(0);
-  await tabTo(page, editor.getByRole("button", { name: "保存模型服务" }));
+  await tabTo(page, editor.getByRole("button", { name: "保存对话模型服务" }));
   await page.keyboard.press("Enter");
   await expect(editor).toHaveCount(0);
   await expect(add).toBeFocused();
@@ -217,7 +213,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
   await expect(row.getByText("关闭思考")).toBeVisible();
   await row.getByRole("button", { name: "测试连接" }).click();
   await expect(row.getByText(/聊天模型连接成功/)).toBeVisible();
-  await expect(row.getByText(/向量模型可用/)).toBeVisible();
+  await expect(row.getByText(/向量/)).toHaveCount(0);
 
   for (const [width, height] of widths) {
     await page.setViewportSize({ width, height });
@@ -232,7 +228,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
         await page.screenshot({ path: info.outputPath(`llm-list-${width}x${height}-${theme}.png`) });
       }
       await edit.click();
-      const drawer = page.getByRole("dialog", { name: "编辑模型服务" });
+      const drawer = page.getByRole("dialog", { name: "编辑对话模型服务" });
       await expect(drawer.getByLabel("API Key", { exact: true })).toHaveValue("");
       await expect(drawer.getByRole("combobox", { name: "轻量模型思考深度" })).toContainText("高");
       await expect(drawer.getByRole("combobox", { name: "推理模型思考模式" })).toContainText("关闭思考");
@@ -247,7 +243,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
         await expect(drawer.getByRole("heading")).toBeInViewport({ ratio: 1 });
         await page.screenshot({ path: info.outputPath(`llm-drawer-${width}x${height}-${theme}.png`) });
       }
-      await tabTo(page, drawer.getByRole("button", { name: "保存模型服务" }));
+      await tabTo(page, drawer.getByRole("button", { name: "保存对话模型服务" }));
       await page.keyboard.press("Tab");
       expect(await drawer.evaluate((element) => element.contains(document.activeElement))).toBe(true);
       await page.keyboard.press("Escape");
@@ -256,7 +252,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
   }
 
   await edit.click();
-  const drawer = page.getByRole("dialog", { name: "编辑模型服务" });
+  const drawer = page.getByRole("dialog", { name: "编辑对话模型服务" });
   await drawer.getByRole("button", { name: "获取模型列表" }).click();
   await expect(drawer.getByText("已获取 4 个模型。")).toBeVisible();
   await drawer.getByRole("textbox", { name: "API Base URL", exact: true }).fill(upstream! + "/unsupported");
@@ -264,7 +260,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
   await expect(drawer.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
   await drawer.getByRole("button", { name: "获取模型列表" }).click();
   await expect(drawer.getByRole("status").filter({ hasText: "请填写新地址的 API Key" })).toBeVisible();
-  await drawer.getByRole("button", { name: "保存模型服务" }).click();
+  await drawer.getByRole("button", { name: "保存对话模型服务" }).click();
   await expect(drawer.getByRole("alert")).toBeFocused();
   await expect(drawer.getByLabel("API Key", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await drawer.getByRole("checkbox", { name: "清空已保存的凭据" }).check();
@@ -290,7 +286,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
     const mobile = await touch.newPage();
     await mobile.goto(origin + path);
     await mobile.getByRole("button", { name: `编辑 ${name}` }).tap();
-    const mobileDrawer = mobile.getByRole("dialog", { name: "编辑模型服务" });
+    const mobileDrawer = mobile.getByRole("dialog", { name: "编辑对话模型服务" });
     const mobileFetch = mobileDrawer.getByRole("button", { name: "获取模型列表" });
     expect((await mobileFetch.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await mobileFetch.tap();
@@ -301,7 +297,7 @@ test("管理员可以选择模型预设、发现模型并保存两档思考配�
     await expect(mobileDrawer.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("fixture-chat");
     await mobile.setViewportSize({ width: 390, height: 450 });
     await layout(mobile, mobileDrawer);
-    const save = mobileDrawer.getByRole("button", { name: "保存模型服务" });
+    const save = mobileDrawer.getByRole("button", { name: "保存对话模型服务" });
     expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   } finally {
     await touch.close();

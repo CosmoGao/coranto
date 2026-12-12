@@ -59,7 +59,10 @@ class MockLLM:
                 status_code=400,
             )
         rejection = {
+            "embedding-401": 401,
+            "embedding-403": 403,
             "embedding-404": 404,
+            "embedding-500": 500,
             "embedding-405": 405,
             "embedding-429": 429,
             "embedding-501": 501,

@@ -291,7 +291,7 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 
 以下路径相对于 `/api/v1`。管理员以 `GET/PATCH /admin/system-settings` 读取或更新布尔字段 `auto_enrich_enabled`。源的 `auto_enrich_mode` 支持 `inherit`、`enabled`、`disabled`，源视图返回 `effective_auto_enrich`。有文章写权限且可见该文章的用户可发起 `POST /articles/{id}/enrichment`。排队或正在执行返回 202，已有结果返回 200，个人配额或限流返回 429。
 
-在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。可用 `embedding_provider_id` 绑定独立 HTTP 服务。`GET /admin/cli-runner/capabilities` 返回安装情况。原生推理探针沿用 `POST /admin/llm-providers/{id}/test`。
+在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。`GET /admin/cli-runner/capabilities` 返回安装情况。`POST /admin/llm-providers/{id}/test` 仅测试对话模型，成功返回 `ok` 和 `latency_ms`。从 `0020` 起，对话服务的创建、更新和视图移除向量模型与绑定字段。旧客户端需改用下方独立接口。
 
 `DELETE /admin/llm-providers/{id}` 删除原生 CLI 服务时返回 204。向同一路径发送 PATCH 可将服务改为 HTTP，成功返回 200。两项操作都会先按原 CLI 引擎终止登录会话、清除本地凭据，并保留历史用量。Runner 不可用或清理未获确认时返回错误，原 CLI 配置保留，恢复后可重试同一请求。清理期间可独立删除其他 HTTP 服务。
 
@@ -306,3 +306,36 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 | POST /sessions/{id}/callback | JSON 字段 callback_url；仅回递给当前会话持有的环回监听器。返回 ok 和 status_code，校验失败返回 400 CALLBACK_PORT_NOT_OWNED |
 | DELETE /sessions/{id} | 终止进程组、回收会话 |
 | POST /logout | 清除该配置的本地凭据、记录时间并返回刷新后的状态 |
+
+## 独立向量模型服务
+
+下列路径相对于 `/api/v1`，仅限管理员浏览器会话。写请求须通过 Origin 校验。
+
+| 方法与路径 | 行为 |
+|---|---|
+| `GET /admin/embedding-providers` | 列出服务，默认项优先，其余按名称排序 |
+| `GET /admin/embedding-providers/presets` | 返回 `id`、`name`、`base_url` 预设数组，含自定义项 |
+| `POST /admin/embedding-providers/models` | 接受 `base_url`、可选 `api_key` 和已保存向量服务的 `provider_id`，返回 `{"models": [...]}` |
+| `POST /admin/embedding-providers` | 创建并返回服务视图，状态码 201 |
+| `GET /admin/embedding-providers/{id}` | 返回单个服务视图 |
+| `PATCH /admin/embedding-providers/{id}` | 更新指定字段，返回服务视图 |
+| `DELETE /admin/embedding-providers/{id}` | 删除服务并返回 204，历史用量与文章向量保留 |
+| `POST /admin/embedding-providers/{id}/test` | 仅调用该服务的向量接口，按当前管理员的日配额计费 |
+
+创建请求示例可直接使用手填的模型 ID。
+
+```json
+{
+  "name": "检索向量",
+  "base_url": "https://openrouter.ai/api/v1",
+  "embedding_model": "openai/text-embedding-3-small",
+  "is_enabled": true,
+  "is_default": false
+}
+```
+
+必填 `name`、`base_url`、`embedding_model`。默认启用，默认不设为全局默认。名称冲突返回 409。停用时自动取消默认，停用服务不能设为默认。可选的 `api_key` 只写，视图另含 `id`、`credential_configured`、`credential_updated_at` 和 `updated_at`。PATCH 省略 Key 时保留原值，`clear_credentials=true` 与新 Key 互斥。改址时须更换或清空凭据。目录发现优先使用 `/embeddings/models`，必要时回退 `/models` 并优先显示向量候选。地址不同不能复用已保存的 Key。
+
+向量测试返回 `ok`、`status`、`latency_ms`、可空的 `dimensions` 和 `message`。状态包括 `ok`、`unsupported`、`dimension_mismatch`、`auth_failed`、`rate_limited` 和 `error`。成功时维度为 1536，维度不符时返回实测值。个人配额拦截返回 HTTP 429 和 `QUOTA_EXCEEDED`。
+
+`GET /admin/llm-usage?task_type=embed&model_tier=embedding` 可同时查询新旧用量。明细增加可空的 `embedding_provider_id`，旧记录保留原 `provider_id`，聚合与日配额口径不变。详见[向量服务架构及迁移](architecture-embedding-providers.md)。

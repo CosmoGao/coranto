@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Plug, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { CLI_ENGINE_LABELS, CLI_ENGINES, cliAuthStatusKey, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
 import type {
-  CLIAuthStatus, EmbeddingStatus, LLMProvider, LLMProviderPreset, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
+  CLIAuthStatus, LLMProvider, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
 } from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
@@ -14,37 +14,20 @@ import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { CLIConnection, CLILoginDrawer } from "./CLILoginDrawer";
 import { CLIRuntimeCard } from "./CLIRuntimeCard";
+import { EmbeddingProviders } from "./EmbeddingProviders";
+import { CatalogAction, HttpProviderFields } from "./HttpProviderFields";
 import { LLMModelInput } from "./LLMModelInput";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
 type Probe = { busy?: boolean; error?: string; result?: LLMProviderProbe };
-type Catalog = { pending?: boolean; error?: string; models?: string[] };
 const PROVIDERS = "/admin/llm-providers";
-const CUSTOM = { id: "custom", name: "自定义（OpenAI 兼容）", base_url: "" };
 const THINKING_LABELS: Record<ThinkingMode, string> = {
   default: "默认", off: "关闭思考", on: "开启思考",
 };
 const EFFORT_LABELS: Record<ReasoningEffort, string> = { low: "低", medium: "中", high: "高" };
 const THINKING_OPTIONS = Object.entries(THINKING_LABELS).map(([value, label]) => ({ value, label }));
 const EFFORT_OPTIONS = Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label }));
-const EMBEDDING_MODEL = /embed|bge/i;
 const EMPTY_MODELS: string[] = [];
-const EMBEDDING_LABEL: Record<EmbeddingStatus, string> = {
-  not_configured: "向量模型未配置",
-  ok: "向量模型可用",
-  unsupported: "服务商未提供兼容的向量接口",
-  dimension_mismatch: "向量维度不匹配，需要 1536 维",
-  error: "向量模型测试失败",
-};
-
-function normalizedURL(value: string) {
-  try {
-    return new URL(value.trim()).href.replace(/\/+$/, "");
-  } catch {
-    return value.trim();
-  }
-}
-
 function thinkingSummary(mode: ThinkingMode = "default", effort?: ReasoningEffort | null) {
   if (mode === "on") return `开启思考 · ${EFFORT_LABELS[effort ?? "medium"]}`;
   return mode === "off" ? THINKING_LABELS.off : "思考 · 默认";
@@ -75,20 +58,18 @@ function pendingSetup(provider?: LLMProvider) {
   return provider?.provider_type === "cli_native" && (!provider.light_model || !provider.reasoning_model);
 }
 
-function ProviderEditor({ provider, providers, runner, userId, close, saved, focusOnClose }: {
-  provider?: LLMProvider; providers: LLMProvider[]; runner?: RunnerCapabilities; userId: string; close: () => void; saved: (message: string) => void;
+function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }: {
+  provider?: LLMProvider; runner?: RunnerCapabilities; userId: string; close: () => void; saved: (message: string) => void;
   focusOnClose: () => HTMLElement | null;
 }) {
   const [initial] = useState(() => ({
     provider_type: provider?.provider_type ?? "openai_compatible",
     cli_engine: provider?.cli_engine ?? "codex",
-    embedding_provider_id: provider?.embedding_provider_id ?? "",
     max_concurrency: String(provider?.cli_config?.max_concurrency ?? 1),
     timeout_seconds: String(provider?.cli_config?.timeout_seconds ?? 180),
     daily_call_limit: String(provider?.cli_config?.daily_call_limit ?? ""),
     name: pendingSetup(provider) ? "" : provider?.name ?? "", base_url: provider?.base_url ?? "",
     light_model: provider?.light_model ?? "", reasoning_model: provider?.reasoning_model ?? "",
-    embedding_model: provider?.embedding_model ?? "",
     light_thinking_mode: provider?.light_thinking_mode ?? "default",
     light_reasoning_effort: provider?.light_reasoning_effort ?? null,
     reasoning_thinking_mode: provider?.reasoning_thinking_mode ?? "default",
@@ -141,88 +122,18 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
   });
   const checkingCatalog = cli && authenticated && accountModels.isPending;
   const configure = !cli || (authenticated && !checkingCatalog);
-  const presets = useQuery({
-    queryKey: ["admin", "llm-provider-presets", userId],
-    queryFn: ({ signal }) => api<LLMProviderPreset[]>(PROVIDERS + "/presets", { signal }),
-    retry: false, enabled: !cli,
-    staleTime: Infinity,
-  });
-  const presetOptions = presets.data ?? [CUSTOM];
-  const currentURL = normalizedURL(draft.base_url);
-  const matched = presetOptions.find(({ base_url }) => base_url && currentURL === normalizedURL(base_url));
-  const addressChanged = provider && currentURL !== normalizedURL(provider.base_url);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [catalog, setCatalog] = useState<Catalog>({});
-  const [lastPresetName, setLastPresetName] = useState("");
+  const [httpModels, setHttpModels] = useState<string[]>([]);
   const [discard, setDiscard] = useState(false);
   const keep = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const baseURL = useRef<HTMLInputElement>(null);
-  const discovery = useRef<AbortController | null>(null);
-  const visibleCatalog: Catalog = cli ? {
-    pending: accountModels.isFetching,
-    error: accountModels.error ? errorMessage(accountModels.error) + " 可重试或手工输入模型 ID。" : undefined,
-    models: accountModels.isSuccess ? accountModels.data.models : undefined,
-  } : catalog;
-  const models = visibleCatalog.models ?? EMPTY_MODELS;
-  const embeddings = [...models].sort((first, second) =>
-    Number(EMBEDDING_MODEL.test(second)) - Number(EMBEDDING_MODEL.test(first)));
-
-  useEffect(() => () => discovery.current?.abort(), []);
-
-  function resetCatalog() {
-    discovery.current?.abort();
-    discovery.current = null;
-    setCatalog({});
-  }
+  const models = cli ? (accountModels.isSuccess ? accountModels.data.models : EMPTY_MODELS) : httpModels;
 
   function edit<K extends keyof typeof draft>(key: K, value: typeof draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     setFields((current) => ({ ...current, [key]: "" }));
-    if (key === "provider_type" || key === "cli_engine" || key === "base_url" || key === "api_key" || key === "clear_credentials") resetCatalog();
-  }
-
-  function choosePreset(id: string) {
-    const preset = presetOptions.find((option) => option.id === id);
-    if (!preset) return;
-    const previousName = matched?.name ?? lastPresetName;
-    setDraft((current) => ({
-      ...current,
-      base_url: preset.base_url,
-      name: preset.base_url && (!current.name.trim() || current.name === previousName)
-        ? preset.name : current.name,
-    }));
-    setLastPresetName(preset.base_url ? preset.name : previousName);
-    setFields((current) => ({ ...current, base_url: "", name: "" }));
-    resetCatalog();
-  }
-
-  async function fetchModels() {
-    if (discovery.current || busy || (!cli && !baseURL.current?.reportValidity())) return;
-    const controller = new AbortController();
-    discovery.current = controller;
-    setCatalog({ pending: true });
-    try {
-      const data = await api<{ models: string[] }>(PROVIDERS + "/models", {
-        method: "POST",
-        signal: controller.signal,
-        body: {
-          base_url: draft.base_url,
-          api_key: draft.api_key || null,
-          provider_id: draft.clear_credentials ? null : provider?.id ?? null,
-        },
-      });
-      if (!controller.signal.aborted) setCatalog({ models: data.models });
-    } catch (failure) {
-      if (!controller.signal.aborted) {
-        setCatalog({ error: errorMessage(failure) });
-        if (failure instanceof ApiError) setFields((current) => ({ ...current, ...failure.fields }));
-      }
-    } finally {
-      if (discovery.current === controller) discovery.current = null;
-    }
   }
 
   const expiredStaging = !!stagingId && authRequired(auth.error);
@@ -247,7 +158,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
       setDraft((current) => ({ ...current, provider_type: type, cli_engine: engine,
         light_model: original ? initial.light_model : "", reasoning_model: original ? initial.reasoning_model : "" }));
       setFields({});
-      resetCatalog();
+      setHttpModels([]);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -309,7 +220,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     setBusy(true);
     setError("");
     setFields({});
-    const { api_key, clear_credentials, cli_engine, base_url, embedding_model, embedding_provider_id,
+    const { api_key, clear_credentials, cli_engine, base_url,
       max_concurrency, timeout_seconds, daily_call_limit, ...settings } = draft;
     try {
       const id = provider?.id ?? target?.id;
@@ -318,10 +229,10 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
         body: {
           ...settings, max_context_tokens: Number(settings.max_context_tokens),
           ...(cli ? {
-            cli_staging_id: stagingId, cli_engine, embedding_provider_id: embedding_provider_id || null,
+            cli_staging_id: stagingId, cli_engine,
             cli_config: { max_concurrency: Number(max_concurrency), timeout_seconds: Number(timeout_seconds),
               daily_call_limit: daily_call_limit === "" ? null : Number(daily_call_limit) },
-          } : { base_url, embedding_model: embedding_model.trim() || null,
+          } : { base_url,
             ...(api_key ? { api_key } : {}), ...(clear_credentials ? { clear_credentials } : {}) }),
           light_reasoning_effort: settings.light_thinking_mode === "on"
             ? settings.light_reasoning_effort ?? "medium" : null,
@@ -357,7 +268,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
           event.preventDefault();
         }
       }}
-      title={provider ? "编辑模型服务" : "新建模型服务"} description="选择模型接入方式，配置加工和推理任务。">
+      title={provider ? "编辑对话模型服务" : "新建对话模型服务"} description="选择模型接入方式，配置加工和推理任务。">
       <form className="overlay-form" onSubmit={(event) => void save(event)}>
         <div className="overlay-body form-fields">
           <FormError message={error} />
@@ -396,47 +307,12 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
               {(props) => <Input {...props} type="number" min={min} max={max} step={1} required={key !== "daily_call_limit"}
                 value={draft[key]} onChange={(event) => edit(key, event.target.value)} />}
             </Field>)}
-          </> : <>
-          <Field label="提供商预设">
-            {(props) => <Select {...props} value={matched?.id ?? CUSTOM.id} onValueChange={choosePreset}
-              options={presetOptions.map(({ id, name }) => ({ value: id, label: name }))} />}
-          </Field>
-          {presets.isPending && <p role="status" className="muted">正在加载提供商预设…</p>}
-          {presets.isError && <div className="llm-catalog-actions">
-            <p className="field-error" role="status">无法加载提供商预设，可手工填写地址。</p>
-            <Button variant="secondary" onClick={() => void presets.refetch()} loading={presets.isFetching}
-              loadingLabel="正在重试…">重试加载预设</Button>
-          </div>}
-          <Field label="API Base URL" required error={fields.base_url}
-            help={matched ? undefined : "填写 OpenAI 兼容接口前缀。自托管内网地址需由运维配置 CORANTO_PROVIDER_HOST_ALLOWLIST。"}>
-            {(props) => <Input {...props} ref={baseURL} required type="url" value={draft.base_url} maxLength={512}
-              onChange={(event) => {
-                if (matched) setLastPresetName(matched.name);
-                edit("base_url", event.target.value);
-              }} />}
-          </Field>
-          <Field label="API Key" error={fields.api_key}
-            help={provider?.credential_configured
-              ? addressChanged
-                ? "地址已更改，请填写新地址的 API Key，或清空已保存的凭据。"
-                : "已配置。留空会保留原凭据。"
-              : "可选。凭据会加密保存。"}>
-            {(props) => <Input {...props} value={draft.api_key} autoComplete="new-password" type="password" maxLength={4096}
-              disabled={draft.clear_credentials} onChange={(event) => edit("api_key", event.target.value)} />}
-          </Field>
-          {provider?.credential_configured && <Checkbox label="清空已保存的凭据" checked={draft.clear_credentials}
-            disabled={!!draft.api_key} onCheckedChange={(value) => edit("clear_credentials", value === true)} />}
-          </>}
-          <div className="llm-catalog-actions">
-            <Button variant="secondary" loading={visibleCatalog.pending} loadingLabel="正在获取模型…"
-              disabled={busy || (!cli && !draft.base_url.trim())} onClick={() => cli ? void accountModels.refetch() : void fetchModels()}>
-              {cli ? "刷新模型列表" : "获取模型列表"}</Button>
-            <div role="status">
-              {visibleCatalog.error && <p className="field-error">{visibleCatalog.error}</p>}
-              {visibleCatalog.models && <p className="llm-probe-ok">{models.length
-                ? `已获取 ${models.length} 个模型。` : "列表为空，可以手工输入模型 ID。"}</p>}
-            </div>
-          </div>
+            <CatalogAction refresh disabled={busy} fetchModels={() => void accountModels.refetch()}
+              catalog={{ pending: accountModels.isFetching,
+                error: accountModels.error ? errorMessage(accountModels.error) + " 可重试或手工输入模型 ID。" : undefined,
+                models: accountModels.isSuccess ? models : undefined }} />
+          </> : <HttpProviderFields path={PROVIDERS} userId={userId} provider={provider} busy={busy}
+            draft={draft} setDraft={setDraft} fields={fields} setFields={setFields} setModels={setHttpModels} />}
           <LLMModelInput label="轻量模型" help="用于结构化加工和全文翻译。" required error={fields.light_model}
             value={draft.light_model} models={models} onChange={(value) => edit("light_model", value)} />
           <ThinkingFields label="轻量模型" mode={draft.light_thinking_mode} effort={draft.light_reasoning_effort}
@@ -449,16 +325,6 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
             modeError={fields.reasoning_thinking_mode} effortError={fields.reasoning_reasoning_effort}
             setMode={(value) => edit("reasoning_thinking_mode", value)}
             setEffort={(value) => edit("reasoning_reasoning_effort", value)} />
-          {cli ? <Field label="独立向量服务" help="可选。绑定后，向量化和语义检索使用此 HTTP 服务。">
-            {(props) => <Select {...props} value={draft.embedding_provider_id || "none"} options={[
-              { value: "none", label: "未绑定" },
-              ...providers.filter((item) => item.id !== provider?.id && item.provider_type === "openai_compatible" && item.is_enabled && item.embedding_model)
-                .map((item) => ({ value: item.id, label: item.name })),
-            ]} onValueChange={(value) => edit("embedding_provider_id", value === "none" ? "" : value)} />}
-          </Field> : <LLMModelInput label="向量模型（Embedding）"
-            help="可选。默认服务的向量模型须支持 1536 维，用于关联报道和近重合并。"
-            error={fields.embedding_model} value={draft.embedding_model} models={embeddings}
-            onChange={(value) => edit("embedding_model", value)} />}
           <Field label="上下文窗口（Token）" required error={fields.max_context_tokens}>
             {(props) => <Input {...props} required type="number" min={4096} max={2147483647} step={1}
               value={draft.max_context_tokens} onChange={(event) => edit("max_context_tokens", event.target.value)} />}
@@ -472,7 +338,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
         </div>
         <div className="form-actions">
           <Button variant="secondary" ref={cancel} disabled={busy} onClick={requestClose}>取消</Button>
-          {configure && <Button type="submit" loading={busy} loadingLabel="正在保存…">保存模型服务</Button>}
+          {configure && <Button type="submit" loading={busy} loadingLabel="正在保存…">保存对话模型服务</Button>}
         </div>
       </form>
     </Drawer>
@@ -583,17 +449,21 @@ export function LLMProviders({ userId }: { userId: string }) {
 
   return <section className="admin-page" aria-labelledby="llm-providers-title">
     <header className="page-header">
-      <div><h1 id="llm-providers-title">LLM Provider 配置</h1><p>为后台 AI 加工配置全局默认模型服务。</p></div>
-      <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建模型服务</Button>
+      <div><h1 id="llm-providers-title">LLM Provider 配置</h1><p>分别设置对话与推理、向量化任务使用的全局默认服务。</p></div>
     </header>
     <EnrichmentPolicy userId={userId} />
     {runner.data?.enabled && <CLIRuntimeCard userId={userId} />}
     <Card className="llm-results">
-      {list.isPending && <Skeleton label="正在加载模型服务…" />}
-      {list.isError && <EmptyState icon={CircleAlert} title="无法加载模型服务" description={errorMessage(list.error)}
+      <div className="llm-section-header">
+        <div><h2>对话与推理模型服务</h2>
+          <p className="muted">用于摘要、翻译、抓取器生成和报告。可接入 OpenAI 兼容 HTTP 服务或原生 CLI 订阅。</p></div>
+        <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建对话模型服务</Button>
+      </div>
+      {list.isPending && <Skeleton label="正在加载对话模型服务…" />}
+      {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载对话模型服务" description={errorMessage(list.error)}
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
-      {list.data?.length === 0 && <EmptyState icon={Plug} title="暂无模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
-      {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="模型服务列表">
+      {list.data?.length === 0 && <EmptyState heading="h3" icon={Plug} title="暂无对话模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
+      {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="对话模型服务列表">
         {list.data.map((provider) => {
           const probe = probes[provider.id];
           return <li key={provider.id}>
@@ -608,7 +478,7 @@ export function LLMProviders({ userId }: { userId: string }) {
               <p className="muted">{thinkingSummary(provider.light_thinking_mode, provider.light_reasoning_effort)}</p></div>
             <div><p>推理 · {provider.reasoning_model}</p>
               <p className="muted">{thinkingSummary(provider.reasoning_thinking_mode, provider.reasoning_reasoning_effort)}</p></div>
-            <p>向量 · {provider.embedding_provider_name ?? provider.embedding_model ?? "未配置"}</p></>}
+          </>}
           </div>
           <div>{pendingSetup(provider) ? null : provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
             offline={runner.data?.healthy === false} refreshRunner={() => void runner.refetch()}
@@ -627,25 +497,23 @@ export function LLMProviders({ userId }: { userId: string }) {
             {probe?.error && <p className="field-error" role="status">{probe.error}</p>}
             {probe?.result && <div role="status">
               <p className="llm-probe-ok">聊天模型连接成功 · {probe.result.latency_ms} ms</p>
-              <p className={probe.result.embedding_status === "ok" ? "llm-probe-ok" : "muted"}>
-                {EMBEDDING_LABEL[probe.result.embedding_status]}
-                {probe.result.embedding_latency_ms != null && ` · ${probe.result.embedding_latency_ms} ms`}
-              </p>
             </div>}
           </div>
         </li>;
         })}
       </ul>}
     </Card>
-    {operation?.kind === "edit" && <ProviderEditor providers={list.data ?? []} runner={runner.data} provider={operation.provider} userId={userId} close={() => setOperation(null)}
-      saved={saved} focusOnClose={() => opener.current} />}
-    {operation?.kind === "delete" && <Dialog open onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
-      title="删除模型服务" description={`删除「${operation.provider.name}」后将无法调用它，已有的用量记录会保留。`}
+    <EmbeddingProviders userId={userId} />
+    {operation?.kind === "edit" && <ProviderEditor runner={runner.data} provider={operation.provider} userId={userId} close={() => setOperation(null)}
+      saved={saved} focusOnClose={() => opener.current?.isConnected ? opener.current : add.current} />}
+    {operation?.kind === "delete" && <Dialog open className="llm-provider-delete" scrollableDescription
+      onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
+      title="删除对话模型服务" description={`删除「${operation.provider.name}」后将无法调用它，已有的用量记录会保留。`}
       focusOnOpen={() => cancel.current} focusOnClose={() => opener.current?.isConnected ? opener.current : add.current}>
       {error && <div className="overlay-body"><FormError message={error} /></div>}
       <div className="form-actions">
         <Button ref={cancel} variant="secondary" disabled={removing} onClick={() => setOperation(null)}>取消</Button>
-        <Button variant="danger" loading={removing} loadingLabel="正在删除…" onClick={() => void remove(operation.provider)}>删除模型服务</Button>
+        <Button variant="danger" loading={removing} loadingLabel="正在删除…" onClick={() => void remove(operation.provider)}>删除对话模型服务</Button>
       </div>
     </Dialog>}
   </section>;

@@ -10,6 +10,7 @@ TABLES = {
     "oauth_providers",
     "user_external_identities",
     "llm_providers",
+    "embedding_providers",
     "search_providers",
     "wechat_bridge_providers",
     "sources",

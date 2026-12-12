@@ -11,7 +11,7 @@ from uuid6 import uuid7
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.accounts import User
-from app.models.providers import LLMProvider, LLMQuotaReservation, LLMUsageLog
+from app.models.providers import EmbeddingProvider, LLMProvider, LLMQuotaReservation, LLMUsageLog
 from app.schemas.ai import ModelTier, TaskType, UsagePage, UsageStatus, UsageView
 from app.services.auth_service import usage_today
 
@@ -28,7 +28,7 @@ class Tokens:
 
 @dataclass(frozen=True)
 class Charge:
-    provider_id: UUID
+    provider_id: UUID | None
     model_name: str
     task_type: TaskType
     model_tier: ModelTier
@@ -39,6 +39,7 @@ class Charge:
     report_attempt: int | None = None
 
     cli_native: bool = False
+    embedding_provider_id: UUID | None = None
 
     @property
     def scope(self) -> str:
@@ -97,17 +98,27 @@ class Quota:
                 .where(User.id == charge.user_id)
                 .with_for_update(read=True, key_share=True)
             )
-        provider_id = await db.scalar(
-            select(LLMProvider.id)
-            .where(LLMProvider.id == charge.provider_id)
-            .with_for_update(read=True, key_share=True)
-        )
+        provider_id = None
+        if charge.provider_id is not None:
+            provider_id = await db.scalar(
+                select(LLMProvider.id)
+                .where(LLMProvider.id == charge.provider_id)
+                .with_for_update(read=True, key_share=True)
+            )
+        embedding_provider_id = None
+        if charge.embedding_provider_id is not None:
+            embedding_provider_id = await db.scalar(
+                select(EmbeddingProvider.id)
+                .where(EmbeddingProvider.id == charge.embedding_provider_id)
+                .with_for_update(read=True, key_share=True)
+            )
         db.add(
             LLMUsageLog(
                 id=record_id or uuid7(),
                 user_id=user_id,
                 billed_scope=charge.scope,
                 provider_id=provider_id,
+                embedding_provider_id=embedding_provider_id,
                 task_type=charge.task_type,
                 model_tier=charge.model_tier,
                 model_name=charge.model_name,

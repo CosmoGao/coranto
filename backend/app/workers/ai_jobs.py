@@ -13,12 +13,13 @@ from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
 from app.services.ai.embedder import (
     EMBED_SKIP_CODES,
+    blocking_enrichments,
     completed_enrichments,
     embedding_input,
-    in_flight_enrichments,
 )
+from app.services.ai.embedding_provider import EmbeddingClient, default_embedding_provider
 from app.services.ai.enricher import active_enrichment_claim, enrich
-from app.services.ai.provider import LLMClient, default_provider_query, resolve_embedding_provider
+from app.services.ai.provider import LLMClient, default_provider_query
 from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
@@ -104,7 +105,7 @@ async def recover_ai_queue_cron(ctx) -> None:
         await db.commit()
         provider = await db.scalar(default_provider_query())
         embeds = []
-        embedding = await resolve_embedding_provider(db, provider)
+        embedding = await default_embedding_provider(db)
         if embedding:
             running = select(JobRun.id).where(
                 *_running_embeddings(Article.id),
@@ -118,7 +119,7 @@ async def recover_ai_queue_cron(ctx) -> None:
                         or_(
                             Article.embedding.is_not(None),
                             completed_enrichments().exists(),
-                            ~in_flight_enrichments().exists(),
+                            ~blocking_enrichments().exists(),
                         ),
                         or_(
                             Article.embedding_status == "pending",
@@ -421,8 +422,7 @@ async def _start_embedding(ctx, article_id: UUID):
             select(JobRun.id).where(*running, JobRun.started_at > now - EMBED_CLAIM_TTL).limit(1)
         ):
             return None
-        provider = await db.scalar(default_provider_query())
-        provider = await resolve_embedding_provider(db, provider)
+        provider = await default_embedding_provider(db)
         model = provider.embedding_model if provider else None
         value = None
         if article.embedding is None:
@@ -434,19 +434,12 @@ async def _start_embedding(ctx, article_id: UUID):
             else:
                 value = await embedding_input(db, article)
                 if value is None:
-                    if not await db.scalar(
-                        select(ArticleEnrichment.id)
-                        .where(
-                            ArticleEnrichment.article_id == article.id,
-                            ArticleEnrichment.status.in_(("pending", "processing", "completed")),
-                        )
-                        .limit(1)
-                    ):
-                        article.embedding_status = "skipped"
-                        article.embedding_model = model
-                        await db.commit()
                     return None
                 article.embedding_model = model
+                if not value:
+                    article.embedding_status = "skipped"
+                    await db.commit()
+                    return None
 
         await db.execute(
             update(JobRun)
@@ -531,7 +524,7 @@ async def embed_article_job(ctx, article_id: str) -> None:
     try:
         async with asyncio.timeout(EMBED_TIMEOUT - 5):
             if value is not None:
-                client = LLMClient(
+                client = EmbeddingClient(
                     provider, ctx["settings"], Quota(ctx["sessions"], ctx["settings"])
                 )
                 vector = await client.embed(

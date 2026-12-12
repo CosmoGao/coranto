@@ -156,15 +156,15 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
 
   await page.getByRole("link", { name: "系统管理" }).click();
   await page.getByRole("tab", { name: "LLM Provider 配置" }).click();
-  await expect(page.getByText("暂无模型服务")).toBeVisible();
-  await page.getByRole("button", { name: "新建模型服务" }).click();
+  await expect(page.getByText("暂无对话模型服务")).toBeVisible();
+  await page.getByRole("button", { name: "新建对话模型服务" }).click();
   await page.getByLabel("名称").fill("本地模型验收");
   await page.getByLabel("API Base URL").fill(process.env.CORANTO_E2E_LLM_URL!);
   await page.getByRole("textbox", { name: "轻量模型", exact: true }).fill("fixture-light");
   await page.getByRole("textbox", { name: "推理模型", exact: true }).fill("fixture-reasoning");
   await page.getByLabel("API Key").fill(FIXTURE);
   await page.getByRole("checkbox", { name: "设为全局默认" }).check();
-  await page.getByRole("button", { name: "保存模型服务" }).click();
+  await page.getByRole("button", { name: "保存对话模型服务" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("凭据已配置", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "编辑 本地模型验收" }).click();

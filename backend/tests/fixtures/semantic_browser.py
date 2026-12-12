@@ -13,8 +13,8 @@ from app.core.security import hash_password
 from app.models.accounts import User
 from app.models.reader import ArticleEnrichment
 from app.models.sources import Subscription
-from app.schemas.ai import LLMProviderCreate
-from app.services.ai.provider import save_provider
+from app.schemas.ai import EmbeddingProviderCreate
+from app.services.ai.embedding_provider import save_embedding_provider
 from app.workers.ai_jobs import embed_article_job
 from tests.fixtures.wall_data import article, source
 
@@ -84,14 +84,12 @@ async def main():
                     )
                 )
                 article_ids.append(item.id)
-            await save_provider(
+            await save_embedding_provider(
                 db,
                 settings,
-                LLMProviderCreate(
+                EmbeddingProviderCreate(
                     name="本地向量验收",
                     base_url=os.environ["CORANTO_E2E_LLM_URL"],
-                    light_model="fixture-light",
-                    reasoning_model="fixture-reasoning",
                     embedding_model="embedding-fallback",
                     is_default=True,
                 ),
