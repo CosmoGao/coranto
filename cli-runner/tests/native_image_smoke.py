@@ -2,10 +2,13 @@
 
 import asyncio
 import base64
+import hashlib
+import io
 import json
 import os
 import secrets
 import shutil
+import tarfile
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -17,7 +20,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import executor
+from app import executor, runtime_upgrade, upgrade_api, upgrade_sources
 from app.adapters import ADAPTER_REGISTRY, Command, Execute
 from app.catalog import provider_model_names
 from app.handoffs import Handoff, Transfer
@@ -214,6 +217,156 @@ async def expect_handoff_error(provider, staging_id, engine, code, **fixture_env
     assert original.read_bytes() == before
 
 
+async def verify_npm_install():
+    package = "@openai/codex"
+    version = "9.8.7"
+    manifest = {
+        "name": package,
+        "version": version,
+        "bin": {"codex": "bin.js"},
+        "scripts": {"postinstall": "exit 1"},
+    }
+    compressed = io.BytesIO()
+    with tarfile.open(fileobj=compressed, mode="w:gz") as tar:
+        for name, body in {
+            "package.json": json.dumps(manifest).encode(),
+            "bin.js": b"#!/usr/bin/env node\nconsole.log('9.8.7')",
+        }.items():
+            entry = tarfile.TarInfo("package/" + name)
+            entry.size = len(body)
+            entry.mode = 0o755
+            tar.addfile(entry, io.BytesIO(body))
+    archive = compressed.getvalue()
+    integrity = base64.b64encode(hashlib.sha512(archive).digest()).decode()
+    asset = f"/{package}/-/codex-{version}.tgz"
+
+    class Registry(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            if self.path == asset:
+                self.wfile.write(archive)
+            else:
+                data = {**manifest, "dist": {"tarball": base + asset, "integrity": checksum}}
+                self.wfile.write(
+                    json.dumps(
+                        {
+                            "name": package,
+                            "dist-tags": {"latest": version},
+                            "versions": {version: data},
+                        }
+                    ).encode()
+                )
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with patch.object(upgrade_sources, "NPM_REGISTRY_URL", base):
+                for valid in (False, True):
+                    checksum = "sha512-" + (integrity if valid else "A" * 86 + "==")
+                    with tempfile.TemporaryDirectory(dir=executor.HOMES) as directory:
+                        staging = Path(directory)
+                        try:
+                            await upgrade_sources.install(
+                                "codex", upgrade_sources.Target(version), staging
+                            )
+                        except RunnerError as error:
+                            assert (
+                                not valid and error.code == "CLI_UPGRADE_CHECKSUM_MISMATCH"
+                            ), error
+                        else:
+                            assert valid and not (staging / "npm-cache").exists()
+                            assert (
+                                await runtime_upgrade.binary_version(
+                                    staging / "install/bin/codex"
+                                )
+                                == version
+                            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+async def verify_grok_upgrade(work):
+    # 还原镜像内官方平台包作为环回下载源，断网实测解压、自检与切换。
+    binary = Path(shutil.which("grok"))
+    version = await runtime_upgrade.binary_version(binary)
+    assert version == "1.0.106"
+    asset = next(Path("/opt/cli/lib").rglob("grok.br"))
+    with tempfile.TemporaryDirectory(dir=executor.HOMES) as directory:
+        root = Path(directory)
+        old = root / "grok"
+        old.write_text(
+            "#!/usr/bin/env python3\nimport os, sys\n"
+            "if sys.argv[1:] == ['--version']: print('1.0.105')\n"
+            f"else: os.execv({str(binary)!r}, sys.argv)\n"
+        )
+        old.chmod(0o755)
+        package = "@xai-official/" + asset.parents[1].name
+        path = f"/{package}/-/{asset.parents[1].name}-{version}.tgz"
+        tarball = root / "fixture.tgz"
+        with tarfile.open(tarball, "w:gz", compresslevel=0) as tar:
+            tar.add(asset, arcname="package/bin/grok.br")
+        with tarball.open("rb") as stream:
+            digest = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
+
+        class Registry(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                if self.path == path:
+                    with tarball.open("rb") as stream:
+                        shutil.copyfileobj(stream, self.wfile)
+                else:
+                    self.wfile.write(
+                        json.dumps(
+                            {
+                                "version": version,
+                                "dist": {
+                                    "tarball": base + path,
+                                    "integrity": "sha512-" + digest,
+                                },
+                            }
+                        ).encode()
+                    )
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
+            base = f"http://127.0.0.1:{server.server_port}"
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with (
+                    patch.dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"]),
+                    patch.object(upgrade_sources, "NPM_REGISTRY_URL", base),
+                ):
+                    credential = work[1] / ".grok/auth.json"
+                    before = credential.read_bytes()
+                    assert await executor.is_authenticated("grok_build", *work)
+                    job = upgrade_api.upgrades.start("grok_build")
+                    await upgrade_api.upgrades.tasks["grok_build"]
+                    assert job["status"] == "succeeded", job
+                    assert (job["previous_version"], job["current_version"]) == (
+                        "1.0.105",
+                        version,
+                    )
+                    selected = await runtime_upgrade.resolve_binary("grok_build")
+                    assert selected.is_relative_to(executor.HOMES / ".cli-runtime")
+                    assert await runtime_upgrade.binary_version(selected) == version
+                    assert await provider_model_names("grok_build", *work) == ["fixture-fast"]
+                    assert credential.read_bytes() == before
+            finally:
+                server.shutdown()
+                thread.join()
+
+
 async def verify_grok_catalog(provider):
     status = 200
     name = "fixture-fast"
@@ -252,6 +405,8 @@ async def verify_grok_catalog(provider):
             thread.start()
             try:
                 assert await provider_model_names("grok_build", *work) == [name]
+                if executor.HOMES.is_relative_to("/data/cli-homes"):
+                    await verify_grok_upgrade(work)
                 name = "fixture-deep"
                 assert await provider_model_names("grok_build", *work) == [name]
                 status = 401
@@ -308,6 +463,16 @@ async def verify_codebuddy_catalog(provider):
 
 
 async def verify():
+    expected = {
+        "codex": "0.177.3",
+        "agy": "1.5.29",
+        "codebuddy": "2.191.0",
+        "grok_build": "1.0.106",
+    }
+    for engine, version in expected.items():
+        assert await executor.inspect_binary(ADAPTER_REGISTRY[engine]) == version
+    if executor.HOMES.is_relative_to("/data/cli-homes"):
+        await verify_npm_install()
     codex = await verify_codex_catalog()
     await verify_grok_catalog(codex)
     await verify_codebuddy_catalog(codex)
@@ -432,7 +597,8 @@ async def verify():
 
 if __name__ == "__main__":
     os.environ["CORANTO_CLI_RUNNER_TOKEN"] = secrets.token_hex(32)
-    with tempfile.TemporaryDirectory() as homes:
+    volume = executor.HOMES if os.access(executor.HOMES, os.W_OK) else None
+    with tempfile.TemporaryDirectory(dir=volume) as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
     print("四款 CLI 目录鉴权、Grok 推理与 Codex 凭据交接回滚和提交通过。")

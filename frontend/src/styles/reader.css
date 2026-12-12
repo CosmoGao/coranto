@@ -302,3 +302,17 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
   border-radius: var(--radius-control);
 }
 .cli-device-code { font-family: var(--font-mono); font-size: 1.25rem; }
+
+.cli-runtime-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, .8fr)) minmax(0, 1.4fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+.cli-runtime-row small { display: block; color: var(--color-text-muted); font: inherit; }
+@media (max-width: 767px) {
+  .cli-runtime-row { grid-template-columns: 1fr; }
+  .cli-runtime-row .button { justify-self: start; }
+}

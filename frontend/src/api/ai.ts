@@ -71,3 +71,20 @@ export type UsagePage = Page<UsageEntry> & {
 export type CLIAuthStatus = { installed: boolean; version: string | null; authenticated: boolean };
 export const cliAuthStatusKey = (userId: string, providerId?: string, engine?: CLIEngine | null, stagingId?: string) =>
   ["admin", "cli-auth", userId, providerId, engine, ...(stagingId ? [stagingId] : [])] as const;
+
+export type CLIUpgrade = {
+  status: "idle" | "running" | "up_to_date" | "succeeded" | "failed";
+  previous_version: string | null;
+  current_version: string | null;
+  target_version: string | null;
+  error_message: string | null;
+};
+export type CLIUpdateRow = {
+  engine: CLIEngine;
+  current_version: string | null;
+  target_version: string | null;
+  update_available: boolean;
+  check_error: string | null;
+  upgrade: CLIUpgrade;
+};
+export type CLIUpdates = { healthy: boolean; engines: CLIUpdateRow[] };

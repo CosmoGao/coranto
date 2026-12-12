@@ -16,6 +16,7 @@ from app.adapters import ADAPTER_REGISTRY, Command
 from app.codex_catalog import retry_catalog
 from app.credentials import auth_revision, credential_dir, mark_rejected, rejected_auth
 from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
+from app.runtime_upgrade import ENGINE_BY_BINARY, resolve_binary
 
 MAX_BYTES = 8 * 1024 * 1024
 HOMES = Path("/data/cli-homes")
@@ -23,6 +24,12 @@ STATUSES = {
     "CALLBACK_PORT_NOT_OWNED": 400,
     "CLI_CALLBACK_FAILED": 502,
     "CLI_CLEANUP_FAILED": 502,
+    "CLI_UPGRADE_CHECK_FAILED": 502,
+    "CLI_UPGRADE_DOWNLOAD_FAILED": 502,
+    "CLI_UPGRADE_CHECKSUM_MISMATCH": 502,
+    "CLI_UPGRADE_VERIFY_FAILED": 502,
+    "CLI_UPGRADE_FAILED": 502,
+    "CLI_UPGRADE_UNSUPPORTED_ARCH": 502,
     "CLI_INPUT_REJECTED": 400,
     "CLI_ALREADY_AUTHENTICATED": 409,
     "CLI_SESSION_NOT_FOUND": 404,
@@ -144,8 +151,12 @@ def workspace(provider, adapter, staged=False, *, backup=None):
 
 async def process(command, run, env, timeout, *, check=True, stderr=None):
     try:
+        binary, *args = command.argv
+        if engine := ENGINE_BY_BINARY.get(binary):
+            binary = await resolve_binary(engine)
         proc = await asyncio.create_subprocess_exec(
-            *command.argv,
+            binary,
+            *args,
             cwd=run,
             env=env,
             stdin=asyncio.subprocess.PIPE,

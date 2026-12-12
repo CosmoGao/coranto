@@ -21,6 +21,7 @@ from app.adapters import ADAPTER_REGISTRY
 from app.executor import is_authenticated, sweep_stale_staging, workspace
 from app.output import RunnerError, clean
 from app.proc_ports import replay
+from app.runtime_upgrade import resolve_binary
 
 TTL = 900
 KEYS = {"up": b"\x1b[A", "down": b"\x1b[B", "tab": b"\t", "enter": b"\r", "escape": b"\x1b"}
@@ -426,7 +427,7 @@ class AuthSessions:
                             SSH_TTY=os.ttyname(slave),
                         )
                     proc = subprocess.Popen(
-                        argv,
+                        [await resolve_binary(engine), *argv[1:]],
                         cwd=run,
                         env=login_env,
                         stdin=slave,

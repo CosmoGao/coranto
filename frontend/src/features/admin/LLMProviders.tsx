@@ -13,6 +13,7 @@ import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 import { CLIConnection, CLILoginDrawer } from "./CLILoginDrawer";
+import { CLIRuntimeCard } from "./CLIRuntimeCard";
 import { LLMModelInput } from "./LLMModelInput";
 
 type Operation = { kind: "edit"; provider?: LLMProvider } | { kind: "delete"; provider: LLMProvider };
@@ -586,6 +587,7 @@ export function LLMProviders({ userId }: { userId: string }) {
       <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建模型服务</Button>
     </header>
     <EnrichmentPolicy userId={userId} />
+    {runner.data?.enabled && <CLIRuntimeCard userId={userId} />}
     <Card className="llm-results">
       {list.isPending && <Skeleton label="正在加载模型服务…" />}
       {list.isError && <EmptyState icon={CircleAlert} title="无法加载模型服务" description={errorMessage(list.error)}

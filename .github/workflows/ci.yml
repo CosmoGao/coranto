@@ -160,7 +160,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
-          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest
@@ -279,7 +279,7 @@ jobs:
               test "$(stat -c %a /app/buildinfo.json)" = 444
               for cli in codex agy codebuddy grok; do "$cli" --version; done'
           docker run --rm -i --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --network none \
-            --tmpfs /tmp:rw,nosuid,nodev,size=512m coranto-cli-runner python - < cli-runner/tests/native_image_smoke.py
+            --mount type=volume,dst=/data/cli-homes --tmpfs /tmp:rw,nosuid,nodev,size=512m coranto-cli-runner python - < cli-runner/tests/native_image_smoke.py
           docker run --rm --read-only --network none coranto-cli-runner python -c '
           import json, sys
           assert json.load(open("/app/buildinfo.json")) == {"version": "ci", "commit": sys.argv[1]}
