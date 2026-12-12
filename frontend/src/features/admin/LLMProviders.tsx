@@ -506,7 +506,8 @@ export function LLMProviders({ userId }: { userId: string }) {
     <EmbeddingProviders userId={userId} />
     {operation?.kind === "edit" && <ProviderEditor runner={runner.data} provider={operation.provider} userId={userId} close={() => setOperation(null)}
       saved={saved} focusOnClose={() => opener.current?.isConnected ? opener.current : add.current} />}
-    {operation?.kind === "delete" && <Dialog open onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
+    {operation?.kind === "delete" && <Dialog open className="llm-provider-delete" scrollableDescription
+      onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
       title="删除对话模型服务" description={`删除「${operation.provider.name}」后将无法调用它，已有的用量记录会保留。`}
       focusOnOpen={() => cancel.current} focusOnClose={() => opener.current?.isConnected ? opener.current : add.current}>
       {error && <div className="overlay-body"><FormError message={error} /></div>}

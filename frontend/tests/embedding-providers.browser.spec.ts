@@ -12,8 +12,8 @@ const provider: EmbeddingProvider = {
   credential_configured: true, credential_updated_at: TIME, is_enabled: true, is_default: true, updated_at: TIME,
 };
 
-async function setup(page: Page, empty = false) {
-  let saved = empty ? undefined : provider;
+async function setup(page: Page, { empty = false, name = preset.name } = {}) {
+  let saved = empty ? undefined : { ...provider, name };
   const probes: EmbeddingProbeStatus[] = ["ok", "unsupported", "dimension_mismatch", "auth_failed", "rate_limited", "error"];
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -25,7 +25,7 @@ async function setup(page: Page, empty = false) {
     if (url.endsWith("/capabilities")) return json({ enabled: false });
     if (url.endsWith("/llm-providers")) {
       expect(method).toBe("GET");
-      return json([{ id: "chat", name: preset.name, base_url: preset.base_url, is_enabled: true, is_default: true,
+      return json([{ id: "chat", name, base_url: preset.base_url, is_enabled: true, is_default: true,
         provider_type: "openai_compatible", light_model: "fixture-light", reasoning_model: "fixture-reasoning" }]);
     }
     if (url === vectors + "/presets") return json([preset,
@@ -110,8 +110,52 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
   }
 }
 
+for (const [width, height, length] of [[390, 844, 48], [320, 720, 128], [320, 218, 128]]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`长名称删除确认可换行并保留键盘操作 · ${width} × ${height} · ${theme}`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      const name = "A".repeat(length);
+      await setup(page, { name });
+      for (const [label, title] of [["删除向量服务 ", "删除向量模型服务"], ["删除 ", "删除对话模型服务"]]) {
+        const opener = page.getByRole("button", { name: label + name, exact: true });
+        await opener.press("Enter");
+        const dialog = page.getByRole("dialog", { name: title });
+        await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused();
+        await expect(dialog).toHaveAccessibleDescription(new RegExp(name));
+        const text = dialog.locator(".overlay-header p");
+        for (const area of [dialog, text]) {
+          expect(await area.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        }
+        if (height >= 720) {
+          expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+        } else {
+          await page.keyboard.press("Shift+Tab");
+          await expect(dialog.getByRole("button", { name: "关闭" })).toBeFocused();
+          await page.keyboard.press("Shift+Tab");
+          await expect(text).toBeFocused();
+          await page.keyboard.press("End");
+          await expect.poll(() => text.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+            .toBeLessThanOrEqual(1);
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Tab");
+        }
+        for (const action of ["关闭", "取消", title]) {
+          await expect(dialog.getByRole("button", { name: action, exact: true })).toBeInViewport({ ratio: 1 });
+        }
+        await page.keyboard.press("Tab");
+        await expect(dialog.getByRole("button", { name: title })).toBeFocused();
+        await accessibility(page);
+        await page.screenshot({ path: info.outputPath(`${title}-${width}x${height}-${theme}.png`) });
+        await page.keyboard.press("Escape");
+        await expect(opener).toBeFocused();
+      }
+    });
+  }
+}
+
 test("向量服务可单独发现模型、手填、启停、测试、改址和删除", async ({ page }) => {
-  await setup(page, true);
+  await setup(page, { empty: true });
   await expect(page.getByText("尚未配置向量服务")).toBeVisible();
   const add = page.getByRole("button", { name: "新建向量模型服务" });
   await add.press("Enter");

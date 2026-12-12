@@ -214,7 +214,8 @@ export function EmbeddingProviders({ userId }: { userId: string }) {
     </Card>
     {operation?.kind === "edit" && <Editor provider={operation.provider} userId={userId} close={() => setOperation(null)}
       saved={() => finish("向量服务已保存")} focusOnClose={focusOnClose} />}
-    {operation?.kind === "delete" && <Dialog open title="删除向量模型服务"
+    {operation?.kind === "delete" && <Dialog open className="llm-provider-delete" scrollableDescription
+      title="删除向量模型服务"
       description={`删除「${operation.provider.name}」后将无法调用它。历史用量和已有向量会保留。`}
       focusOnOpen={() => cancel.current} focusOnClose={focusOnClose}
       onOpenChange={(open) => { if (!open && !remove.isPending) setOperation(null); }}>

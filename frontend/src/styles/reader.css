@@ -223,6 +223,11 @@
 }
 .llm-provider-list li > :first-child .llm-actions { margin-block-start: var(--space-1); }
 .llm-provider-editor { overflow: clip; }
+.llm-provider-delete { display: flex; flex-direction: column; }
+.llm-provider-delete .overlay-header { min-height: 0; }
+.llm-provider-delete .overlay-header > div { align-self: stretch; display: flex; flex-direction: column; min-width: 0; }
+.llm-provider-delete .overlay-header p { overflow: auto; overflow-wrap: anywhere; }
+.llm-provider-delete .form-actions { flex: none; }
 body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) - 1); }
 .llm-model-summary { display: grid; gap: var(--space-2); }
 .llm-catalog-actions { display: grid; justify-items: start; gap: var(--space-2); min-width: 0; }
