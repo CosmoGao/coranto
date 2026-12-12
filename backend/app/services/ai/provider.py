@@ -333,8 +333,16 @@ async def save_provider(
                 and provider.cli_engine == data.cli_engine
                 and provider.provider_type == (data.provider_type or provider.provider_type)
             ):
-                await db.commit()
-                return provider
+                digest = last.value_json.get("patch_digest")
+                if digest:
+                    if digest != cli_handoff.patch_digest(data):
+                        raise AppError(
+                            409, "CONFLICT", "该临时登录已保存其他配置，请关闭表单并重新编辑。"
+                        )
+                    await db.commit()
+                    return provider
+                # 兼容早期回执：按当前服务重新校验并保存字段，无需再次移动凭据。
+                staging_id = None
         previous_url = provider.base_url
         previous_engine = provider.cli_engine
         try:
@@ -530,7 +538,7 @@ async def persist_provider(
     db.add(provider)
     try:
         if handoff_id:
-            await cli_handoff.record_commit(db, provider_id, handoff_id, staging_id)
+            await cli_handoff.record_commit(db, provider_id, handoff_id, staging_id, data)
         await db.commit()
     except IntegrityError:
         await db.rollback()

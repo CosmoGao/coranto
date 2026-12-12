@@ -1,5 +1,7 @@
 """将 Runner 卷上的准备记录与 PostgreSQL 同事务写入的提交回执配对。"""
 
+import hashlib
+import json
 import logging
 from uuid import UUID
 
@@ -39,7 +41,12 @@ async def receipt(db, provider_id):
     return await db.get(SystemSetting, PREFIX + str(provider_id), populate_existing=True)
 
 
-async def record_commit(db, provider_id, handoff_id, staging_id):
+def patch_digest(data):
+    payload = data.model_dump(mode="json", exclude_unset=True)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+async def record_commit(db, provider_id, handoff_id, staging_id, data):
     await db.merge(
         SystemSetting(
             key=PREFIX + str(provider_id),
@@ -47,6 +54,7 @@ async def record_commit(db, provider_id, handoff_id, staging_id):
                 "handoff_id": str(handoff_id),
                 "staging_id": str(staging_id) if staging_id else None,
                 "complete": False,
+                "patch_digest": patch_digest(data) if staging_id else None,
             },
         )
     )

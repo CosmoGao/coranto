@@ -217,6 +217,9 @@ async def test_staged_login(app, new_client, runner, tmp_path, source, save, mon
             assert saved.status_code == 200, saved.text
             assert saved.json()["cli_engine"] == "codex" and saved.json()["credential_updated_at"]
             assert (await admin.patch(path, json=payload)).json() == saved.json()
+            changed = await admin.patch(path, json={**payload, "light_model": "another-model"})
+            assert changed.status_code == 409 and changed.json()["error"]["code"] == "CONFLICT"
+            assert (await admin.get(path)).json() == saved.json()
             assert not home.exists()
             assert not await app.state.redis.exists("coranto:cli_staging:" + sid)
             if source == "cli_native":
