@@ -11,20 +11,20 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute, model_names
+from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute
 from app.auth_api import router as auth_router
 from app.auth_api import sessions
+from app.catalog import provider_model_names
 from app.executor import (
     STATUSES,
     capacity,
     capture,
-    codex_model_names,
     execute,
     inspect_binary,
     is_authenticated,
     workspace,
 )
-from app.output import AUTH_ERROR, RunnerError, clean
+from app.output import RunnerError
 
 
 @asynccontextmanager
@@ -85,13 +85,13 @@ async def capabilities():
 
 
 @router.get("/providers/{provider_id}/status")
-async def status(provider_id: UUID, engine: Engine):
+async def status(provider_id: UUID, engine: Engine, staged: bool = False):
     adapter = ADAPTER_REGISTRY[engine]
     version = await inspect_binary(adapter)
     authenticated = False
     if version:
-        async with capacity.slot(provider_id, 1):
-            with workspace(provider_id, adapter) as (run, home, env):
+        async with capacity.slot(provider_id, 1, staged=staged):
+            with workspace(provider_id, adapter, staged=staged) as (run, home, env):
                 authenticated = await is_authenticated(engine, run, home, env)
     return dict(
         installed=bool(version),
@@ -103,41 +103,29 @@ async def status(provider_id: UUID, engine: Engine):
 
 
 @router.get("/providers/{provider_id}/models")
-async def models(provider_id: UUID, engine: Engine):
+async def models(provider_id: UUID, engine: Engine, staged: bool = False):
     adapter = ADAPTER_REGISTRY[engine]
-    if engine == "codex":
-        async with capacity.slot(provider_id, 1):
-            with workspace(provider_id, adapter) as (run, home, env):
-                return {"models": await codex_model_names(run, home, env)}
-    names = list(adapter.models)
-    if adapter.status_args == ("models",):
-        async with capacity.slot(provider_id, 1):
-            with workspace(provider_id, adapter) as (run, _, env):
-                try:
-                    rc, output = await capture(Command([adapter.binary, "models"]), run, env)
-                    if rc == 0 and not AUTH_ERROR.search(output.encode()):
-                        names.extend(
-                            name for name in model_names(output) if clean(name) == name
-                        )
-                except RunnerError:
-                    pass
-    return {"models": list(dict.fromkeys(names))}
+    async with capacity.slot(provider_id, 1, staged=staged):
+        with workspace(provider_id, adapter, staged=staged) as (run, home, env):
+            return {"models": await provider_model_names(engine, run, home, env)}
 
 
 @router.post("/providers/{provider_id}/logout")
-async def logout(provider_id: UUID, engine: Engine):
+async def logout(provider_id: UUID, engine: Engine, staged: bool = False):
     async with sessions.lock:
         try:
-            await sessions.close_provider(provider_id)
-            return await clear_credentials(provider_id, engine)
+            await sessions.close_provider(provider_id, staged=staged)
+            if staged:
+                sessions.sweep()
+            return await clear_credentials(provider_id, engine, staged)
         except OSError:
             raise RunnerError("CLI_CLEANUP_FAILED") from None
 
 
-async def clear_credentials(provider_id, engine):
+async def clear_credentials(provider_id, engine, staged):
     adapter = ADAPTER_REGISTRY[engine]
-    async with capacity.slot(provider_id, 1):
-        with workspace(provider_id, adapter) as (run, home, env):
+    async with capacity.slot(provider_id, 1, staged=staged):
+        with workspace(provider_id, adapter, staged=staged) as (run, home, env):
             try:
                 if adapter.logout_args:
                     # 厂商命令失败时仍可完成本地注销。
@@ -150,6 +138,9 @@ async def clear_credentials(provider_id, engine):
 
 @router.post("/providers/{provider_id}/execute")
 async def inference(provider_id: UUID, body: Execute, request: Request):
+    if "staged" in request.query_params:
+        raise HTTPException(422)
+
     async def invoke():
         async with aclosing(execute(provider_id, body, False)) as results:
             return await anext(results)
@@ -172,7 +163,10 @@ async def inference(provider_id: UUID, body: Execute, request: Request):
 
 
 @router.post("/providers/{provider_id}/stream")
-async def stream(provider_id: UUID, body: Execute):
+async def stream(provider_id: UUID, body: Execute, request: Request):
+    if "staged" in request.query_params:
+        raise HTTPException(422)
+
     async def events():
         try:
             async with aclosing(execute(provider_id, body, True)) as results:

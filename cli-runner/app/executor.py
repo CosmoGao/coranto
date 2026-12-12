@@ -5,6 +5,7 @@ import re
 import shutil
 import signal
 import tempfile
+import time
 from collections import defaultdict
 from contextlib import aclosing, asynccontextmanager, contextmanager, suppress
 from pathlib import Path
@@ -12,7 +13,8 @@ from pathlib import Path
 from uuid6 import uuid7
 
 from app.adapters import ADAPTER_REGISTRY, Command
-from app.codex_catalog import rejected_auth, retry_catalog
+from app.codex_catalog import retry_catalog
+from app.credentials import auth_revision, credential_dir, mark_rejected, rejected_auth
 from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -40,7 +42,8 @@ class Capacity:
         self.condition = asyncio.Condition()
 
     @asynccontextmanager
-    async def slot(self, provider, limit):
+    async def slot(self, provider, limit, *, staged=False):
+        provider = (staged, provider)
         maximum = int(os.getenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "2"))
         async with self.condition:
             try:
@@ -70,13 +73,34 @@ class Capacity:
 capacity = Capacity()
 
 
+def sweep_stale_staging(active):
+    root = HOMES / ".staging"
+    if not root.is_dir():
+        return
+    cutoff = time.time() - 7200
+    busy = {str(key) for (staged, key) in capacity.active if staged} | active
+    for directory in root.iterdir():
+        if (
+            directory.name not in busy
+            and directory.is_dir()
+            and directory.stat().st_mtime < cutoff
+        ):
+            shutil.rmtree(directory)
+
+
 @contextmanager
-def workspace(provider, adapter):
+def workspace(provider, adapter, staged=False):
     run = Path(tempfile.gettempdir()) / f"coranto-run-{uuid7()}"
     run.mkdir(mode=0o700)
     try:
-        home = HOMES / str(provider) if provider else run / "home"
+        root = HOMES
+        if staged:
+            root = HOMES / ".staging"
+            root.mkdir(mode=0o700, exist_ok=True)
+        home = root / str(provider) if provider else run / "home"
         home.mkdir(mode=0o700, exist_ok=True)
+        if staged:
+            os.utime(home)
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(home),
@@ -97,7 +121,7 @@ def workspace(provider, adapter):
         shutil.rmtree(run)
 
 
-async def process(command, run, env, timeout, *, check=True):
+async def process(command, run, env, timeout, *, check=True, stderr=None):
     try:
         proc = await asyncio.create_subprocess_exec(
             *command.argv,
@@ -145,6 +169,8 @@ async def process(command, run, env, timeout, *, check=True):
             if size > MAX_BYTES:
                 raise RunnerError("CLI_EXECUTION_FAILED")
             if channel == "stderr":
+                if stderr is not None:
+                    stderr.extend(data)
                 tail += data
                 if check and AUTH_ERROR.search(tail):
                     raise RunnerError("CLI_AUTH_REQUIRED")
@@ -167,9 +193,11 @@ async def process(command, run, env, timeout, *, check=True):
         await asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())
 
 
-async def capture(command, run, env, timeout=8, *, check=False):
+async def capture(command, run, env, timeout=8, *, check=False, stderr=None):
     chunks = bytearray()
-    async with aclosing(process(command, run, env, timeout, check=check)) as results:
+    async with aclosing(
+        process(command, run, env, timeout, check=check, stderr=stderr)
+    ) as results:
         async for item in results:
             if isinstance(item, int):
                 return item, chunks.decode(errors="replace")
@@ -224,7 +252,7 @@ async def execute(provider, request, stream):
         os.getenv("CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS", "180")
     )
     async with capacity.slot(provider, request.max_concurrency):
-        with workspace(provider, adapter) as (run, _, env):
+        with workspace(provider, adapter) as (run, home, env):
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             if request.engine == "codex":
@@ -237,6 +265,12 @@ async def execute(provider, request, stream):
             if request.engine == "grok_build":
                 # 仅推理读取此标志。登录等子命令会把它误作自定义配置名称。
                 env["GROK_SANDBOX"] = "disabled"
+            config = credential_dir(request.engine, home)
+            revision = None
+            if request.engine in {"grok_build", "codebuddy"}:
+                if rejected_auth(config, request.engine):
+                    raise RunnerError("CLI_AUTH_REQUIRED")
+                revision = auth_revision(config, request.engine)
             command = adapter.command(request, run, stream, timeout)
             output = Output(request.engine)
             redact = SecretRedactor()
@@ -293,6 +327,10 @@ async def execute(provider, request, stream):
                         "usage": output.usage,
                         "raw_model": clean(request.model),
                     }
+            except RunnerError as error:
+                if error.code == "CLI_AUTH_REQUIRED" and revision:
+                    mark_rejected(config, request.engine, revision)
+                raise
             except (ValueError, AttributeError, TypeError, OSError, RecursionError):
                 raise RunnerError("CLI_EXECUTION_FAILED") from None
 
@@ -309,19 +347,21 @@ async def inspect_binary(adapter):
 
 async def is_authenticated(engine, run, home, env):
     adapter = ADAPTER_REGISTRY[engine]
-    if engine == "codex" and rejected_auth(Path(env["CODEX_HOME"])):
+    config = credential_dir(engine, home)
+    if engine != "agy" and rejected_auth(config, engine):
         return False
-    if adapter.status_args:
-        rc, output = await capture(Command([adapter.binary, *adapter.status_args]), run, env)
-        authenticated = rc == 0 and not AUTH_ERROR.search(output.encode())
-        if engine == "grok_build":
-            authenticated = authenticated and (home / ".grok/auth.json").is_file()
-    else:
-        directory = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
-        authenticated = any(
-            path.is_file()
-            and path.stat().st_size
-            and not path.with_suffix(".info.logged-out").exists()
-            for path in directory.glob("*.info")
+    if engine in {"codebuddy", "grok_build"} and not auth_revision(config, engine):
+        return False
+    if engine == "codebuddy":
+        return True
+    stderr = bytearray()
+    rc, output = await capture(
+        Command([adapter.binary, *adapter.status_args]), run, env, stderr=stderr
+    )
+    if AUTH_ERROR.search(output.encode()) or AUTH_ERROR.search(stderr):
+        return False
+    if rc and engine in {"agy", "grok_build"}:
+        raise RunnerError(
+            "CLI_RUNNER_TIMEOUT" if b"timed out" in stderr.lower() else "CLI_EXECUTION_FAILED"
         )
-    return authenticated
+    return rc == 0

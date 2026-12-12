@@ -15,6 +15,7 @@ router = APIRouter(prefix="/auth/sessions")
 
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    staged: bool = False
     provider_id: UUID
     engine: Engine
     mode: Literal["device", "oauth", "callback", "authorization_code"] | None = None
@@ -31,13 +32,13 @@ class Callback(BaseModel):
     callback_url: SecretStr = Field(max_length=8192)
 
 
-def bound(session_id: UUID, provider_id: UUID, engine: Engine):
-    return sessions.get(session_id, provider_id, engine)
+def bound(session_id: UUID, provider_id: UUID, engine: Engine, staged: bool = False):
+    return sessions.get(session_id, provider_id, engine, staged)
 
 
 @router.post("", status_code=201)
 async def start(data: Start):
-    return (await sessions.start(data.provider_id, data.engine, data.mode)).view()
+    return (await sessions.start(data.provider_id, data.engine, data.mode, data.staged)).view()
 
 
 @router.get("/{session_id}/events")

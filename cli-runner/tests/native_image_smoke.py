@@ -18,6 +18,7 @@ import httpx
 
 from app import executor
 from app.adapters import ADAPTER_REGISTRY, Command, Execute
+from app.catalog import provider_model_names
 from app.main import app
 from app.output import RunnerError
 
@@ -108,8 +109,87 @@ async def verify_codex_catalog():
             raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
 
+async def expect_catalog_error(engine, workspace, code):
+    try:
+        await provider_model_names(engine, *workspace)
+    except RunnerError as error:
+        assert error.code == code, error.code
+    else:
+        raise AssertionError(f"{engine} 应返回 {code}")
+
+
+async def verify_grok_catalog():
+    status = 200
+    name = "fixture-fast"
+
+    class Models(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {
+                        "object": "list",
+                        "data": [
+                            {"id": name, "object": "model", "created": 0, "owned_by": "fixture"}
+                        ],
+                    }
+                ).encode()
+            )
+
+        def log_message(self, *args):
+            pass
+
+    with executor.workspace(uuid4(), ADAPTER_REGISTRY["grok_build"]) as work:
+        run, home, env = work
+        config = home / ".grok"
+        (config / "auth.json").write_text("{}")
+        with ThreadingHTTPServer(("127.0.0.1", 0), Models) as server:
+            env.update(
+                XAI_API_KEY="fixture",
+                GROK_MODELS_LIST_URL=f"http://127.0.0.1:{server.server_port}/v1/models",
+            )
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                assert await provider_model_names("grok_build", *work) == [name]
+                name = "fixture-deep"
+                assert await provider_model_names("grok_build", *work) == [name]
+                status = 401
+                await expect_catalog_error("grok_build", work, "CLI_AUTH_REQUIRED")
+                assert not await executor.is_authenticated("grok_build", *work)
+                (config / "auth.json").write_text('{"renewed":true}')
+            finally:
+                server.shutdown()
+                thread.join()
+        previous = (config / "models_cache.json").read_bytes()
+        await expect_catalog_error("grok_build", work, "CLI_EXECUTION_FAILED")
+        assert (config / "models_cache.json").read_bytes() == previous
+        assert await executor.is_authenticated("grok_build", *work)
+
+
+async def verify_codebuddy_catalog():
+    with executor.workspace(uuid4(), ADAPTER_REGISTRY["codebuddy"]) as work:
+        _, home, env = work
+        config = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
+        config.mkdir(parents=True)
+        credential = config / "test.info"
+        credential.write_text("invalid")
+        await expect_catalog_error("codebuddy", work, "CLI_AUTH_REQUIRED")
+        assert not await executor.is_authenticated("codebuddy", *work)
+        # 合成 API Key 仅传入断网子进程，验证固定版本 ACP 的实际响应形状。
+        env["CODEBUDDY_API_KEY"] = "offline-fixture"
+        credential.write_text("{}")
+        names = await provider_model_names("codebuddy", *work)
+        assert {"default-model", "fast-model"} <= set(names)
+
+
 async def verify():
     await verify_codex_catalog()
+    await verify_grok_catalog()
+    await verify_codebuddy_catalog()
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(
@@ -117,6 +197,13 @@ async def verify():
         base_url="http://runner",
         headers={"X-CLI-Runner-Token": os.environ["CORANTO_CLI_RUNNER_TOKEN"]},
     ) as client:
+        for engine in ADAPTER_REGISTRY:
+            response = await client.get(
+                f"/v1/providers/{uuid4()}/models", params={"engine": engine}
+            )
+            assert response.status_code == 401 and response.json() == {
+                "code": "CLI_AUTH_REQUIRED"
+            }, (engine, response.text)
         for engine, model in (("grok_build", "grok-build"), ("codex", "gpt-5.4")):
             path = f"/v1/providers/{uuid4()}"
             body = request.model_dump() | {"engine": engine, "model": model}
@@ -211,4 +298,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
-    print("Codex 账号目录刷新、断网回退、CLI 认证与 Grok 推理检查通过。")
+    print("四款 CLI 空 HOME 鉴权、Codex 和 Grok 目录刷新、CodeBuddy ACP 与 Grok 推理通过。")

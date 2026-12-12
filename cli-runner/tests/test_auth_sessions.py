@@ -197,3 +197,34 @@ async def test_logout_reports_home_removal_failure(client, monkeypatch):
     assert session.proc.poll() is not None and session.home.is_dir()
     assert (await client.post(path, params=binding)).json() == {"authenticated": False}
     assert not session.home.exists()
+
+
+async def test_staged_session_ownership_and_orphan_sweep(client):
+    provider = uuid4()
+    binding, live = await start(client, "codex", provider)
+    staged = {**binding, "staged": True}
+    created = await client.post("/v1/auth/sessions", json=staged)
+    assert created.status_code == 201
+    session = sessions.sessions[UUID(created.json()["session_id"])]
+    assert session.home != live.home and live.state == "active"
+    session_path = f"/v1/auth/sessions/{session.id}"
+    assert (await client.delete(session_path, params=binding)).status_code == 404
+    root = executor.HOMES / ".staging"
+    stale = root / str(uuid4())
+    stale.mkdir()
+    fresh = root / str(uuid4())
+    fresh.mkdir()
+    for directory in (stale, session.home):
+        os.utime(directory, (1, 1))
+    sessions.sweep()
+    assert not stale.exists() and session.home.exists() and fresh.exists()
+    path = f"/v1/providers/{provider}"
+    for route in ("/execute", "/stream"):
+        result = await client.post(
+            path + route,
+            params={"staged": "true"},
+            json={"engine": "codex", "model": "fixture", "prompt": "fixture"},
+        )
+        assert result.status_code == 422
+    assert (await client.post(path + "/logout", params=staged)).status_code == 200
+    assert live.state == "active" and live.home.exists() and not session.home.exists()

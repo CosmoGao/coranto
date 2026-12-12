@@ -18,7 +18,7 @@ from uuid import uuid4
 import pyte
 
 from app.adapters import ADAPTER_REGISTRY
-from app.executor import is_authenticated, workspace
+from app.executor import is_authenticated, sweep_stale_staging, workspace
 from app.output import RunnerError, clean
 from app.proc_ports import replay
 
@@ -46,9 +46,12 @@ PROMPTS = (
 
 
 class Session:
-    def __init__(self, provider_id, engine, mode, stack, run, home, env, proc, master):
+    def __init__(
+        self, provider_id, engine, mode, stack, run, home, env, proc, master, staged=False
+    ):
         self.id = uuid4()
         self.provider_id = provider_id
+        self.staged = staged
         self.engine = engine
         self.mode = mode
         self.stack = stack
@@ -78,6 +81,7 @@ class Session:
             session_id=self.id,
             provider_id=self.provider_id,
             engine=self.engine,
+            staged=self.staged,
             mode=self.mode,
             status=self.state,
             expires_at=self.expires,
@@ -368,9 +372,18 @@ class AuthSessions:
         self.sessions = {}
         self.lock = asyncio.Lock()
 
-    async def close_provider(self, provider):
+    def sweep(self):
+        sweep_stale_staging(
+            {
+                str(s.provider_id)
+                for s in self.sessions.values()
+                if s.staged and s.state == "active"
+            }
+        )
+
+    async def close_provider(self, provider, staged=False):
         for session in list(self.sessions.values()):
-            if session.provider_id == provider:
+            if session.provider_id == provider and session.staged == staged:
                 self.remove(session)
                 # 等待监控任务回收正在读取凭据的状态探针子进程。
                 await asyncio.gather(session.task, return_exceptions=True)
@@ -380,7 +393,7 @@ class AuthSessions:
         session.finish("closed")
         session.task.cancel()
 
-    async def start(self, provider, engine, mode):
+    async def start(self, provider, engine, mode, staged=False):
         adapter = ADAPTER_REGISTRY[engine]
         mode = mode or adapter.auth_modes[0]
         try:
@@ -388,11 +401,15 @@ class AuthSessions:
         except ValueError:
             raise RunnerError("CLI_INPUT_REJECTED") from None
         async with self.lock:
-            await self.close_provider(provider)
+            if staged:
+                self.sweep()
+            await self.close_provider(provider, staged)
             if sum(s.state == "active" for s in self.sessions.values()) >= 4:
                 raise RunnerError("CLI_RUNNER_BUSY")
             with ExitStack() as stack:
-                run, home, env = stack.enter_context(workspace(provider, adapter))
+                run, home, env = stack.enter_context(
+                    workspace(provider, adapter, staged=staged)
+                )
                 if await is_authenticated(engine, run, home, env):
                     raise RunnerError("CLI_ALREADY_AUTHENTICATED")
                 master, slave = pty.openpty()
@@ -425,7 +442,9 @@ class AuthSessions:
                     os.close(slave)
                 stack.callback(reap, proc)
                 os.set_blocking(master, False)
-                session = Session(provider, engine, mode, stack, run, home, env, proc, master)
+                session = Session(
+                    provider, engine, mode, stack, run, home, env, proc, master, staged
+                )
                 loop = asyncio.get_running_loop()
                 loop.add_reader(master, session.read)
                 stack.callback(loop.remove_reader, master)
@@ -443,8 +462,13 @@ class AuthSessions:
                         self.remove(old)
                 return session
 
-    def get(self, session_id, provider_id, engine):
+    def get(self, session_id, provider_id, engine, staged=False):
         session = self.sessions.get(session_id)
-        if not session or session.provider_id != provider_id or session.engine != engine:
+        if (
+            not session
+            or session.provider_id != provider_id
+            or session.engine != engine
+            or session.staged != staged
+        ):
             raise RunnerError("CLI_SESSION_NOT_FOUND")
         return session

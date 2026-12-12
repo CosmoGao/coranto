@@ -8,28 +8,13 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 
+from app.credentials import auth_revision
 from app.output import RunnerError
 
 # 固定版 CLI 请求事件中的状态码。只检查已携带认证头的 /models 请求。
 STATUS = re.compile(
     rb'event\.name="codex\.api_request" duration_ms=\d+ http\.response\.status_code=(\d+) '
 )
-
-
-def auth_revision(config: Path) -> str | None:
-    try:
-        info = (config / "auth.json").stat()
-    except FileNotFoundError:
-        return None
-    return f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
-
-
-def rejected_auth(config: Path) -> bool:
-    try:
-        revision = (config / ".coranto-rejected-auth").read_text()
-    except FileNotFoundError:
-        return False
-    return revision == auth_revision(config)
 
 
 async def retry_catalog(run, env, max_bytes):
