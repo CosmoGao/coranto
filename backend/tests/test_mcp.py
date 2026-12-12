@@ -24,7 +24,7 @@ from tests.integration.conftest import app as app
 from tests.integration.conftest import new_client as new_client
 from tests.integration.test_accounts import USERS
 from tests.integration.test_api_keys import KEYS, auth_header, error, make_key, verify_secret
-from tests.integration.test_reader import configure
+from tests.integration.test_reader import configure, configure_embedding
 from tests.integration.test_reader import model_server as model_server
 from tests.integration.test_reports import TEMPLATES, seed
 from tests.integration.test_reports import model as model
@@ -541,7 +541,7 @@ async def test_semantic_search_accounts_for_user_quota_without_private_hits(
     async with new_client() as admin, new_client() as member, new_client() as client:
         await accounts(admin, member)
         workspace = await seed(app)
-        await configure(admin, model_server, embedding_model="embedding")
+        await configure_embedding(admin, model_server, embedding_model="embedding")
         _, key = await make_key(member, "mcp", "read:articles")
         member_id = UUID((await member.get("/api/v1/auth/me")).json()["id"])
         article_id = workspace["ids"][0]

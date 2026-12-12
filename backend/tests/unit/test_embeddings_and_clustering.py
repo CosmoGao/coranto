@@ -7,8 +7,8 @@ import pytest
 
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
-from app.models.providers import LLMProvider
-from app.services.ai.provider import LLMClient
+from app.models.providers import EmbeddingProvider
+from app.services.ai.embedding_provider import EmbeddingClient
 from app.services.ai.quota import Tokens
 
 
@@ -17,8 +17,10 @@ def embed_client(monkeypatch):
     network = AsyncMock(spec=SafeHttpClient)
     monkeypatch.setattr(SafeHttpClient, "for_provider", lambda _: network)
     quota = AsyncMock()
-    client = LLMClient(
-        LLMProvider(id=uuid4(), base_url="https://fixture.example/v1/", embedding_model="vectors"),
+    client = EmbeddingClient(
+        EmbeddingProvider(
+            id=uuid4(), base_url="https://fixture.example/v1/", embedding_model="vectors"
+        ),
         None,
         quota,
     )
@@ -53,6 +55,7 @@ async def test_dimensions_fallback_audits_both_attempts_and_normalizes(embed_cli
         ("ok", Tokens(12, 0, 12)),
     ]
     charge = quota.finish.await_args.args[0]
+    assert charge.provider_id is None and charge.embedding_provider_id == client.provider.id
     assert (charge.task_type, charge.model_tier) == ("embed", "embedding")
     assert (charge.user_id, charge.article_id, charge.source_id) == (user_id, article_id, source_id)
 

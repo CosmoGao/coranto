@@ -16,6 +16,7 @@ from tests.integration.test_reader import (
     SOURCES,
     USERS,
     configure,
+    configure_embedding,
     create_article,
     drain,
     failed_summary,
@@ -40,11 +41,13 @@ async def test_disabled_ingest_embeds_and_manual_generation_bills_subscriber(
         assert (await member.get(SETTINGS)).status_code == 403
         assert (await member.patch(SETTINGS, json=OFF)).status_code == 403
         assert (await admin.patch(SETTINGS, json=OFF)).json() == OFF
-        await configure(admin, model_server, embedding_model="fixture-embedding")
+        await configure_embedding(admin, model_server)
         source = (await member.post(SOURCES, json=rss())).json()
         assert source["auto_enrich_mode"] == "inherit" and not source["effective_auto_enrich"]
         await drain(app, worker_queue)
         assert not model_server.calls["enrich"]
+        assert len(model_server.embedding_requests) == 1
+        await configure(admin, model_server)
         (article,) = (await member.get(ARTICLES)).json()["items"]
         path = f"{ARTICLES}/{article['id']}"
         detail = (await member.get(path)).json()
@@ -226,7 +229,7 @@ async def test_recovery_embeds_failed_summary_and_skips_empty_article(
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         uid = (await member.get("/api/v1/auth/me")).json()["id"]
-        await configure(admin, model_server, embedding_model="fixture-embedding")
+        await configure_embedding(admin, model_server)
         failed, _ = await failed_summary(app, uid)
         empty_id = UUID(await create_article(app, uid))
         async with app.state.sessions() as db:

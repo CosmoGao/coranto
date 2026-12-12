@@ -109,6 +109,23 @@ async def drain(app, name):
         await worker.close()
 
 
+async def configure_embedding(admin, model_server, embedding_model="fixture-embedding", **extra):
+    response = await admin.post(
+        "/api/v1/admin/embedding-providers",
+        json={
+            "name": "验收模型",
+            "base_url": model_server.base_url,
+            "api_key": KEY,
+            "embedding_model": embedding_model,
+            "is_default": True,
+            **extra,
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert KEY not in response.text
+    return response.json()
+
+
 async def configure(admin, model_server, **extra):
     response = await admin.post(
         PROVIDERS,

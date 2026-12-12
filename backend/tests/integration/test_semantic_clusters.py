@@ -16,7 +16,7 @@ from app.services.clustering_service import cluster_article_for_user
 from app.workers import ai_jobs
 from tests.fixtures.wall_data import article, source
 from tests.integration.test_accounts import AUTH, USERS
-from tests.integration.test_reader import configure, drain
+from tests.integration.test_reader import configure, configure_embedding, drain
 from tests.integration.test_reader import model_server as model_server
 from tests.integration.test_reader import rss_network as rss_network
 from tests.integration.test_reader import worker_queue as worker_queue
@@ -25,7 +25,7 @@ from tests.integration.test_sources import SOURCES, accounts, rss
 ARTICLES = "/api/v1/articles"
 CLUSTERS = "/api/v1/clusters"
 WALL = "/api/v1/wall/clusters"
-PROVIDERS = "/api/v1/admin/llm-providers"
+PROVIDERS = "/api/v1/admin/embedding-providers"
 USAGE = "/api/v1/admin/llm-usage"
 
 
@@ -70,10 +70,12 @@ async def test_shared_embedding_and_private_isolation_on_every_read(app, new_cli
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         a, b = [UUID((await session.get(AUTH + "/me")).json()["id"]) for session in (admin, member)]
-        provider = await configure(admin, model_server, embedding_model="embedding-fallback")
+        provider = await configure_embedding(
+            admin, model_server, embedding_model="embedding-fallback"
+        )
         probe = await admin.post(f"{PROVIDERS}/{provider['id']}/test")
-        assert probe.json()["ok"] and probe.json()["embedding_status"] == "ok"
-        assert probe.json()["embedding_latency_ms"] is not None
+        assert probe.json()["ok"] and probe.json()["status"] == "ok"
+        assert probe.json()["latency_ms"] is not None
         async with app.state.sessions() as db:
             shared, _ = await seed(db, "共享首发", [a, b], importance=4)
             comparison, comparison_subs = await seed(db, "共用比对", [a, b])
@@ -189,7 +191,7 @@ async def test_shared_embedding_and_private_isolation_on_every_read(app, new_cli
         ("embedding-405", None, "unsupported", "skipped", "error"),
         ("embedding-501", None, "unsupported", "skipped", "error"),
         ("embedding-short", None, "dimension_mismatch", "skipped", "error"),
-        ("embedding-429", None, "error", "failed", "error"),
+        ("embedding-429", None, "rate_limited", "failed", "error"),
         ("embedding", "member", "ok", "failed", "quota_blocked"),
         ("embedding", "shared", "ok", "failed", "quota_blocked"),
     ],
@@ -205,9 +207,18 @@ async def test_unavailable_embeddings_preserve_reader_and_chat(
             assert response.status_code == 200, response.text
         if limit == "shared":
             app.state.settings.coranto_shared_daily_token_quota = 1
-        provider = await configure(admin, model_server, embedding_model=model)
-        probe = await admin.post(f"{PROVIDERS}/{provider['id']}/test")
-        assert probe.json()["ok"] and probe.json()["embedding_status"] == probe_status
+        chat = await configure(admin, model_server)
+        if model:
+            provider = await configure_embedding(admin, model_server, model)
+            probe = await admin.post(f"{PROVIDERS}/{provider['id']}/test")
+            assert probe.json()["ok"] == (probe_status == "ok")
+            assert probe.json()["status"] == probe_status
+            if model == "embedding-short":
+                assert probe.json()["dimensions"] == 2
+        assert not model_server.calls
+        chat_probe = await admin.post(f"/api/v1/admin/llm-providers/{chat['id']}/test")
+        assert chat_probe.json().keys() == {"ok", "latency_ms"}
+        assert chat_probe.json()["ok"]
         async with app.state.sessions() as db:
             owner = None if limit == "shared" else UUID(member_id)
             item, _ = await seed(db, "仍然可读", [UUID(member_id)], owner=owner)
@@ -245,7 +256,8 @@ async def test_enrichment_enqueues_worker_and_recovery_reuses_persisted_vector(
 ):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
-        await configure(admin, model_server, embedding_model="embedding")
+        await configure(admin, model_server)
+        await configure_embedding(admin, model_server, embedding_model="embedding")
         assert (await admin.post(SOURCES, json=rss())).status_code == 201
         await drain(app, worker_queue)
         async with app.state.sessions() as db:

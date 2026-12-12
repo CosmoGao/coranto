@@ -12,7 +12,7 @@ from app.services.report_service import report_job_id
 from app.workers.jobs import generate_report_job, recover_pending_reports_cron
 from tests.integration.test_accounts import AUTH, USERS
 from tests.integration.test_api_keys import auth_header, error, make_key
-from tests.integration.test_reader import configure
+from tests.integration.test_reader import configure, configure_embedding
 from tests.integration.test_reader import model_server as model_server
 from tests.integration.test_reports import model as model
 from tests.integration.test_reports import seed as seed_articles
@@ -51,7 +51,7 @@ async def test_search_visibility_ranking_and_personal_usage(app, new_client, mod
         for bad in ({}, {"q": "  "}, {"q": "a" * 501}, {"q": "x", "limit": 51}):
             error(await tool.get(SEARCH, headers=other, params=bad), 422, "VALIDATION_ERROR")
 
-        provider = await configure(admin, model_server, embedding_model=EMBEDDING_MODEL)
+        provider = await configure_embedding(admin, model_server, embedding_model=EMBEDDING_MODEL)
         async with app.state.sessions() as db:
             for article_id in (first, second, third, data["private"]):
                 article = await db.get(Article, UUID(article_id))
@@ -125,7 +125,7 @@ async def test_search_visibility_ranking_and_personal_usage(app, new_client, mod
             "QUOTA_EXCEEDED",
         )
         updated = await admin.patch(
-            f"/api/v1/admin/llm-providers/{provider['id']}",
+            f"/api/v1/admin/embedding-providers/{provider['id']}",
             json={"embedding_model": "embedding-404"},
         )
         assert updated.status_code == 200

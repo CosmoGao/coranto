@@ -9,9 +9,10 @@ from sqlalchemy import select
 from app.core.errors import AppError
 from app.models.providers import LLMUsageLog
 from app.services.ai.cli_runner_client import CLIRunnerClient
-from app.services.ai.provider import LLMClient, default_provider, resolve_embedding_provider
+from app.services.ai.embedding_provider import EmbeddingClient, default_embedding_provider
+from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
-from tests.integration.test_reader import PROVIDERS, configure
+from tests.integration.test_reader import PROVIDERS, configure_embedding
 from tests.integration.test_reader import model_server as model_server
 from tests.integration.test_sources import accounts
 
@@ -20,7 +21,7 @@ class Answer(BaseModel):
     title: str
 
 
-async def test_cli_routes_quota_and_binding(
+async def test_cli_routes_quota_and_independent_vectors(
     app, new_client, monkeypatch, model_server, cli_runner_url
 ):
     async with new_client() as admin, new_client() as member:
@@ -29,7 +30,7 @@ async def test_cli_routes_quota_and_binding(
         assert (await member.get(capabilities)).status_code == 403
         assert (await admin.get(capabilities)).json()["enabled"] is False
         common = {"light_model": "fixture-light", "reasoning_model": "fixture-reasoning"}
-        http = await configure(
+        http = await configure_embedding(
             admin, model_server, name="vectors", embedding_model="fixture-vector"
         )
         native = {
@@ -43,22 +44,23 @@ async def test_cli_routes_quota_and_binding(
             "is_default": True,
             "light_thinking_mode": "on",
             "light_reasoning_effort": "high",
-            "embedding_provider_id": http["id"],
             "cli_config": {"daily_call_limit": 4},
         }
         response = await admin.post(PROVIDERS, json=native)
         assert response.status_code == 201, response.text
         saved = response.json()
-        assert saved["base_url"] == "" and saved["embedding_provider_name"] == "vectors"
+        assert saved["base_url"] == "" and "embedding_provider_name" not in saved
         async with app.state.sessions() as db:
             provider = await default_provider(db)
             assert provider.id == UUID(saved["id"])
-            binding = await resolve_embedding_provider(db, provider)
+            binding = await default_embedding_provider(db)
             assert binding.id == UUID(http["id"])
         client = LLMClient(
             provider, app.state.settings, Quota(app.state.sessions, app.state.settings)
         )
-        vector = await client.embed("向量输入", None)
+        vector = await EmbeddingClient(binding, app.state.settings, client.quota).embed(
+            "向量输入", None
+        )
         assert (
             len(vector) == 1536 and model_server.embedding_requests[-1]["model"] == "fixture-vector"
         )
@@ -132,9 +134,7 @@ async def test_cli_routes_quota_and_binding(
             PROVIDERS + "/" + saved["id"], json={"embedding_provider_id": saved["id"]}
         )
         assert probe.status_code == 422
-        await admin.delete(PROVIDERS + "/" + http["id"])
+        await admin.delete("/api/v1/admin/embedding-providers/" + http["id"])
         async with app.state.sessions() as db:
-            assert await resolve_embedding_provider(db, await default_provider(db)) is None
-        with pytest.raises(AppError) as missing:
-            await client.embed("测试", None)
-        assert missing.value.code == "EMBEDDING_NOT_CONFIGURED"
+            assert await default_embedding_provider(db) is None
+            assert (await default_provider(db)).id == provider.id
