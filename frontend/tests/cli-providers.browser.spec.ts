@@ -331,3 +331,75 @@ for (const [source, save] of [
     expect(cleanupCalls).toBe(2);
   });
 }
+
+test("保存时临时登录过期后，重新绑定后能选模并保存", async ({ page }) => {
+  const original = {
+    id: "original", name: "原服务", provider_type: "openai_compatible", cli_engine: null,
+    base_url: "https://fixture.invalid/v1", light_model: "old", reasoning_model: "old", is_enabled: true,
+  };
+  let expired = false, authenticated = false, created = 0;
+  let saved: Record<string, unknown> | undefined;
+  const sessionTargets: string[] = [];
+  const rejection = { status: 401, json: { error: { code: "CLI_AUTH_REQUIRED", message: "临时登录已过期，请重新连接。" } } };
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const sid = url.searchParams.get("staging_id");
+    if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
+    if (path.endsWith("/llm-providers")) return route.fulfill({ json: [{ ...original, ...saved }] });
+    if (path.endsWith("/capabilities")) return route.fulfill({ json: { enabled: true, healthy: true, engines: [] } });
+    if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
+    if (path.endsWith("/staging")) {
+      authenticated = false;
+      return route.fulfill({ json: { staging_id: String(++created), provider_id: original.id, cli_engine: "codex" } });
+    }
+    if (path.endsWith("/sessions")) sessionTargets.push(sid ?? "");
+    if (expired && sid === "1") return route.fulfill(rejection);
+    if (path.endsWith("/status")) return route.fulfill({ json: { authenticated, installed: true } });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { session_id: "session" } });
+    if (path.endsWith("/events")) {
+      authenticated = true;
+      return route.fulfill({ contentType: "text/event-stream", body: 'event: status\ndata: {"status":"authenticated"}\n\n' });
+    }
+    if (path.endsWith("/models")) {
+      expect(authenticated).toBe(true);
+      const binding = route.request().postDataJSON().staging_id;
+      return route.fulfill({ json: { models: [binding === "2" ? "renewed-model" : "account-model"] } });
+    }
+    if (route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      if (body.cli_staging_id === "1") {
+        expired = true;
+        return route.fulfill(rejection);
+      }
+      expect(body).toMatchObject({ cli_staging_id: "2", light_model: "renewed-model" });
+      saved = body;
+      return route.fulfill({ json: { ...original, ...body } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/admin?tab=llm-providers");
+  await page.getByRole("button", { name: "编辑 原服务" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑模型服务" });
+  await editor.getByRole("combobox", { name: "接入类型" }).click();
+  await page.getByRole("option", { name: "原生 CLI 订阅直调" }).click();
+  async function login() {
+    await editor.getByRole("button", { name: "网页连接登录" }).click();
+    await page.getByRole("button", { name: "开始登录" }).click();
+  }
+  await login();
+  for (const tier of ["轻量", "推理"]) {
+    await editor.getByRole("button", { name: "显示" + tier + "模型候选" }).click();
+    await editor.getByRole("option", { name: "account-model", exact: true }).click();
+  }
+  await editor.getByRole("button", { name: "保存模型服务" }).click();
+  await login();
+  await expect.poll(() => sessionTargets.length).toBe(2);
+  expect(sessionTargets[1]).not.toBe(sessionTargets[0]);
+  await expect(editor.getByRole("button", { name: "刷新模型列表" })).toBeVisible();
+  await editor.getByRole("button", { name: "显示轻量模型候选" }).click();
+  await editor.getByRole("option", { name: "renewed-model", exact: true }).click();
+  await editor.getByRole("button", { name: "保存模型服务" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByText("轻量 · renewed-model")).toBeVisible();
+});

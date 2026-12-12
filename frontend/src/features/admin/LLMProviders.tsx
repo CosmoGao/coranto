@@ -66,6 +66,10 @@ function ThinkingFields({ label, mode, effort, modeError, effortError, setMode, 
   </div>;
 }
 
+function authRequired(error: unknown) {
+  return error instanceof ApiError && error.code === "CLI_AUTH_REQUIRED";
+}
+
 function pendingSetup(provider?: LLMProvider) {
   return provider?.provider_type === "cli_native" && (!provider.light_model || !provider.reasoning_model);
 }
@@ -114,7 +118,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
   });
   const authenticated = !!target && auth.isSuccess && auth.isFetchedAfterMount && auth.data.authenticated;
   async function handleAuthError(failure: unknown) {
-    if (target && failure instanceof ApiError && failure.code === "CLI_AUTH_REQUIRED") {
+    if (target && authRequired(failure)) {
       await client.cancelQueries({ queryKey: authKey, exact: true });
       client.setQueryData<CLIAuthStatus>(authKey, (info) => info && { ...info, authenticated: false });
     }
@@ -220,7 +224,7 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     }
   }
 
-  const expiredStaging = !!stagingId && auth.error instanceof ApiError && auth.error.code === "CLI_AUTH_REQUIRED";
+  const expiredStaging = !!stagingId && authRequired(auth.error);
   async function removeStaging() {
     if (provider && stagingId) {
       await api(PROVIDERS + "/" + provider.id + "/cli-auth/staging/" + stagingId, { method: "DELETE" });
@@ -267,7 +271,11 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
     setBusy(true);
     setError("");
     try {
-      if (switching && (!stagingId || expiredStaging)) {
+      // 保存或读取目录收到 401 时，临时绑定和厂商授权都可能已过期。
+      const status = switching && stagingId && !expiredStaging ? await auth.refetch() : undefined;
+      if (status?.error && !authRequired(status.error)) throw status.error;
+      if (status?.data?.authenticated && status.isSuccess) return;
+      if (switching && (!stagingId || expiredStaging || authRequired(status?.error))) {
         const binding = await api<{ staging_id: string }>(PROVIDERS + "/" + provider.id + "/cli-auth/staging", {
           method: "POST", body: { cli_engine: draft.cli_engine },
         });
@@ -472,6 +480,10 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
       close={() => { setLoginOpen(false); void auth.refetch(); }}
       refresh={() => { void auth.refetch().then((result) => {
         if (result.isSuccess && result.data.authenticated) setLoginOpen(false);
+        if (stagingId && authRequired(result.error)) {
+          setLoginOpen(false);
+          setError(errorMessage(result.error));
+        }
       }); }} />}
     {discard && <Dialog open title="放弃修改？" description="关闭后需重新填写尚未保存的模型服务配置。"
       onOpenChange={setDiscard} focusOnOpen={() => keep.current} focusOnClose={() => cancel.current}>
