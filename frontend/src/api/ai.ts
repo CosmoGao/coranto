@@ -5,6 +5,9 @@ export type ThinkingMode = "default" | "off" | "on";
 export type ReasoningEffort = "low" | "medium" | "high";
 
 export const CLI_ENGINES = ["codex", "agy", "codebuddy", "grok_build"] as const;
+export const CLI_ENGINE_LABELS = {
+  codex: "OpenAI Codex", agy: "Google Antigravity (agy)", codebuddy: "腾讯 CodeBuddy", grok_build: "xAI Grok Build",
+} as const;
 export type CLIEngine = typeof CLI_ENGINES[number];
 export type RunnerCapabilities = {
   enabled: boolean; healthy: boolean;
@@ -66,5 +69,5 @@ export type UsagePage = Page<UsageEntry> & {
 };
 
 export type CLIAuthStatus = { installed: boolean; version: string | null; authenticated: boolean };
-export const cliAuthStatusKey = (userId: string, provider?: LLMProvider) =>
-  ["admin", "cli-auth", userId, provider?.id, provider?.cli_engine] as const;
+export const cliAuthStatusKey = (userId: string, providerId?: string, engine?: CLIEngine | null, stagingId?: string) =>
+  ["admin", "cli-auth", userId, providerId, engine, ...(stagingId ? [stagingId] : [])] as const;

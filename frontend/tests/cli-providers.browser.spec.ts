@@ -5,6 +5,8 @@ import { FIXTURE_USER } from "./fixtures/drift";
 for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 720]]) {
   for (const theme of ["light", "dark"] as const) {
     test(`原生 CLI 配置 · ${width} × ${height} · ${theme}`, async ({ page }, info) => {
+      const engine = width === 1024 ? "agy" : width === 768 ? "codebuddy" : width === 390 ? "grok_build" : "codex";
+      const label = { codex: "OpenAI Codex", agy: "Google Antigravity (agy)", codebuddy: "腾讯 CodeBuddy", grok_build: "xAI Grok Build" }[engine];
       let saved: Record<string, unknown> | undefined;
       let authenticated = false;
       let confirmed = false;
@@ -14,7 +16,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       let revoked = false;
       let rejectedByRunner = false;
       const pending = { id: "native", name: "待配置", base_url: "", provider_type: "cli_native",
-        cli_engine: "codex", light_model: "", reasoning_model: "", is_enabled: false };
+        cli_engine: engine, light_model: "", reasoning_model: "", is_enabled: false };
       let reserved = false;
       const retry = width === 1440 && theme === "light";
       await page.setViewportSize({ width, height });
@@ -26,7 +28,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         if (path.endsWith("/auth/me")) json = FIXTURE_USER;
         if (path.endsWith("/system-settings")) json = { auto_enrich_enabled: false };
         if (path.endsWith("/capabilities")) json = { enabled: true, healthy: true, engines: [
-          { engine: "codex", installed: true, version: "1.2.3" },
+          { engine, installed: true, version: "1.2.3" },
         ] };
         if (path.endsWith("/llm-providers")) {
           expect(req.method()).toBe("GET");
@@ -35,7 +37,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
             ...(retry ? [{ ...pending, id: "other", name: "另一订阅", light_model: "other-fast", reasoning_model: "other-deep" }] : []),
             ...(saved ? [{ ...pending, ...saved, embedding_provider_name: "向量服务" }] : reserved ? [pending] : [])];
         }
-        if (path.endsWith("/codex-setup")) {
+        if (path.endsWith("/cli-setup")) {
+          expect(req.postDataJSON()).toEqual({ cli_engine: engine });
           expect(reserved).toBe(false);
           reserved = true;
           json = pending;
@@ -59,7 +62,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         }
         if (path.endsWith("/models")) {
           expect(confirmed).toBe(true);
-          expect(req.postDataJSON()).toEqual({ provider_type: "cli_native", cli_engine: "codex", provider_id: "native" });
+          expect(req.postDataJSON()).toEqual({ provider_type: "cli_native", cli_engine: engine, provider_id: "native" });
           requests++;
           if (revoked) {
             // 厂商拒绝凭据时，本地 CLI 的登录记录仍然存在。
@@ -89,6 +92,10 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await page.keyboard.press("ArrowDown");
       await expect(page.getByRole("option", { name: "原生 CLI 订阅直调" })).toBeFocused();
       await page.keyboard.press("Enter");
+      if (engine !== "codex") {
+        await dialog.getByRole("combobox", { name: "CLI 引擎" }).click();
+        await page.getByRole("option", { name: label, exact: true }).click();
+      }
       await expect(dialog.getByText(/已安装 · 1.2.3/)).toBeVisible();
       await expect(dialog.getByLabel("API Key", { exact: true })).toHaveCount(0);
       await expect(dialog.getByRole("textbox", { name: "轻量模型", exact: true })).toHaveCount(0);
@@ -140,7 +147,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       await save.focus();
       await page.keyboard.press("Enter");
       await expect(add).toBeFocused();
-      expect(saved).toMatchObject({ provider_type: "cli_native", cli_engine: "codex",
+      expect(saved).toMatchObject({ provider_type: "cli_native", cli_engine: engine,
         embedding_provider_id: "vectors", cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: 12 } });
       expect(saved).not.toHaveProperty("base_url");
       expect(saved).not.toHaveProperty("api_key");
@@ -158,7 +165,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(row.getByText("已登录", { exact: true })).toBeVisible();
         revoked = true;
         await edit.click();
-        await expect(dialog.getByText(/请重新登录 Codex/)).toBeVisible();
+        await expect(dialog.getByText(/请重新登录 OpenAI Codex/)).toBeVisible();
         await expect(dialog.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveCount(0);
         await dialog.getByRole("button", { name: "取消" }).click();
         await expect(row.getByText("未登录", { exact: true })).toBeVisible();
@@ -166,7 +173,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(other.getByText("已登录", { exact: true })).toBeVisible();
         await expect(other.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
         await edit.click();
-        await expect(dialog.getByText(/请重新登录 Codex/)).toBeVisible();
+        await expect(dialog.getByText(/请重新登录 OpenAI Codex/)).toBeVisible();
         const before = requests;
         await dialog.getByRole("button", { name: "网页连接登录" }).click();
         await start.click();
@@ -181,4 +188,98 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       }
     });
   }
+}
+
+for (const source of ["new", "openai_compatible", "cli_native"] as const) {
+  test("更换接入类型和放弃临时登录 · " + source, async ({ page }) => {
+    const original = { id: "original", name: "原服务", provider_type: source, cli_engine: source === "cli_native" ? "codex" : null,
+      base_url: source === "openai_compatible" ? "https://fixture.invalid/v1" : "", light_model: "old-light", reasoning_model: "old-deep", is_enabled: true };
+    const draft = { id: "draft", name: "待配置", provider_type: "cli_native", cli_engine: "agy", light_model: "", reasoning_model: "" };
+    let pending = false, authenticated = false, modelCalls = 0, cleanupCalls = 0;
+    const editing = source !== "new";
+    await page.route("**/api/v1/**", (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname;
+      if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
+      if (path.endsWith("/llm-providers")) return route.fulfill({ json: [...(editing ? [original] : []), ...(pending ? [draft] : [])] });
+      if (path.endsWith("/capabilities")) return route.fulfill({ json: { enabled: true, healthy: true, engines: [] } });
+      if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
+      if (path.endsWith("/cli-setup")) {
+        expect(editing).toBe(false); pending = true;
+        return route.fulfill({ json: draft });
+      }
+      if (path.endsWith("/staging")) {
+        expect(editing).toBe(true);
+        expect(req.postDataJSON()).toEqual({ cli_engine: "agy" });
+        return route.fulfill({ json: { staging_id: "temp", provider_id: original.id, cli_engine: "agy" } });
+      }
+      if (path.endsWith("/cli-auth/status")) {
+        const live = editing && !url.searchParams.has("staging_id");
+        return route.fulfill({ json: { authenticated: live || authenticated, installed: true } });
+      }
+      if (path.endsWith("/models")) {
+        const body = req.postDataJSON();
+        if (body.cli_engine === "agy") {
+          expect(authenticated).toBe(true);
+          expect(body.provider_id).toBe(editing ? original.id : draft.id);
+          expect(body.staging_id).toBe(editing ? "temp" : undefined);
+          modelCalls++;
+        }
+        return route.fulfill({ json: { models: ["account-model"] } });
+      }
+      if (path.endsWith("/sessions") || path.includes("/sessions/")) {
+        expect(url.searchParams.get("staging_id")).toBe(editing ? "temp" : null);
+        if (path.endsWith("/events")) {
+          authenticated = true;
+          return route.fulfill({ contentType: "text/event-stream", body: 'event: status\ndata: {"status":"authenticated"}\n\n' });
+        }
+        return route.fulfill({ json: { session_id: "session" } });
+      }
+      if (req.method() === "DELETE") {
+        expect(path.endsWith(editing ? "/original/cli-auth/staging/temp" : "/draft")).toBe(true);
+        if (!cleanupCalls++) return route.fulfill({ status: 502, json: { error: { message: "清理失败，请重试。" } } });
+        pending = false;
+        return route.fulfill({ status: 204 });
+      }
+      expect(req.method()).toBe("GET");
+      return route.fulfill({ json: [] });
+    });
+    await page.goto("/admin?tab=llm-providers");
+    await page.getByRole("button", { name: editing ? "编辑 原服务" : "新建模型服务" }).click();
+    const editor = page.getByRole("dialog", { name: editing ? "编辑模型服务" : "新建模型服务" });
+    if (source !== "cli_native") {
+      await editor.getByRole("combobox", { name: "接入类型" }).click();
+      await page.getByRole("option", { name: "原生 CLI 订阅直调" }).click();
+    }
+    const engines = editor.getByRole("combobox", { name: "CLI 引擎" });
+    await engines.click();
+    await page.getByRole("option", { name: "Google Antigravity (agy)" }).click();
+    await expect(editor.getByRole("button", { name: "保存模型服务" })).toHaveCount(0);
+    await editor.getByRole("button", { name: "网页连接登录" }).click();
+    expect(modelCalls).toBe(0);
+    await page.getByRole("button", { name: "开始登录" }).click();
+    await expect(editor.getByRole("button", { name: "刷新模型列表" })).toBeVisible();
+    expect(modelCalls).toBe(1);
+    const changeBack = async () => {
+      if (source === "cli_native") {
+        await engines.click();
+        await page.getByRole("option", { name: "OpenAI Codex" }).click();
+      } else {
+        await editor.getByRole("combobox", { name: "接入类型" }).click();
+        await page.getByRole("option", { name: "OpenAI 兼容 HTTP" }).click();
+      }
+    };
+    await changeBack();
+    await expect(editor.getByText("清理失败，请重试。")).toBeVisible();
+    await expect(engines).toHaveText(/Antigravity/);
+    if (source === "openai_compatible") {
+      await editor.getByRole("button", { name: "取消" }).click();
+      await page.getByRole("button", { name: "放弃修改" }).click();
+      await page.getByRole("button", { name: "编辑 原服务" }).click();
+    } else await changeBack();
+    const light = editor.getByRole(source === "cli_native" ? "combobox" : "textbox", { name: "轻量模型", exact: true });
+    await expect(light).toHaveValue(editing ? "old-light" : "");
+    expect(cleanupCalls).toBe(2);
+  });
 }

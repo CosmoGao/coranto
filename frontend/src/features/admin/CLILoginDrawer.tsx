@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { cliAuthStatusKey, type CLIAuthStatus, type LLMProvider, type LLMProviderProbe } from "../../api/ai";
+import { CLI_ENGINE_LABELS, cliAuthStatusKey, type CLIEngine, type CLIAuthStatus, type LLMProvider, type LLMProviderProbe } from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { Field, Input, Select } from "../../components/ui/Fields";
@@ -15,11 +15,11 @@ const STATUS: Record<string, string> = {
 type Prompt = { url?: string; device_code?: string };
 type Probe = { busy?: boolean; error?: string; result?: LLMProviderProbe };
 
-export function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, test, probe }: {
-  provider: LLMProvider; path: string; close: () => void; focusOnClose: () => HTMLElement | null;
+export function CLILoginDrawer({ engine, providerName, stagingId, path, close, focusOnClose, refresh, test, probe }: {
+  engine: CLIEngine; providerName: string; stagingId?: string; path: string; close: () => void; focusOnClose: () => HTMLElement | null;
   refresh: () => void; test?: () => void; probe?: Probe;
 }) {
-  const engine = provider.cli_engine;
+  const query = stagingId ? "?staging_id=" + encodeURIComponent(stagingId) : "";
   const [mode, setMode] = useState(engine === "agy" ? "authorization_code" : engine === "codebuddy" ? "callback" : "device");
   const [session, setSession] = useState("");
   const [status, setStatus] = useState("");
@@ -45,7 +45,7 @@ export function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, t
 
   useEffect(() => {
     if (!session) return;
-    const stream = new EventSource("/api/v1" + session + "/events");
+    const stream = new EventSource("/api/v1" + session + "/events" + query);
     const timer = window.setTimeout(() => {
       stream.close(); setStatus("expired"); setPrompt({}); setValue(""); setCallback(""); onRefresh.current();
     }, 901_000);
@@ -68,29 +68,29 @@ export function CLILoginDrawer({ provider, path, close, focusOnClose, refresh, t
     };
     stream.onopen = () => setNotice("");
     return () => { stream.close(); window.clearTimeout(timer); };
-  }, [session]);
+  }, [session, query]);
 
   async function start() {
     setBusy(true); setError(""); setNotice(""); setLines([]); setPrompt({});
     try {
-      const data = await api<{ session_id: string }>(path + "/sessions", { method: "POST", body: { mode } });
+      const data = await api<{ session_id: string }>(path + "/sessions" + query, { method: "POST", body: { mode } });
       const resource = path + "/sessions/" + data.session_id;
-      if (!mounted.current) { await api(resource, { method: "DELETE" }); return; }
-      current.current = resource; setSession(resource); setStatus("active");
+      if (!mounted.current) { await api(resource + query, { method: "DELETE" }); return; }
+      current.current = resource + query; setSession(resource); setStatus("active");
     } catch (e) { setError(errorMessage(e)); onRefresh.current(); }
     finally { setBusy(false); }
   }
   async function send(action: string, body: object) {
     setBusy(true); setError(""); setNotice("");
     try {
-      const result = await api<{ status_code?: number }>(session + "/" + action, { method: "POST", body });
+      const result = await api<{ status_code?: number }>(session + "/" + action + query, { method: "POST", body });
       if (action === "callback") { setCallback(""); setNotice("回调已送达 · HTTP " + result.status_code); }
       else setValue("");
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
 
-  return <Drawer open title="网页连接登录" description={provider.name + " · " + engine} focusOnClose={focusOnClose}
+  return <Drawer open title="网页连接登录" description={providerName + " · " + CLI_ENGINE_LABELS[engine]} focusOnClose={focusOnClose}
     onOpenChange={(open) => { if (!open) close(); }}>
     <div className="overlay-body form-fields">
       {engine === "grok_build" && !active && <Field label="登录方式">{(attrs) =>
@@ -145,7 +145,7 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
 }) {
   const path = "/admin/llm-providers/" + provider.id + "/cli-auth";
   const client = useQueryClient();
-  const queryKey = cliAuthStatusKey(userId, provider);
+  const queryKey = cliAuthStatusKey(userId, provider.id, provider.cli_engine);
   const status = useQuery({ queryKey, enabled: !offline, queryFn: ({ signal }) => api<CLIAuthStatus>(path + "/status", { signal }), retry: false });
   const [dialog, setDialog] = useState<"login" | "logout" | null>(null);
   const focusTarget = useRef<HTMLButtonElement>(null);
@@ -175,7 +175,7 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
         onClick={(e) => { focusTarget.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
       {(status.isError || offline) && <Button variant="ghost" size="compact" onClick={() => offline ? refreshRunner() : void status.refetch()}>重新检测</Button>}
     </div>
-    {dialog === "login" && <CLILoginDrawer provider={provider} path={path} test={test} probe={probe}
+    {dialog === "login" && provider.cli_engine && <CLILoginDrawer engine={provider.cli_engine} providerName={provider.name} path={path} test={test} probe={probe}
       close={() => setDialog(null)} focusOnClose={focusOnClose}
       refresh={() => void status.refetch()} />}
     {dialog === "logout" && <Dialog open title="注销凭据？" description={"将清除「" + provider.name + "」的登录凭据。再次调用模型前需要重新登录。"}
