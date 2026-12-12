@@ -4,11 +4,49 @@
 
 ## 未发布 [Unreleased]
 
-- 管理员可在 LLM Provider 配置中检查和升级四款原生 CLI。镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。
+## [v0.4.0](https://github.com/CosmoGao/coranto/releases/tag/v0.4.0) - 2026-12-12
 
-- Codex、agy、CodeBuddy 和 Grok Build 新建服务统一先登录再选模。目录按服务账号获取，凭据失效时可重新授权；暂时无法读取目录时可刷新或手填模型 ID。新建途中更换接入方式会清理旧草稿。
-- 已有服务可临时登录另一款 CLI 并选模。取消后原账号继续可用，保存失败可恢复原凭据。切回 HTTP 或更换引擎后，后台在确认配置已提交后注销旧账号，清理中断会自动重试。
-- 待配置 CLI 服务首次保存时会重新查询账号目录。选模后授权失效的服务保持停用，可在原表单重新登录。上游暂时不可用时可保留填写内容，稍后重试保存。
+### 原生 CLI 的配置与更新
+
+- 新建 Codex、agy、CodeBuddy 或 Grok Build 服务时，先完成所选引擎的登录，再读取该账号的模型目录。刷新目录会保留已填字段，也可手填模型 ID。新建时切换引擎会清理旧草稿。编辑已有服务时，可以临时登录目标引擎并选模，取消后原服务继续可用。保存时交接凭据，提交成功后清理旧凭据，清理中断由 Worker 重试。[登录与选模 #47](https://github.com/CosmoGao/coranto/pull/47)
+- 管理员可在「LLM Provider 配置 → 原生 CLI 运行环境」查看版本、检查更新、升级与重试。Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线升级使用既有 `cli_homes` 卷的 `.cli-runtime/` 目录，Runner 继续以非 root 用户运行，根文件系统只读。[CLI 运行环境 #48](https://github.com/CosmoGao/coranto/pull/48)
+- 待配置服务首次保存前会再次查询账号目录。授权已失效时，服务保持停用，管理员可在原表单重登。目录暂时不可用时，保留填写内容供重试。[保存前授权检查 #49](https://github.com/CosmoGao/coranto/pull/49)
+
+### 从 v0.3.1 升级与回退
+
+首次部署可按快速启动生成数据库密码、应用密钥，并固定 `CORANTO_VERSION=v0.4.0`。原生 CLI 另需启用 `cli` profile、配置内部 Runner 地址及共享密钥。[部署说明](https://github.com/CosmoGao/coranto/blob/v0.4.0/README.md#快速启动ghcr-预构建镜像)
+
+1. 记录现用 v0.3.1 镜像摘要。暂停写入，等待在途任务完成。按同一恢复点校验 PostgreSQL 逻辑备份及 PostgreSQL、Redis 数据卷备份，加密保存原配置和密钥。已启用 CLI 时同时停止 Runner，备份整个 `cli_homes` 卷，保留所有权和权限。
+2. 沿用原 Compose 项目、端口、卷、profile 和密钥，将 Backend、Worker、Web、Sandbox 及启用的 Runner 固定到本版镜像。使用版本变量时设为 `CORANTO_VERSION=v0.4.0`。纯 HTTP 执行 `docker compose up -d --wait`，启用 CLI 时执行 `docker compose --profile cli up -d --wait`。Portainer 用户在原 Stack 中更新引用并重新部署。
+3. 确认 `/api/v1/version` 返回 `v0.4.0 / 3b23616`，检查 `/api/v1/healthz`、`/api/v1/readyz`、Worker 和既有数据。数据库沿用 `0019_cli_native_providers`，可用 `docker compose exec backend alembic current` 核对。启用 CLI 时检查登录、选模及运行环境卡片。真实订阅授权、付费推理和重建 Runner 后的登录态复用，待生产授权账号逐款实测。
+4. 如需回退，停止新版 Stack（含启用的 Runner）并保留新版卷。从升级前的同一恢复点恢复 PostgreSQL、Redis 和启用的 `cli_homes` 到空卷，以原配置、密钥、profile 和 v0.3.1 固定镜像启动。恢复后的数据截至备份时点。[v0.3.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.3.1)
+
+### 发布核验与固定镜像
+
+注释标签 `v0.4.0` 指向 `3b23616d984a6eb81879ce05c7bce5c3dc4131a8`。主干和标签 CI 的七项门禁与 `publish` 均通过。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/48956663471) · [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/48957709186)
+
+发布核验时，每张镜像的 `v0.4.0`、`0.4` 和 `latest` 指向同一多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.4.0@sha256:49946419ac09a650012759c08040dd13a4c7e76b8bc1e74d6c3e1d1f1d70213d`
+- `ghcr.io/cosmogao/coranto-web:v0.4.0@sha256:f6495e646251aa4c9fc951d6caa103206ecb7818e775d7433fac9f03cdfd9a0b`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.4.0@sha256:d557b8442e6a7ad952625401d9741e04e6de79405d81d83ba1691bce43be1901`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.4.0@sha256:a2d69135b1e30f5362cda5fb2cffa4a274dea24f80545c138b549f6c912a246d`
+
+<details>
+<summary>各平台 manifest 摘要与拉取结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:eb0a95604011aa8c01d72bb1974b05be0f55f324e38732ab1716c5bac1c1f991` | `sha256:4f55cf2a2932213dc7d1fbc0f1c49758c122bc26274c03b7c1fc99496f992f45` |
+| web | `sha256:139d3659e439b52e854b90bb6aaee1d3ce66a463f51a101eaa8e09ba7a1c2c64` | `sha256:18b31857d26cad9cfa499a37b8d7f64697cf871190102e3a7297c879185f1038` |
+| sandbox | `sha256:118f3e03dd072cbda9eff03dd249b18e90893874e035e5389d131ec32d0c4017` | `sha256:83e5026499b1987776e35bc97cb5862e4ce5dc0da73672d13609b6b281fd91a9` |
+| cli-runner | `sha256:be7a45aba144d8b821e8415649b0d92f2b3e1ab89b92a57921135b7ec0e97270` | `sha256:90fe0c5f028f999724fd1a1d50f2fd0b72e1d616691a5572695a16a8cb1084bd` |
+
+八份平台配置的 OCI 标签均标注来源 `https://github.com/CosmoGao/coranto`、版本 `v0.4.0`、上述完整提交及许可证 `Apache-2.0`。使用空 Docker 凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+</details>
+
+自 v0.3.1 起的提交还包含上一版的发布文档。[发布文档 #46](https://github.com/CosmoGao/coranto/pull/46) · [完整变更](https://github.com/CosmoGao/coranto/compare/v0.3.1...v0.4.0)
 
 ## [v0.3.1](https://github.com/CosmoGao/coranto/releases/tag/v0.3.1) - 2026-12-12
 

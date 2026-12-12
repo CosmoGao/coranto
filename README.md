@@ -108,6 +108,8 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在同页「原生 CLI 运行环境」点击「检查更新」可查看四款程序的当前版本和官方稳定版。「升级 CLI」会在后台下载、校验并切换程序，随后刷新服务卡片。原账号凭据继续保存在服务专属目录，升级失败可直接重试。
 
+v0.4.0 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。从 v0.3.1 升级时沿用数据库 revision `0019_cli_native_providers`。[v0.4.0 固定镜像与升级、回退步骤](https://github.com/CosmoGao/coranto/releases/tag/v0.4.0)
+
 删除原生 CLI 服务时，Runner 先结束登录会话并清理本地凭据。清理失败可从同一卡片重试，历史用量仍可在管理页查看。
 
 上线前，请使用实际订阅账号逐款验证网页登录、一次付费推理，以及重建 Runner 后的登录态复用。
