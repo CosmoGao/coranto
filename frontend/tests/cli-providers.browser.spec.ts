@@ -190,10 +190,15 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
   }
 }
 
-for (const source of ["new", "openai_compatible", "cli_native"] as const) {
-  test("更换接入类型和放弃临时登录 · " + source, async ({ page }) => {
+for (const [source, save] of [
+  ["new", false], ["openai_compatible", false], ["cli_native", false],
+  ["openai_compatible", true], ["cli_native", true],
+] as const) {
+  test((save ? "保存新登录并切回 HTTP · " : "更换接入类型和放弃临时登录 · ") + source, async ({ page }) => {
     const original = { id: "original", name: "原服务", provider_type: source, cli_engine: source === "cli_native" ? "codex" : null,
       base_url: source === "openai_compatible" ? "https://fixture.invalid/v1" : "", light_model: "old-light", reasoning_model: "old-deep", is_enabled: true };
+    let stored = { ...original };
+    let patches = 0;
     const draft = { id: "draft", name: "待配置", provider_type: "cli_native", cli_engine: "agy", light_model: "", reasoning_model: "" };
     let pending = false, authenticated = false, modelCalls = 0, cleanupCalls = 0;
     const editing = source !== "new";
@@ -202,7 +207,7 @@ for (const source of ["new", "openai_compatible", "cli_native"] as const) {
       const url = new URL(req.url());
       const path = url.pathname;
       if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
-      if (path.endsWith("/llm-providers")) return route.fulfill({ json: [...(editing ? [original] : []), ...(pending ? [draft] : [])] });
+      if (path.endsWith("/llm-providers")) return route.fulfill({ json: [...(editing ? [stored] : []), ...(pending ? [draft] : [])] });
       if (path.endsWith("/capabilities")) return route.fulfill({ json: { enabled: true, healthy: true, engines: [] } });
       if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
       if (path.endsWith("/cli-setup")) {
@@ -220,7 +225,7 @@ for (const source of ["new", "openai_compatible", "cli_native"] as const) {
       }
       if (path.endsWith("/models")) {
         const body = req.postDataJSON();
-        if (body.cli_engine === "agy") {
+        if (body.cli_engine === "agy" && !patches) {
           expect(authenticated).toBe(true);
           expect(body.provider_id).toBe(editing ? original.id : draft.id);
           expect(body.staging_id).toBe(editing ? "temp" : undefined);
@@ -235,6 +240,21 @@ for (const source of ["new", "openai_compatible", "cli_native"] as const) {
           return route.fulfill({ contentType: "text/event-stream", body: 'event: status\ndata: {"status":"authenticated"}\n\n' });
         }
         return route.fulfill({ json: { session_id: "session" } });
+      }
+      if (req.method() === "PATCH") {
+        expect(path.endsWith("/original")).toBe(true);
+        const body = req.postDataJSON();
+        if (!patches++) {
+          expect(body).toMatchObject({ cli_staging_id: "temp", cli_engine: "agy", light_model: "account-model" });
+          expect(authenticated).toBe(true);
+        } else {
+          expect(body.provider_type).toBe("openai_compatible");
+          expect(body).not.toHaveProperty("cli_staging_id");
+        }
+        stored = { ...stored, ...body, cli_engine: body.cli_engine ?? null, base_url: body.base_url ?? "" };
+        if (source === "cli_native" && patches === 2) return route.fulfill({ status: 502,
+          json: { error: { code: "CLI_HANDOFF_PENDING", message: "模型服务配置已保存，凭据清理待重试。" } } });
+        return route.fulfill({ json: stored });
       }
       if (req.method() === "DELETE") {
         expect(path.endsWith(editing ? "/original/cli-auth/staging/temp" : "/draft")).toBe(true);
@@ -261,6 +281,27 @@ for (const source of ["new", "openai_compatible", "cli_native"] as const) {
     await page.getByRole("button", { name: "开始登录" }).click();
     await expect(editor.getByRole("button", { name: "刷新模型列表" })).toBeVisible();
     expect(modelCalls).toBe(1);
+    if (save) {
+      for (const tier of ["轻量", "推理"]) {
+        await editor.getByRole("button", { name: "显示" + tier + "模型候选" }).click();
+        await editor.getByRole("option", { name: "account-model", exact: true }).click();
+      }
+      await editor.getByRole("button", { name: "保存模型服务" }).click();
+      const row = page.getByRole("listitem").filter({ hasText: "原服务" });
+      await expect(row.getByText("原生 CLI · agy")).toBeVisible();
+      await expect(row.getByText("已登录", { exact: true })).toBeVisible();
+      await row.getByRole("button", { name: "编辑 原服务" }).click();
+      await expect(editor.getByRole("combobox", { name: "轻量模型", exact: true })).toHaveValue("account-model");
+      await editor.getByRole("combobox", { name: "接入类型" }).click();
+      await page.getByRole("option", { name: "OpenAI 兼容 HTTP" }).click();
+      await editor.getByRole("textbox", { name: "API Base URL" }).fill("https://after.fixture.example/v1");
+      for (const tier of ["轻量", "推理"]) await editor.getByRole("textbox", { name: tier + "模型", exact: true }).fill("http-model");
+      await editor.getByRole("button", { name: "保存模型服务" }).click();
+      await expect(row.getByText("https://after.fixture.example/v1")).toBeVisible();
+      expect(patches).toBe(2);
+      expect(cleanupCalls).toBe(0);
+      return;
+    }
     const changeBack = async () => {
       if (source === "cli_native") {
         await engines.click();
@@ -277,6 +318,13 @@ for (const source of ["new", "openai_compatible", "cli_native"] as const) {
       await editor.getByRole("button", { name: "取消" }).click();
       await page.getByRole("button", { name: "放弃修改" }).click();
       await page.getByRole("button", { name: "编辑 原服务" }).click();
+    } else if (source === "new") {
+      await engines.click();
+      await page.getByRole("option", { name: "xAI Grok Build" }).click();
+      await expect(engines).toHaveText(/Grok Build/);
+      await expect(editor.getByRole("button", { name: "保存模型服务" })).toHaveCount(0);
+      expect(pending).toBe(false);
+      await changeBack();
     } else await changeBack();
     const light = editor.getByRole(source === "cli_native" ? "combobox" : "textbox", { name: "轻量模型", exact: true });
     await expect(light).toHaveValue(editing ? "old-light" : "");

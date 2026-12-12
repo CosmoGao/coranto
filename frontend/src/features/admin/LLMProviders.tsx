@@ -71,7 +71,7 @@ function pendingSetup(provider?: LLMProvider) {
 }
 
 function ProviderEditor({ provider, providers, runner, userId, close, saved, focusOnClose }: {
-  provider?: LLMProvider; providers: LLMProvider[]; runner?: RunnerCapabilities; userId: string; close: () => void; saved: () => void;
+  provider?: LLMProvider; providers: LLMProvider[]; runner?: RunnerCapabilities; userId: string; close: () => void; saved: (message: string) => void;
   focusOnClose: () => HTMLElement | null;
 }) {
   const [initial] = useState(() => ({
@@ -320,15 +320,24 @@ function ProviderEditor({ provider, providers, runner, userId, close, saved, foc
             ? settings.reasoning_reasoning_effort ?? "medium" : null,
         },
       });
-      if (provider) void client.invalidateQueries({ queryKey: ["admin", "cli-auth", userId, provider.id] });
-      saved();
     } catch (failure) {
+      if (failure instanceof ApiError && failure.code === "CLI_HANDOFF_PENDING") {
+        finishSave(errorMessage(failure));
+        return;
+      }
       await handleAuthError(failure);
       setError(errorMessage(failure));
       if (failure instanceof ApiError) setFields(failure.fields);
+      return;
     } finally {
       setBusy(false);
     }
+    finishSave("模型服务已保存");
+  }
+
+  function finishSave(message: string) {
+    if (provider) void client.invalidateQueries({ queryKey: ["admin", "cli-auth", userId, provider.id] });
+    saved(message);
   }
 
   return <>
@@ -615,7 +624,7 @@ export function LLMProviders({ userId }: { userId: string }) {
       </ul>}
     </Card>
     {operation?.kind === "edit" && <ProviderEditor providers={list.data ?? []} runner={runner.data} provider={operation.provider} userId={userId} close={() => setOperation(null)}
-      saved={() => saved("模型服务已保存")} focusOnClose={() => opener.current} />}
+      saved={saved} focusOnClose={() => opener.current} />}
     {operation?.kind === "delete" && <Dialog open onOpenChange={(open) => { if (!open && !removing) setOperation(null); }}
       title="删除模型服务" description={`删除「${operation.provider.name}」后将无法调用它，已有的用量记录会保留。`}
       focusOnOpen={() => cancel.current} focusOnClose={() => opener.current?.isConnected ? opener.current : add.current}>

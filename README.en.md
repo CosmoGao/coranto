@@ -104,7 +104,9 @@ Set an optional embedding model on the default provider to enable related covera
 3. After sign-in, select the light and reasoning models from the account catalog, enter a name, save, and test the light model. If the catalog is temporarily unavailable, refresh or enter model IDs manually. CodeBuddy may list built-in site models when its configuration service is offline. Sign in again if the vendor rejects the credentials. Any CLI provider can bind a separate HTTP embedding provider with 1536-dimensional output.
 4. To generate summaries on demand, turn off automatic AI enrichment on the same admin page. Enable individual sources to keep them on the automatic list. Readers can open other new articles immediately and generate a summary from the article detail using their own quota.
 
-When you delete a native CLI provider or switch it to HTTP on its card, the runner first ends its sign-in sessions and clears its local credentials. If the runner is offline or cleanup fails, the original CLI configuration stays on the admin page. Resolve the error and retry from the same card. Historical usage remains available.
+When editing an existing provider, sign in to the new CLI and select its models in an isolated directory. Cancel to keep using the original account and configuration. On save, the runner pauses credential access for that provider and keeps its old directory. It signs out the old account and removes the backup once the database confirms the change. Switching to HTTP follows the same sequence. If cleanup is interrupted, the form reports that the configuration was saved and a worker retries cleanup.
+
+Deleting a CLI provider ends its sign-in sessions and clears its local credentials before removing the provider. Retry a failed deletion from the same card. Historical usage remains available.
 
 Before rollout, use a real subscription for each CLI to verify browser sign-in, a paid inference request and reuse of the saved login after recreating the runner.
 

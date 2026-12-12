@@ -26,7 +26,7 @@
 - 除健康探针外，核心服务通过 `X-CLI-Runner-Token` 传递 `CORANTO_CLI_RUNNER_TOKEN`，runner 以 `hmac.compare_digest` 校验。客户端禁用环境代理和重定向，限制响应体大小。runner 仅接受注册的引擎、校验后的 UUID、类型化参数。
 - 每个 Provider 使用独立的 `/data/cli-homes/<UUID>`（0700）。每次调用在新建的空目录 `/tmp/coranto-run-<uuid7>`（0700）运行。stdio、模型文件和 schema 由适配器管理。子进程使用 argv、`shell=False`、`start_new_session=True`。超时、取消或异常时使用 `os.killpg(..., SIGKILL)`，等待回收，finally 清理工作目录。
 - 从空环境构造 PATH、隔离的 HOME/XDG 目录、TMPDIR、LANG/LC_ALL、TZ、TERM、NO_COLOR、CI 及适配器专属变量。共享 Token、DBUS、DISPLAY 和宿主环境不向子进程透传。源正文仅作为数据输入，执行时禁用可用的工具、插件与多轮代理能力。HOME 的按配置分目录用于凭据管理，工具执行能力必须另行约束。
-- 注册表 `ADAPTER_REGISTRY[cli_engine]` 负责准备 HOME、探测二进制版本/登录态、列模型、组装推理及登录 argv、解析结构化结果/增量/usage、注销。后端只依赖 capabilities、status、models、execute、stream、logout 契约。安装缺失、未登录、繁忙、超时和结构化解析失败分别返回可处理的错误。
+- 注册表 `ADAPTER_REGISTRY[cli_engine]` 负责准备 HOME、探测二进制版本/登录态、列模型、组装推理及登录 argv、解析结构化结果/增量/usage、注销。后端通过内部 API 查询能力和登录态、获取目录、执行推理、注销和交接凭据。安装缺失、未登录、繁忙、超时和结构化解析失败分别返回可处理的错误。
 
 ### 架构师实机核验矩阵
 
@@ -49,6 +49,10 @@
 | Grok Build 1.0.106 | `grok models` 会复用新鲜缓存；轮转旧文件后只读取本次写出的 `.grok/models_cache.json`。 | 401 和网络中断均可能退出 0 并输出内置清单。Runner 只在临时目录检查诊断，复原旧缓存，向调用者返回错误码。 |
 
 新建调用 `POST /admin/llm-providers/cli-setup`，旧入口 `codex-setup` 仍可使用。修改已有服务时，临时登录由管理员会话发起，Redis 将临时 ID 绑定到服务和目标引擎一小时。登录事件、状态、目录均在隔离的 `.staging/<UUID>` 下处理。放弃修改会清理临时目录及会话，业务推理始终使用正式服务目录。创建与清理临时会话时顺带回收超过两小时且未使用的临时目录。
+
+保存 `HTTP → CLI` 或更换 CLI 引擎时，后端先持有单服务事务锁，复核名称、向量绑定和临时 ID 的归属。Runner 独占新旧两个目录，复核目标登录态并关闭相关登录会话。在凭据卷的 `.handoffs/<provider_id>.json` 持久化交接编号后，将旧目录改名为 `.handoffs/<交接编号>.old`，再将新目录移到原服务路径。切回 HTTP 只移动旧目录。交接期间 Runner 暂停对这两个目录的访问。现有服务沿用原 UUID 路径。
+
+后端在全局配置锁内复核默认项和向量绑定，把配置与带交接编号的回执写入同一 PostgreSQL 事务。提交失败时，将目标目录还回 staging，并恢复旧目录。提交应答丢失时，按单服务锁读取回执决定恢复方向。确认提交后只在该编号的备份中执行旧引擎的注销与清理，随后清除 Redis 临时绑定。Worker 每分钟对照卷上记录和未完成回执重试，数据库不可用时保留备份。回执复用现有 `system_settings` 表，重复提交同一临时 ID 可确认保存结果。
 
 ```text
 codex exec --model <m> --sandbox read-only --skip-git-repo-check --ephemeral --color never --json [--output-schema <schema.json>] [-o <last_msg.txt>] -C <run_dir> -c cli_auth_credentials_store="file" -c approval_policy="never" [-c model_reasoning_effort=<e>] -
