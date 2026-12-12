@@ -2,6 +2,66 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { FIXTURE_USER } from "./fixtures/drift";
 
+for (const scenario of ["在另一个标签页升级", "升级请求已受理但响应中断"]) {
+  test(`${scenario}后检查一次更新即可同步服务版本`, async ({ page, context }) => {
+    const initial = "0.175.0";
+    const target = "0.177.3";
+    let version = initial;
+    let capabilityReads = 0;
+    await context.route("**/api/v1/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
+      if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
+      if (path.endsWith("/capabilities")) {
+        if (route.request().frame().page() === page) capabilityReads++;
+        return route.fulfill({ json: { enabled: true, healthy: true, engines: [{ engine: "codex", installed: true, version }] } });
+      }
+      if (path.endsWith("/codex/upgrade")) {
+        version = target;
+        if (scenario === "升级请求已受理但响应中断") return route.abort("connectionreset");
+        return route.fulfill({ status: 202, json: { status: "running", target_version: target } });
+      }
+      if (path.endsWith("/updates") || path.endsWith("/upgrades")) {
+        return route.fulfill({ json: { healthy: true, engines: [{
+          engine: "codex", current_version: version, target_version: target, update_available: version !== target,
+          upgrade: { status: version === target ? "succeeded" : "idle", previous_version: initial, current_version: version },
+        }] } });
+      }
+      if (path.endsWith("/llm-providers")) return route.fulfill({ json: [{ id: "saved", name: "已有服务",
+        provider_type: "cli_native", cli_engine: "codex", light_model: "light", reasoning_model: "deep", is_enabled: true }] });
+      if (path.endsWith("/cli-auth/status")) return route.fulfill({ json: { installed: true, authenticated: true, version } });
+      return route.fulfill({ json: [] });
+    });
+
+    const url = "/admin?tab=llm-providers";
+    const upgrade = { name: "升级 CLI（OpenAI Codex）" };
+    await page.goto(url);
+    const card = page.getByRole("region", { name: "原生 CLI 运行环境" });
+    await expect(card).toContainText("可升级");
+    await expect(page.getByText(`codex ${initial}`, { exact: true })).toBeVisible();
+    if (scenario === "在另一个标签页升级") {
+      const other = await context.newPage();
+      await other.goto(url);
+      await other.getByRole("button", upgrade).click();
+      await expect(other.getByRole("region", { name: "原生 CLI 运行环境" })).toContainText("升级成功");
+      await expect(other.getByText(`codex ${target}`, { exact: true })).toBeVisible();
+    } else {
+      const interrupted = page.waitForEvent("requestfailed", req => req.url().endsWith("/codex/upgrade"));
+      await card.getByRole("button", upgrade).click();
+      await interrupted;
+      await expect(card.getByRole("alert")).toBeVisible();
+    }
+
+    await expect(page.getByText(`codex ${initial}`, { exact: true })).toBeVisible();
+    const readsBeforeRefresh = capabilityReads;
+    await card.getByRole("button", { name: "检查更新" }).click();
+    await expect(card).toContainText(`已从 ${initial} 升级至 ${target}`);
+    await expect(page.getByText(`codex ${target}`, { exact: true })).toBeVisible();
+    await expect(card.getByRole("alert")).toHaveCount(0);
+    await expect.poll(() => capabilityReads).toBeGreaterThan(readsBeforeRefresh);
+  });
+}
+
 for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 720]]) {
   for (const theme of ["light", "dark"] as const) {
     test(`运行环境升级 · ${width} × ${height} · ${theme}`, async ({ page }, info) => {

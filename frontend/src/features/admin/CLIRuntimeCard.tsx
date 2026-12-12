@@ -37,6 +37,7 @@ function RuntimeRow({ row, onStart }: { row: CLIUpdateRow; onStart: (job: CLIUpg
   const result = outcome(row);
   const retry = row.upgrade.status === "failed";
   const start = useMutation({
+    mutationKey: ["admin", "cli-upgrade", row.engine, row.current_version],
     mutationFn: () => api<CLIUpgrade>(`${base}/engines/${row.engine}/upgrade`, { method: "POST" }),
     onSuccess: onStart,
   });
@@ -57,40 +58,45 @@ export function CLIRuntimeCard({ userId }: { userId: string }) {
   const notify = useToast();
   const key = ["admin", "cli-updates", userId] as const;
   const force = useRef(false);
+  function syncServices(previous: CLIUpdates | undefined, report: CLIUpdates) {
+    if (!report.healthy || !previous) return;
+    const priorEngines = new Map(previous.engines?.map(row => [row.engine, row]));
+    const completed = report.engines.filter(row => row.upgrade.status === "succeeded"
+      && priorEngines.get(row.engine)?.upgrade.status === "running");
+    if (completed.length) {
+      notify(completed.map(row => `${CLI_ENGINE_LABELS[row.engine]} 已升级至 ${row.current_version}`).join("；"));
+    }
+    const versionChanged = report.engines.some(row => row.current_version !== priorEngines.get(row.engine)?.current_version);
+    if (versionChanged || completed.length) {
+      void client.invalidateQueries({ queryKey: ["admin", "cli-runner", userId] });
+      void client.invalidateQueries({ queryKey: ["admin", "cli-auth", userId] });
+    }
+  }
   const query = useQuery<CLIUpdates>({
     queryKey: key, retry: false,
     refetchInterval: ({ state }) => state.data?.engines?.some(row => row.upgrade.status === "running") ? 1500 : false,
     queryFn: async ({ signal }): Promise<CLIUpdates> => {
-      const previous = client.getQueryData<CLIUpdates>(key);
-      const running = previous?.engines?.filter(row => row.upgrade.status === "running");
+      let previous = client.getQueryData<CLIUpdates>(key);
       const refresh = force.current;
       force.current = false;
-      const updates = () => api<CLIUpdates>(base + "/updates" + (refresh ? "?refresh=true" : ""), { signal });
-      if (!running?.length || !previous) return updates();
-
-      let report: CLIUpdates;
-      if (refresh) {
-        report = await updates();
-      } else {
+      if (!refresh && previous?.engines?.some(row => row.upgrade.status === "running")) {
         const local = await api<CLIUpdates>(base + "/upgrades", { signal });
         if (!local.healthy) throw new Error("offline");
-        const engines = previous.engines.map(row => {
-          const next = local.engines.find(item => item.engine === row.engine);
-          if (!next) return row;
-          return { ...row, current_version: next.current_version, upgrade: next.upgrade,
-            update_available: row.update_available && next.current_version !== row.target_version };
-        });
-        report = { ...previous, engines };
+        syncServices(previous, local);
+        if (local.engines.some(row => row.upgrade.status === "running")) {
+          const engines = previous.engines.map(row => {
+            const next = local.engines.find(item => item.engine === row.engine);
+            if (!next) return row;
+            return { ...row, current_version: next.current_version, upgrade: next.upgrade,
+              update_available: row.update_available && next.current_version !== row.target_version };
+          });
+          return { ...previous, engines };
+        }
+        previous = local;
       }
-      const completed = report.engines.filter(row => row.upgrade.status === "succeeded"
-        && running.some(old => old.engine === row.engine));
-      if (completed.length) {
-        notify(completed.map(row => `${CLI_ENGINE_LABELS[row.engine]} 已升级至 ${row.current_version}`).join("；"));
-        void client.invalidateQueries({ queryKey: ["admin", "cli-runner", userId] });
-        void client.invalidateQueries({ queryKey: ["admin", "cli-auth", userId] });
-      }
-      if (refresh || report.engines.some(row => row.upgrade.status === "running")) return report;
-      return updates();
+      const report = await api<CLIUpdates>(base + "/updates" + (refresh ? "?refresh=true" : ""), { signal });
+      syncServices(previous, report);
+      return report;
     },
   });
   const offline = query.isError || query.data?.healthy === false;
