@@ -24,6 +24,7 @@ from app.executor import (
     is_authenticated,
     workspace,
 )
+from app.handoffs import router as handoff_router
 from app.output import RunnerError
 
 
@@ -182,4 +183,5 @@ async def stream(provider_id: UUID, body: Execute, request: Request):
 
 
 router.include_router(auth_router)
+router.include_router(handoff_router)
 app.include_router(router)

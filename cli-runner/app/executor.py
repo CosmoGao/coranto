@@ -42,8 +42,10 @@ class Capacity:
         self.condition = asyncio.Condition()
 
     @asynccontextmanager
-    async def slot(self, provider, limit, *, staged=False):
-        provider = (staged, provider)
+    async def slot(self, provider, limit, *, staged=False, staging_id=None):
+        keys = [(staged, provider)]
+        if staging_id is not None:
+            keys.append((True, staging_id))
         maximum = int(os.getenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "2"))
         async with self.condition:
             try:
@@ -51,26 +53,38 @@ class Capacity:
                     await self.condition.wait_for(
                         lambda: (
                             self.total < maximum
-                            and len(self.active.get(provider, ()))
-                            < min([limit, *self.active.get(provider, ())])
+                            and all(
+                                len(self.active.get(key, ()))
+                                < min([limit, *self.active.get(key, ())])
+                                for key in keys
+                            )
                         )
                     )
             except TimeoutError:
                 raise RunnerError("CLI_RUNNER_BUSY") from None
-            self.active[provider].append(limit)
+            for key in keys:
+                self.active[key].append(limit)
             self.total += 1
         try:
             yield
         finally:
             async with self.condition:
-                self.active[provider].remove(limit)
                 self.total -= 1
-                if not self.active[provider]:
-                    del self.active[provider]
+                for key in keys:
+                    self.active[key].remove(limit)
+                    if not self.active[key]:
+                        del self.active[key]
                 self.condition.notify_all()
 
 
 capacity = Capacity()
+
+
+def reserved_staging():
+    return {
+        json.loads(path.read_bytes())["staging_id"]
+        for path in (HOMES / ".handoffs").glob("*.json")
+    }
 
 
 def sweep_stale_staging(active):
@@ -78,7 +92,9 @@ def sweep_stale_staging(active):
     if not root.is_dir():
         return
     cutoff = time.time() - 7200
-    busy = {str(key) for (staged, key) in capacity.active if staged} | active
+    busy = (
+        {str(key) for (staged, key) in capacity.active if staged} | active | reserved_staging()
+    )
     for directory in root.iterdir():
         if (
             directory.name not in busy
@@ -89,7 +105,12 @@ def sweep_stale_staging(active):
 
 
 @contextmanager
-def workspace(provider, adapter, staged=False):
+def workspace(provider, adapter, staged=False, *, backup=None):
+    if provider is not None and backup is None:
+        record = HOMES / ".handoffs" / f"{provider}.json"
+        pending = str(provider) in reserved_staging() if staged else record.exists()
+        if pending:
+            raise RunnerError("CLI_RUNNER_BUSY")
     run = Path(tempfile.gettempdir()) / f"coranto-run-{uuid7()}"
     run.mkdir(mode=0o700)
     try:
@@ -97,7 +118,7 @@ def workspace(provider, adapter, staged=False):
         if staged:
             root = HOMES / ".staging"
             root.mkdir(mode=0o700, exist_ok=True)
-        home = root / str(provider) if provider else run / "home"
+        home = backup or (root / str(provider) if provider else run / "home")
         home.mkdir(mode=0o700, exist_ok=True)
         if staged:
             os.utime(home)

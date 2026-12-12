@@ -24,7 +24,8 @@ from app.output import RunnerError
 
 
 async def verify_codex_catalog():
-    with executor.workspace(uuid4(), ADAPTER_REGISTRY["codex"]) as (run, home, env):
+    provider = uuid4()
+    with executor.workspace(provider, ADAPTER_REGISTRY["codex"]) as (run, home, env):
         config = Path(env["CODEX_HOME"])
         # 断网容器中的合成账号，凭据只供本地目录夹具使用。
         claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
@@ -108,6 +109,8 @@ async def verify_codex_catalog():
         else:
             raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
+    return provider
+
 
 async def expect_catalog_error(engine, workspace, code):
     try:
@@ -187,7 +190,7 @@ async def verify_codebuddy_catalog():
 
 
 async def verify():
-    await verify_codex_catalog()
+    codex = await verify_codex_catalog()
     await verify_grok_catalog()
     await verify_codebuddy_catalog()
     provider = uuid4()
@@ -197,6 +200,22 @@ async def verify():
         base_url="http://runner",
         headers={"X-CLI-Runner-Token": os.environ["CORANTO_CLI_RUNNER_TOKEN"]},
     ) as client:
+        # 使用上面的本地合成账号，直接用固定版本 Codex 检查交接回滚后仍能登录。
+        path = f"/v1/providers/{codex}"
+        for committed in (False, True):
+            op = str(uuid4())
+            prepared = await client.post(
+                path + "/adopt-staging", json={"previous_engine": "codex", "handoff_id": op}
+            )
+            assert prepared.is_success, prepared.text
+            backup = executor.HOMES / ".handoffs" / (op + ".old")
+            assert (backup / ".codex/auth.json").is_file()
+            resolved = await client.post(
+                f"{path}/handoffs/{op}/resolve", json={"committed": committed}
+            )
+            assert resolved.is_success and not backup.exists()
+            status = await client.get(path + "/status?engine=codex")
+            assert status.json()["authenticated"] == (not committed)
         for engine in ADAPTER_REGISTRY:
             response = await client.get(
                 f"/v1/providers/{uuid4()}/models", params={"engine": engine}
@@ -298,4 +317,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
-    print("四款 CLI 空 HOME 鉴权、Codex 和 Grok 目录刷新、CodeBuddy ACP 与 Grok 推理通过。")
+    print("四款 CLI 目录鉴权、Grok 推理与 Codex 凭据交接回滚和提交通过。")

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 
-from app import auth_sessions, executor
+from app import auth_sessions, executor, handoffs
 from app.auth_api import sessions
 from app.main import app
 
@@ -228,3 +228,75 @@ async def test_staged_session_ownership_and_orphan_sweep(client):
         assert result.status_code == 422
     assert (await client.post(path + "/logout", params=staged)).status_code == 200
     assert live.state == "active" and live.home.exists() and not session.home.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_reversible_directory_handoff(client, tmp_path, monkeypatch, committed):
+    monkeypatch.setenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "1")
+    pid, sid, op = (str(uuid4()) for _ in range(3))
+    live = tmp_path / "homes" / pid
+    stage = live.parent / ".staging" / sid
+    old, new = Path(".codex/auth.json"), Path(".gemini/auth.json")
+    (live / old).parent.mkdir(parents=True)
+    (live / old).write_text("original")
+    (stage / new).parent.mkdir(parents=True)
+    (stage / new).write_text("replacement")
+    path = f"/v1/providers/{pid}"
+    prepare = path + "/adopt-staging"
+    data = dict(handoff_id=op, staging_id=sid, engine="agy", previous_engine="codex")
+    resolve = f"{path}/handoffs/{op}/resolve"
+    real_move = handoffs.move
+
+    def fail_rename(source, target):
+        if source == stage:
+            raise OSError("模拟第二次改名失败")
+        real_move(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(handoffs, "move", fail_rename)
+        assert (await client.post(prepare, json=data)).status_code == 502
+    assert (live / old).read_text() == "original"
+    assert (stage / new).read_text() == "replacement"
+    assert (await client.get(path + "/status?engine=codex")).json()["authenticated"]
+    assert (await client.get("/v1/handoffs")).json() == {"handoffs": []}
+
+    assert (await client.post(prepare, json=data)).is_success
+    assert (await client.get("/v1/handoffs")).json()["handoffs"] == [
+        {"provider_id": pid, "handoff_id": op}
+    ]
+    backup = live.parent / ".handoffs" / (op + ".old")
+    assert (backup / old).read_text() == "original"
+    assert (live / new).read_text() == "replacement" and not stage.exists()
+    assert (
+        await client.post(f"{path}/handoffs/{uuid4()}/resolve", json={"committed": True})
+    ).is_success
+    assert (backup / old).exists()
+    blocked = await client.post(
+        path + "/execute", json={"engine": "agy", "model": "fixture", "prompt": "test"}
+    )
+    assert blocked.json()["code"] == "CLI_RUNNER_BUSY"
+    blocked = await client.post(f"/v1/providers/{sid}/logout?engine=agy&staged=true")
+    assert blocked.json()["code"] == "CLI_RUNNER_BUSY"
+    if committed:
+        remove = shutil.rmtree
+
+        def interrupt_cleanup(path, *args, **kwargs):
+            if path == backup:
+                raise OSError("模拟旧账号已注销、备份尚未删除")
+            return remove(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, "rmtree", interrupt_cleanup)
+            assert (await client.post(resolve, json={"committed": True})).status_code == 502
+        assert backup.is_dir() and not (backup / old).exists()
+        assert (live / new).read_text() == "replacement"
+        assert (await client.get("/v1/handoffs")).json()["handoffs"]
+    for _ in range(2):
+        assert (await client.post(resolve, json={"committed": committed})).is_success
+    assert not backup.exists()
+    if committed:
+        assert not (live / old).exists() and not stage.exists()
+        assert (await client.get(path + "/status?engine=agy")).json()["authenticated"]
+    else:
+        assert (stage / new).read_text() == "replacement"
+        assert (await client.get(path + "/status?engine=codex")).json()["authenticated"]

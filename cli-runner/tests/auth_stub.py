@@ -74,6 +74,7 @@ if engine == "codex" and args[:1] == ["exec"]:
     print('{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}')
     sys.exit()
 if args == ["logout"]:
+    credential.unlink(missing_ok=True)
     sys.exit()
 assert os.isatty(0) and termios.tcgetwinsize(0) == (32, 500)
 assert not os.environ.get("CORANTO_CLI_RUNNER_TOKEN")
