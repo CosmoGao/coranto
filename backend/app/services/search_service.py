@@ -14,7 +14,7 @@ from app.schemas.reader import (
     ArticleSearchQuery,
     ArticleSearchResult,
 )
-from app.services.ai.provider import LLMClient, default_provider_query, resolve_embedding_provider
+from app.services.ai.embedding_provider import EmbeddingClient, default_embedding_provider
 from app.services.ai.quota import Quota
 from app.services.article_service import (
     _filtered,
@@ -52,13 +52,13 @@ async def _semantic_candidates(
     settings: Settings,
     quota: Quota,
 ) -> dict[UUID, float]:
-    provider = await resolve_embedding_provider(db, await db.scalar(default_provider_query()))
-    if provider is None or not provider.embedding_model:
+    provider = await default_embedding_provider(db)
+    if provider is None:
         raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未配置向量模型。")
     # 查询向量期间释放读取连接，模型配额服务通过自己的事务记账。
     await db.commit()
     try:
-        vector = await LLMClient(provider, settings, quota).embed(query.q, user.id)
+        vector = await EmbeddingClient(provider, settings, quota).embed(query.q, user.id)
     except AppError as error:
         if error.code == "SSRF_BLOCKED":
             raise AppError(502, "PROVIDER_UNAVAILABLE", "向量模型服务暂不可用。") from None

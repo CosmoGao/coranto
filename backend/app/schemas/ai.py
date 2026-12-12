@@ -22,7 +22,6 @@ TaskType = Literal[
     "embed",
 ]
 UsageStatus = Literal["running", "ok", "error", "quota_blocked"]
-EmbeddingStatus = Literal["not_configured", "ok", "unsupported", "dimension_mismatch", "error"]
 ProviderName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
 ]
@@ -90,7 +89,6 @@ class CLIRuntimeConfig(InputModel):
 class CLIFields(InputModel):
     cli_engine: CLIEngine | None = None
     cli_config: CLIRuntimeConfig | None = None
-    embedding_provider_id: UUID | None = None
 
 
 class LLMProviderCreate(CLIFields):
@@ -100,7 +98,6 @@ class LLMProviderCreate(CLIFields):
     api_key: APIKey | None = None
     light_model: ProviderName
     reasoning_model: ProviderName
-    embedding_model: ProviderName | None = None
     light_thinking_mode: ThinkingMode = "default"
     light_reasoning_effort: ReasoningEffort | None = None
     reasoning_thinking_mode: ThinkingMode = "default"
@@ -119,7 +116,6 @@ class LLMProviderPatch(CLIFields):
     clear_credentials: bool = False
     light_model: ProviderName | None = None
     reasoning_model: ProviderName | None = None
-    embedding_model: ProviderName | None = None
     light_thinking_mode: ThinkingMode | None = None
     light_reasoning_effort: ReasoningEffort | None = None
     reasoning_thinking_mode: ThinkingMode | None = None
@@ -137,14 +133,11 @@ class LLMProviderView(BaseModel):
     provider_type: ProviderType
     cli_engine: CLIEngine | None = None
     cli_config: CLIRuntimeConfig | None = None
-    embedding_provider_id: UUID | None = None
-    embedding_provider_name: str | None = None
     base_url: str
     credential_configured: bool = False
     credential_updated_at: datetime | None
     light_model: str
     reasoning_model: str
-    embedding_model: str | None
     light_thinking_mode: ThinkingMode
     light_reasoning_effort: ReasoningEffort | None
     reasoning_thinking_mode: ThinkingMode
@@ -158,8 +151,58 @@ class LLMProviderView(BaseModel):
 class LLMProviderTestResult(BaseModel):
     ok: bool
     latency_ms: int
-    embedding_status: EmbeddingStatus
-    embedding_latency_ms: int | None = None
+
+
+class EmbeddingProviderCreate(InputModel):
+    name: ProviderName
+    base_url: ProviderURL
+    api_key: APIKey | None = None
+    embedding_model: ProviderName
+    is_default: bool = False
+    is_enabled: bool = True
+
+
+class EmbeddingProviderPatch(InputModel):
+    name: ProviderName | None = None
+    base_url: ProviderURL | None = None
+    api_key: APIKey | None = None
+    clear_credentials: bool = False
+    embedding_model: ProviderName | None = None
+    is_default: bool | None = None
+    is_enabled: bool | None = None
+
+
+class EmbeddingProviderView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    base_url: str
+    embedding_model: str
+    credential_configured: bool = False
+    credential_updated_at: datetime | None
+    is_default: bool
+    is_enabled: bool
+    updated_at: datetime
+
+
+class EmbeddingModelListRequest(InputModel):
+    base_url: ProviderURL
+    api_key: Annotated[SecretStr, Field(max_length=4096)] | None = None
+    provider_id: UUID | None = None
+
+
+EmbeddingProbeStatus = Literal[
+    "ok", "unsupported", "dimension_mismatch", "rate_limited", "auth_failed", "error"
+]
+
+
+class EmbeddingProviderTestResult(BaseModel):
+    ok: bool
+    status: EmbeddingProbeStatus
+    latency_ms: int
+    dimensions: int | None = None
+    message: str | None = None
 
 
 class LLMProviderPreset(BaseModel, frozen=True):
@@ -197,6 +240,7 @@ class UsageView(BaseModel):
     user_id: UUID | None
     billed_scope: Literal["user", "system_shared"]
     provider_id: UUID | None
+    embedding_provider_id: UUID | None = None
     task_type: TaskType
     model_tier: ModelTier
     model_name: str

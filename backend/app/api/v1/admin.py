@@ -13,7 +13,7 @@ from app.core.db import DB
 from app.core.errors import AppError
 from app.core.security import Admin, get_identity, hash_password, require_admin, revoke_sessions
 from app.models.accounts import User
-from app.models.providers import LLMProvider, SearchProvider
+from app.models.providers import EmbeddingProvider, LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
 from app.schemas.ai import (
     CLIEngine,
@@ -21,7 +21,11 @@ from app.schemas.ai import (
     CLIUpdates,
     CLIUpgradeRequest,
     CLIUpgradeState,
-    EmbeddingStatus,
+    EmbeddingModelListRequest,
+    EmbeddingProviderCreate,
+    EmbeddingProviderPatch,
+    EmbeddingProviderTestResult,
+    EmbeddingProviderView,
     LLMModelList,
     LLMModelListRequest,
     LLMProviderCreate,
@@ -45,6 +49,7 @@ from app.schemas.wechat import WechatBridgeCreate, WechatBridgePatch, WechatBrid
 from app.services import oauth_provider_service as oauth_providers
 from app.services import oauth_service
 from app.services import wechat_bridge_service as bridges
+from app.services.ai import embedding_provider as embeddings
 from app.services.ai import model_catalog
 from app.services.ai import provider as llm
 from app.services.ai.quota import Quota, usage_page
@@ -414,23 +419,12 @@ async def cli_upgrade(
     return job
 
 
-async def model_view(db: DB, provider: LLMProvider) -> LLMProviderView:
-    bound = (
-        await db.get(LLMProvider, provider.embedding_provider_id)
-        if provider.embedding_provider_id
-        else None
-    )
-    return llm.provider_view(provider, bound.name if bound else None)
-
-
 @router.get("/llm-providers")
 async def list_llm_providers(_identity: Admin, db: DB) -> list[LLMProviderView]:
     providers = await db.scalars(
         select(LLMProvider).order_by(LLMProvider.is_default.desc(), LLMProvider.name)
     )
-    rows = providers.all()
-    names = {row.id: row.name for row in rows}
-    return [llm.provider_view(row, names.get(row.embedding_provider_id)) for row in rows]
+    return [llm.provider_view(row) for row in providers]
 
 
 @router.get("/llm-providers/presets")
@@ -462,12 +456,12 @@ async def list_llm_provider_models(
 
 @router.post("/llm-providers/cli-setup", status_code=201)
 async def start_cli_setup(data: CLISetupCreate, _identity: Admin, db: DB) -> LLMProviderView:
-    return await model_view(db, await llm.create_cli_setup(db, data.cli_engine))
+    return llm.provider_view(await llm.create_cli_setup(db, data.cli_engine))
 
 
 @router.post("/llm-providers/codex-setup", status_code=201)
 async def start_codex_setup(_identity: Admin, db: DB) -> LLMProviderView:
-    return await model_view(db, await llm.create_cli_setup(db, "codex"))
+    return llm.provider_view(await llm.create_cli_setup(db, "codex"))
 
 
 @router.post("/llm-providers", status_code=201)
@@ -477,12 +471,12 @@ async def create_llm_provider(
     _identity: Admin,
     db: DB,
 ) -> LLMProviderView:
-    return await model_view(db, await llm.save_provider(db, request.app.state.settings, data))
+    return llm.provider_view(await llm.save_provider(db, request.app.state.settings, data))
 
 
 @router.get("/llm-providers/{provider_id}")
 async def read_llm_provider(provider_id: UUID, _identity: Admin, db: DB) -> LLMProviderView:
-    return await model_view(db, await llm.get_provider(db, provider_id))
+    return llm.provider_view(await llm.get_provider(db, provider_id))
 
 
 @router.patch("/llm-providers/{provider_id}")
@@ -493,8 +487,7 @@ async def update_llm_provider(
     _identity: Admin,
     db: DB,
 ) -> LLMProviderView:
-    return await model_view(
-        db,
+    return llm.provider_view(
         await llm.save_provider(
             db,
             request.app.state.settings,
@@ -526,37 +519,104 @@ async def probe_llm_provider(
     provider = await llm.get_provider(db, provider_id)
     if not provider.light_model or not provider.reasoning_model:
         raise AppError(422, "VALIDATION_ERROR", "请先完成模型配置并保存。")
-    bound = await llm.resolve_embedding_provider(db, provider)
     await db.commit()
     client = llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings))
     start = perf_counter()
     await client.probe(identity.user.id)
     latency_ms = round((perf_counter() - start) * 1000)
-    status: EmbeddingStatus = "not_configured"
-    embedding_latency_ms = None
-    if bound:
-        start = perf_counter()
-        try:
-            embedding_client = (
-                client
-                if bound.id == provider.id
-                else llm.LLMClient(bound, state.settings, client.quota)
-            )
-            await embedding_client.embed("Coranto 向量模型连通测试", identity.user.id)
-            status = "ok"
-        except AppError as error:
-            if error.code == "EMBEDDING_UNSUPPORTED":
-                status = "unsupported"
-            elif error.code == "EMBEDDING_DIMENSION_MISMATCH":
-                status = "dimension_mismatch"
-            else:
-                status = "error"
-        embedding_latency_ms = round((perf_counter() - start) * 1000)
-    return LLMProviderTestResult(
+    return LLMProviderTestResult(ok=True, latency_ms=latency_ms)
+
+
+@router.get("/embedding-providers")
+async def list_embedding_providers(_identity: Admin, db: DB) -> list[EmbeddingProviderView]:
+    rows = await db.scalars(
+        select(EmbeddingProvider).order_by(
+            EmbeddingProvider.is_default.desc(), EmbeddingProvider.name
+        )
+    )
+    return [embeddings.embedding_provider_view(row) for row in rows]
+
+
+@router.get("/embedding-providers/presets")
+async def list_embedding_presets(_identity: Admin) -> tuple[LLMProviderPreset, ...]:
+    return model_catalog.EMBEDDING_PRESETS
+
+
+@router.post("/embedding-providers/models")
+async def list_embedding_models(
+    data: EmbeddingModelListRequest, request: Request, _identity: Admin, db: DB
+) -> LLMModelList:
+    return LLMModelList(
+        models=await model_catalog.discover_embedding_models(db, request.app.state.settings, data)
+    )
+
+
+@router.post("/embedding-providers", status_code=201)
+async def create_embedding_provider(
+    data: EmbeddingProviderCreate, request: Request, _identity: Admin, db: DB
+) -> EmbeddingProviderView:
+    provider = await embeddings.save_embedding_provider(db, request.app.state.settings, data)
+    return embeddings.embedding_provider_view(provider)
+
+
+@router.get("/embedding-providers/{provider_id}")
+async def read_embedding_provider(
+    provider_id: UUID, _identity: Admin, db: DB
+) -> EmbeddingProviderView:
+    return embeddings.embedding_provider_view(
+        await embeddings.get_embedding_provider(db, provider_id)
+    )
+
+
+@router.patch("/embedding-providers/{provider_id}")
+async def update_embedding_provider(
+    provider_id: UUID, data: EmbeddingProviderPatch, request: Request, _identity: Admin, db: DB
+) -> EmbeddingProviderView:
+    provider = await embeddings.save_embedding_provider(
+        db, request.app.state.settings, data, provider_id
+    )
+    return embeddings.embedding_provider_view(provider)
+
+
+@router.delete("/embedding-providers/{provider_id}", status_code=204)
+async def remove_embedding_provider(provider_id: UUID, _identity: Admin, db: DB) -> None:
+    await embeddings.delete_embedding_provider(db, provider_id)
+
+
+@router.post("/embedding-providers/{provider_id}/test")
+async def probe_embedding_provider(
+    provider_id: UUID, request: Request, identity: Admin, db: DB
+) -> EmbeddingProviderTestResult:
+    state = request.app.state
+    provider = await embeddings.get_embedding_provider(db, provider_id)
+    await db.commit()
+    start = perf_counter()
+    try:
+        client = embeddings.EmbeddingClient(
+            provider, state.settings, Quota(state.sessions, state.settings)
+        )
+        vector = await client.embed("Coranto 向量模型连通测试", identity.user.id)
+    except AppError as error:
+        if error.code == "QUOTA_EXCEEDED":
+            raise
+        status = {
+            "EMBEDDING_UNSUPPORTED": "unsupported",
+            "EMBEDDING_DIMENSION_MISMATCH": "dimension_mismatch",
+            "EMBEDDING_RATE_LIMITED": "rate_limited",
+            "EMBEDDING_AUTH_FAILED": "auth_failed",
+        }.get(error.code, "error")
+        return EmbeddingProviderTestResult(
+            ok=False,
+            status=status,
+            latency_ms=round((perf_counter() - start) * 1000),
+            dimensions=error.details.get("actual_dimensions"),
+            message=error.message,
+        )
+    return EmbeddingProviderTestResult(
         ok=True,
-        latency_ms=latency_ms,
-        embedding_status=status,
-        embedding_latency_ms=embedding_latency_ms,
+        status="ok",
+        latency_ms=round((perf_counter() - start) * 1000),
+        dimensions=len(vector),
     )
 
 

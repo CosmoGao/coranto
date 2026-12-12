@@ -15,7 +15,7 @@ from app.models.reports import Report
 from app.models.sources import Article, JobRun, Source
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
-from app.services.ai.provider import default_provider_query, resolve_embedding_provider
+from app.services.ai.embedding_provider import default_embedding_provider
 from app.services.ai.queue import enqueue_ai, enqueue_embeddings
 from app.services.ai.quota import Quota
 from app.services.drift_service import observe_capture
@@ -374,11 +374,19 @@ async def _enqueue_saved(ctx, saved: SavedArticles) -> None:
         await enqueue_ai(ctx["redis"], "enrich", saved.pending_enrichments)
     elif saved.article_ids:
         async with ctx["sessions"]() as db:
-            provider = await resolve_embedding_provider(
-                db, await db.scalar(default_provider_query())
-            )
-        if provider and provider.embedding_model:
-            await enqueue_embeddings(ctx["redis"], saved.article_ids)
+            if await default_embedding_provider(db) is None:
+                await db.execute(
+                    update(Article)
+                    .where(
+                        Article.id.in_(saved.article_ids),
+                        Article.embedding_status == "pending",
+                        Article.embedding.is_(None),
+                    )
+                    .values(embedding_status="skipped", embedding_model=None)
+                )
+                await db.commit()
+                return
+        await enqueue_embeddings(ctx["redis"], saved.article_ids)
 
 
 async def fetch_source_job(ctx, source_id: str, manual: bool = False) -> None:

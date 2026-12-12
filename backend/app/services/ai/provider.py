@@ -4,9 +4,8 @@ import re
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
-from math import hypot, isfinite
 from time import perf_counter
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -22,7 +21,6 @@ from app.core.crypto import CredentialCipher, CredentialDecryptionError, credent
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.models.providers import LLMProvider
-from app.models.sources import EMBEDDING_DIMENSIONS
 from app.schemas.ai import (
     CLIRuntimeConfig,
     LLMProviderCreate,
@@ -66,11 +64,6 @@ TokenCount = Annotated[int, Field(ge=0, le=2**31 - 1, strict=True)]
 class ProviderUsage(BaseModel):
     prompt_tokens: TokenCount
     completion_tokens: TokenCount
-    total_tokens: TokenCount
-
-
-class EmbeddingUsage(BaseModel):
-    prompt_tokens: TokenCount
     total_tokens: TokenCount
 
 
@@ -124,33 +117,6 @@ def _first_json_object(value: str) -> dict:
     raise ValueError("未找到完整的 JSON 对象")
 
 
-def _embedding_vector(data: Any) -> list[float]:
-    try:
-        values = data["data"][0]["embedding"]
-        if not isinstance(values, list):
-            raise ValueError
-        if len(values) != EMBEDDING_DIMENSIONS:
-            raise AppError(502, "EMBEDDING_DIMENSION_MISMATCH", "向量模型须返回 1536 维向量。")
-        if not all(type(value) in (int, float) and isfinite(value) for value in values):
-            raise ValueError
-        scale = max(map(abs, values))
-        scaled = [value / scale for value in values]
-        length = hypot(*scaled)
-        return [value / length for value in scaled]
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError, ArithmeticError):
-        raise ValueError("无效的向量响应") from None
-
-
-def _dimensions_rejected(data: Any) -> bool:
-    error = data.get("error") if isinstance(data, dict) else None
-    if isinstance(error, dict):
-        parameter, message = error.get("param"), error.get("message")
-        return parameter == "dimensions" or (
-            not parameter and (not message or "dimensions" in str(message).lower())
-        )
-    return not error or "dimensions" in str(error).lower()
-
-
 def _aad(provider_id: UUID) -> bytes:
     return credential_aad("llm_providers", provider_id, "encrypted_api_key")
 
@@ -194,16 +160,13 @@ def normalize_base_url(http: SafeHttpClient, value: str) -> str:
     return url
 
 
-def provider_view(
-    provider: LLMProvider, embedding_provider_name: str | None = None
-) -> LLMProviderView:
+def provider_view(provider: LLMProvider) -> LLMProviderView:
     return LLMProviderView.model_validate(provider).model_copy(
         update={
             "credential_configured": bool(provider.encrypted_api_key),
             "cli_config": CLIRuntimeConfig.model_validate(provider.cli_config_json or {})
             if provider.cli_engine
             else None,
-            "embedding_provider_name": embedding_provider_name,
         }
     )
 
@@ -226,20 +189,6 @@ async def default_provider(db: AsyncSession) -> LLMProvider:
     if provider is None:
         raise AppError(503, "PROVIDER_UNAVAILABLE", "请管理员先配置并启用默认模型服务。")
     return provider
-
-
-async def resolve_embedding_provider(
-    db: AsyncSession, provider: LLMProvider | None
-) -> LLMProvider | None:
-    if provider is None:
-        return None
-    if provider.provider_type == "cli_native":
-        if not provider.embedding_provider_id or provider.embedding_provider_id == provider.id:
-            return None
-        provider = await db.get(LLMProvider, provider.embedding_provider_id, populate_existing=True)
-        if not provider or not provider.is_enabled or provider.provider_type != "openai_compatible":
-            return None
-    return provider if provider.embedding_model else None
 
 
 async def reserve_provider_name(db: AsyncSession, provider_id: UUID, name: str) -> None:
@@ -278,20 +227,6 @@ async def create_cli_setup(db: AsyncSession, engine: str) -> LLMProvider:
     db.add(provider)
     await db.commit()
     return provider
-
-
-async def validate_embedding_binding(db, provider, data):
-    if provider.provider_type == "cli_native":
-        if "embedding_provider_id" in data.model_fields_set:
-            provider.embedding_provider_id = data.embedding_provider_id
-        with db.no_autoflush:
-            binding = await resolve_embedding_provider(db, provider)
-        if provider.embedding_provider_id and (
-            provider.embedding_provider_id == provider.id or not binding
-        ):
-            raise AppError(422, "VALIDATION_ERROR", "请选择已启用且已配置向量模型的 HTTP 服务。")
-    else:
-        provider.embedding_provider_id = None
 
 
 async def save_provider(
@@ -362,13 +297,11 @@ async def save_provider(
             "api_key",
             "clear_credentials",
             "is_default",
-            "embedding_provider_id",
             "cli_staging_id",
         },
     )
     nullable = {
         "cli_engine",
-        "embedding_model",
         "light_reasoning_effort",
         "reasoning_reasoning_effort",
     }
@@ -398,11 +331,8 @@ async def save_provider(
             for model in (provider.light_model, provider.reasoning_model)
         ):
             raise AppError(422, "VALIDATION_ERROR", "请填写有效的 CLI 模型 ID。")
-        if not provider.cli_engine or key or data.base_url or data.embedding_model:
-            raise AppError(
-                422, "VALIDATION_ERROR", "请选择 CLI 引擎，并使用独立 HTTP 服务绑定向量模型。"
-            )
-        provider.embedding_model = None
+        if not provider.cli_engine or key or data.base_url:
+            raise AppError(422, "VALIDATION_ERROR", "请选择 CLI 引擎并移除 HTTP 配置。")
         provider.encrypted_api_key = None
         if previous_engine is None:
             provider.credential_updated_at = None
@@ -411,7 +341,7 @@ async def save_provider(
         ).model_dump()
         url = ""
     else:
-        if not provider.base_url or data.cli_engine or cli_config or data.embedding_provider_id:
+        if not provider.base_url or data.cli_engine or cli_config:
             raise AppError(422, "VALIDATION_ERROR", "请填写 HTTP 服务地址并检查接入类型。")
         provider.cli_engine = None
         provider.cli_config_json = {}
@@ -431,7 +361,6 @@ async def save_provider(
         provider.name,
         provider.light_model,
         provider.reasoning_model,
-        provider.embedding_model,
     )
     if any(
         value is not None and (not value.isprintable() or redact(value) != value)
@@ -442,7 +371,6 @@ async def save_provider(
     if data.is_default is True and not provider.is_enabled:
         raise AppError(422, "VALIDATION_ERROR", "默认模型服务必须处于启用状态。")
 
-    await validate_embedding_binding(db, provider, data)
     if provider.name != previous_name:
         with db.no_autoflush:
             await reserve_provider_name(db, provider.id, provider.name)
@@ -507,13 +435,12 @@ async def save_provider(
 async def persist_provider(
     db, provider, data, provider_id, key, clear, settings, *, handoff_id=None, staging_id=None
 ):
-    # 仅在写入阶段串行处理跨服务的默认项和向量绑定。
+    # 仅在写入阶段串行处理跨服务的默认项。
     with db.no_autoflush:
         await db.execute(PROVIDER_LOCK)
         if provider_id is not None:
-            # 其他服务可能在清理期间被设为默认或被删除（外键 ON DELETE SET NULL）。
-            await db.refresh(provider, ["is_default", "embedding_provider_id"])
-    await validate_embedding_binding(db, provider, data)
+            # 其他服务可能在清理期间被设为默认。
+            await db.refresh(provider, ["is_default"])
     if data.is_default is True:
         await db.execute(
             update(LLMProvider)
@@ -604,11 +531,9 @@ class LLMClient:
         provider: LLMProvider,
         settings: Settings,
         quota: Quota,
-        embedding_provider: LLMProvider | None = None,
     ) -> None:
         self.provider = provider
         self.settings = settings
-        self.embedding_provider = embedding_provider
         self.runner = CLIRunnerClient(settings) if provider.provider_type == "cli_native" else None
         self.quota = quota
         self.http = SafeHttpClient.for_provider(settings)
@@ -625,7 +550,7 @@ class LLMClient:
         user_id: UUID | None,
         article_id: UUID | None = None,
         *,
-        tier: ModelTier = "light",
+        tier: Literal["light", "reasoning"] = "light",
         report_id: UUID | None = None,
         source_id: UUID | None = None,
         report_attempt: int | None = None,
@@ -633,10 +558,7 @@ class LLMClient:
         model = {
             "light": self.provider.light_model,
             "reasoning": self.provider.reasoning_model,
-            "embedding": self.provider.embedding_model,
         }[tier]
-        if model is None:
-            raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未配置向量模型。")
         return Charge(
             self.provider.id,
             model,
@@ -903,75 +825,6 @@ class LLMClient:
             if await self._request(charge, body, limit, lambda _: True, accept_reasoning=True):
                 return
         raise unavailable()
-
-    async def embed(
-        self,
-        value: str,
-        user_id: UUID | None,
-        article_id: UUID | None = None,
-        *,
-        source_id: UUID | None = None,
-    ) -> list[float]:
-        if self.runner:
-            provider = self.embedding_provider
-            if provider is None and self.provider.embedding_provider_id:
-                async with self.quota.sessions() as db:
-                    provider = await resolve_embedding_provider(db, self.provider)
-            if provider is None:
-                raise AppError(503, "EMBEDDING_NOT_CONFIGURED", "尚未绑定 HTTP 向量服务。")
-            return await LLMClient(provider, self.settings, self.quota).embed(
-                value, user_id, article_id, source_id=source_id
-            )
-        charge = self.charge("embed", user_id, article_id, tier="embedding", source_id=source_id)
-        body = {"model": charge.model_name, "input": value}
-        vector = await self._embed_request(charge, {**body, "dimensions": EMBEDDING_DIMENSIONS})
-        if vector is None:
-            vector = await self._embed_request(charge, body)
-        assert vector is not None
-        return vector
-
-    async def _embed_request(self, charge: Charge, body: dict) -> list[float] | None:
-        estimate = _tokens(body["input"])
-        reservation = await self.quota.reserve(charge, estimate)
-        started = perf_counter()
-        status: UsageStatus = "error"
-        tokens = Tokens()
-        try:
-            response = await self.http.request(
-                "POST", self.base_url + "/embeddings", headers=self._headers(), json=body
-            )
-            try:
-                data = response.json()
-            except (ValueError, RecursionError):
-                data = None
-            usage = data.get("usage") if isinstance(data, dict) else None
-            if response.is_success:
-                # 兼容未提供 usage 的服务，按输入估算用量。
-                tokens = Tokens(estimate, 0, estimate)
-            if usage is not None:
-                try:
-                    parsed = EmbeddingUsage.model_validate(usage)
-                    tokens = Tokens(parsed.prompt_tokens, 0, parsed.total_tokens)
-                except ValueError:
-                    pass
-            if response.status_code == 400 and "dimensions" in body and _dimensions_rejected(data):
-                return None
-            if response.status_code in {404, 405, 501}:
-                raise AppError(502, "EMBEDDING_UNSUPPORTED", "模型服务未提供兼容的向量接口。")
-            if response.status_code == 429:
-                raise AppError(429, "EMBEDDING_RATE_LIMITED", "向量模型服务限流。")
-            if not response.is_success:
-                raise unavailable("向量模型服务暂不可用，请检查配置。")
-            try:
-                vector = _embedding_vector(data)
-            except ValueError:
-                raise self._format_error(charge, response.status_code, "embedding_vector") from None
-            status = "ok"
-            return vector
-        finally:
-            await self.quota.finish(
-                charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
-            )
 
     async def stream_text(
         self,

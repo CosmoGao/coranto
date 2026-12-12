@@ -1,10 +1,13 @@
+import re
+
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
-from app.schemas.ai import LLMModelListRequest, LLMProviderPreset
+from app.schemas.ai import EmbeddingModelListRequest, LLMModelListRequest, LLMProviderPreset
+from app.services.ai.embedding_provider import get_embedding_provider, saved_embedding_api_key
 from app.services.ai.provider import get_provider, normalize_base_url, read_api_key, saved_api_key
 from app.services.ingest.urls import SecretRedactor
 
@@ -42,6 +45,13 @@ PRESETS = tuple(
         ("custom", "自定义（OpenAI 兼容）", ""),
     )
 )
+EMBEDDING_PRESETS = tuple(
+    preset
+    for preset in PRESETS
+    if preset.id
+    in {"openrouter", "openai", "dashscope", "siliconflow", "gemini", "ark", "bigmodel", "custom"}
+)
+EMBEDDING_ID = re.compile(r"embed|bge|e5-|gte-|m3e|voyage", re.IGNORECASE)
 MAX_MODELS = 500
 MAX_CATALOG_BYTES = 512 * 1024
 
@@ -54,7 +64,23 @@ def _catalog_error() -> AppError:
     )
 
 
-def _model_ids(response: httpx.Response, redact: SecretRedactor) -> list[str]:
+def _embedding_candidate(item, name: str) -> bool:
+    if EMBEDDING_ID.search(name):
+        return True
+    if not isinstance(item, dict):
+        return False
+    architecture = item.get("architecture")
+    outputs = architecture.get("output_modalities") if isinstance(architecture, dict) else None
+    return (
+        item.get("type") == "embedding"
+        or item.get("object") == "embedding"
+        or (isinstance(outputs, list) and "embeddings" in outputs)
+    )
+
+
+def _model_ids(
+    response: httpx.Response, redact: SecretRedactor, *, prioritize_embeddings: bool = False
+) -> list[str]:
     try:
         payload = response.json()
     except (ValueError, RecursionError):
@@ -65,18 +91,36 @@ def _model_ids(response: httpx.Response, redact: SecretRedactor) -> list[str]:
     if not isinstance(payload, list):
         raise _catalog_error()
     models = set()
+    candidates = set()
     for item in payload:
         name = item.get("id") if isinstance(item, dict) else item
         if isinstance(name, str) and name.isprintable():
             name = name.strip()
             if 0 < len(name) <= 128 and redact(name) == name:
                 models.add(name)
-    return sorted(models, key=lambda name: (name.casefold(), name))[:MAX_MODELS]
+                if prioritize_embeddings and _embedding_candidate(item, name):
+                    candidates.add(name)
+    return sorted(models, key=lambda name: (name not in candidates, name.casefold(), name))[
+        :MAX_MODELS
+    ]
 
 
 async def discover_models(
     db: AsyncSession, settings: Settings, request: LLMModelListRequest
 ) -> list[str]:
+    return await _discover(db, settings, request)
+
+
+async def discover_embedding_models(
+    db: AsyncSession, settings: Settings, request: EmbeddingModelListRequest
+) -> list[str]:
+    return await _discover(db, settings, request)
+
+
+async def _discover(
+    db: AsyncSession, settings: Settings, request: LLMModelListRequest | EmbeddingModelListRequest
+) -> list[str]:
+    embedding = isinstance(request, EmbeddingModelListRequest)
     http = SafeHttpClient.for_provider(settings)
     http.max_redirects = 0
     http.max_bytes = MAX_CATALOG_BYTES
@@ -84,13 +128,14 @@ async def discover_models(
     url = normalize_base_url(http, request.base_url)
     key = read_api_key(request.api_key)
     if key is None and request.provider_id is not None:
-        provider = await get_provider(db, request.provider_id)
+        lookup = get_embedding_provider if embedding else get_provider
+        provider = await lookup(db, request.provider_id)
         if provider.encrypted_api_key:
             if url != normalize_base_url(http, provider.base_url):
                 raise AppError(
                     422, "MODEL_LIST_KEY_REQUIRED", "API Base URL 已更改，请填写新地址的 API Key。"
                 )
-            key = saved_api_key(provider, settings)
+            key = (saved_embedding_api_key if embedding else saved_api_key)(provider, settings)
 
     redact = SecretRedactor([key] if key else [])
     if redact(request.base_url) != request.base_url or redact(url) != url:
@@ -98,7 +143,29 @@ async def discover_models(
     # 释放鉴权和凭据查询占用的连接，再请求上游目录。
     await db.commit()
     headers = {"Authorization": f"Bearer {key}"} if key else None
+    empty_catalog = False
+    if embedding:
+        response = await http.get(url + "/embeddings/models", headers=headers)
+        if response.is_success:
+            try:
+                models = _model_ids(response, redact)
+            except AppError:
+                # 部分兼容网关会在未知路径返回 HTML 或非目录 JSON。
+                pass
+            else:
+                if models:
+                    return models
+                empty_catalog = True
+        elif response.status_code not in {400, 403, 404, 405, 501}:
+            _check_status(response)
     response = await http.get(url + "/models", headers=headers)
+    if empty_catalog and response.status_code in {404, 405, 501}:
+        return []
+    _check_status(response)
+    return _model_ids(response, redact, prioritize_embeddings=embedding)
+
+
+def _check_status(response: httpx.Response) -> None:
     status = response.status_code
     # 错误使用本地文案，避免回显网关响应中的凭据或敏感详情。
     if status in {401, 403}:
@@ -113,4 +180,3 @@ async def discover_models(
         raise AppError(
             502, "MODEL_LIST_UNAVAILABLE", "无法获取模型列表，请检查配置或手工输入模型 ID。"
         )
-    return _model_ids(response, redact)
