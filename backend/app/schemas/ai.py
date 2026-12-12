@@ -39,6 +39,38 @@ ProviderType = Literal["openai_compatible", "cli_native"]
 CLIEngine = Literal["codex", "agy", "codebuddy", "grok_build"]
 
 
+class CLIUpgradeRequest(InputModel):
+    pass
+
+
+class CLIUpgradeState(BaseModel):
+    status: Literal["idle", "running", "succeeded", "failed", "up_to_date"]
+    previous_version: str | None = None
+    target_version: str | None = None
+    current_version: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class CLIUpdateRow(BaseModel):
+    engine: CLIEngine
+    current_version: str | None
+    target_version: str | None = None
+    update_available: bool = False
+    check_error: str | None = None
+    upgrade: CLIUpgradeState
+
+
+class CLIUpdates(BaseModel):
+    enabled: bool
+    healthy: bool
+    checked_at: datetime | None = None
+    engines: list[CLIUpdateRow]
+    code: str | None = None
+
+
 class CLISetupCreate(InputModel):
     cli_engine: CLIEngine
 

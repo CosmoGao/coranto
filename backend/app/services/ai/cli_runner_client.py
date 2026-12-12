@@ -10,6 +10,12 @@ from app.core.errors import AppError
 
 MAX_BYTES = 8 * 1024 * 1024
 ERRORS = {
+    "CLI_UPGRADE_CHECK_FAILED": (502, "无法获取官方稳定版，请重新检查更新。"),
+    "CLI_UPGRADE_DOWNLOAD_FAILED": (502, "安装包下载或解压失败，请重试。"),
+    "CLI_UPGRADE_CHECKSUM_MISMATCH": (502, "安装包完整性校验失败，请重新下载。"),
+    "CLI_UPGRADE_VERIFY_FAILED": (502, "新程序未通过运行版本自检。"),
+    "CLI_UPGRADE_FAILED": (502, "运行环境升级失败，请检查可用空间并重试。"),
+    "CLI_UPGRADE_UNSUPPORTED_ARCH": (502, "当前处理器架构没有受支持的官方安装包。"),
     "CLI_INPUT_REJECTED": (400, "当前登录步骤不接受此输入。"),
     "CLI_CALLBACK_FAILED": (502, "登录程序未能接收回调。"),
     "CALLBACK_PORT_NOT_OWNED": (400, "请粘贴当前登录会话的完整本机回调地址。"),
@@ -39,6 +45,8 @@ class CLIRunnerClient:
         self.timeout = settings.coranto_cli_runner_timeout_seconds
         self.cached = None
         self.expires = 0.0
+        self.generation = 0
+        self.completed_upgrades = {}
 
     async def frames(self, path, body=None, *, stream=False, method=None):
         if not self.url:
@@ -149,8 +157,37 @@ class CLIRunnerClient:
         except httpx.HTTPError:
             raise error("CLI_RUNNER_UNAVAILABLE") from None
 
+    def invalidate_capabilities(self):
+        self.generation += 1
+        self.expires = 0.0
+
+    async def upgrade_report(self, path):
+        report = await self.request(path)
+        cached = {
+            row["engine"]: row.get("version") for row in (self.cached or {}).get("engines", [])
+        }
+        stale = False
+        for row in report["engines"]:
+            engine, job = row["engine"], row["upgrade"]
+            if code := job.get("error_code"):
+                job["error_message"] = ERRORS.get(code, ERRORS["CLI_UPGRADE_FAILED"])[1]
+            if job["status"] == "succeeded":
+                completion = (job.get("finished_at"), row["current_version"])
+                if self.completed_upgrades.get(engine) != completion:
+                    self.completed_upgrades[engine] = completion
+                    stale = True
+            if self.expires > monotonic() and cached.get(engine) != row["current_version"]:
+                stale = True
+        if stale:
+            self.invalidate_capabilities()
+        return report
+
     async def capabilities(self):
-        if monotonic() >= self.expires:
-            self.cached = await self.request("/v1/capabilities")
+        while monotonic() >= self.expires:
+            generation = self.generation
+            result = await self.request("/v1/capabilities")
+            if generation != self.generation:
+                continue
+            self.cached = result
             self.expires = monotonic() + 15
         return self.cached

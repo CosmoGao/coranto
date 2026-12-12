@@ -16,7 +16,11 @@ from app.models.accounts import User
 from app.models.providers import LLMProvider, SearchProvider
 from app.schemas.accounts import Role, UserCreate, UserPage, UserPatch, UserView
 from app.schemas.ai import (
+    CLIEngine,
     CLISetupCreate,
+    CLIUpdates,
+    CLIUpgradeRequest,
+    CLIUpgradeState,
     EmbeddingStatus,
     LLMModelList,
     LLMModelListRequest,
@@ -371,6 +375,43 @@ async def cli_capabilities(request: Request, _identity: Admin):
         return {"enabled": True, "healthy": True, **await runner.capabilities()}
     except AppError as failure:
         return {"enabled": True, "healthy": False, "engines": [], "code": failure.code}
+
+
+async def cli_update_report(request, path):
+    runner = request.app.state.cli_runner
+    if runner.url:
+        try:
+            return {"enabled": True, "healthy": True, **await runner.upgrade_report(path)}
+        except AppError as failure:
+            return {"enabled": True, "healthy": False, "engines": [], "code": failure.code}
+    return {"enabled": False, "healthy": False, "engines": []}
+
+
+@router.get("/cli-runner/updates", response_model=CLIUpdates)
+async def cli_updates(request: Request, _identity: Admin, refresh: bool = False):
+    return await cli_update_report(request, f"/v1/engines/updates?refresh={str(refresh).lower()}")
+
+
+@router.get("/cli-runner/upgrades", response_model=CLIUpdates)
+async def cli_upgrades(request: Request, _identity: Admin):
+    return await cli_update_report(request, "/v1/engines/upgrades")
+
+
+@router.post(
+    "/cli-runner/engines/{engine}/upgrade",
+    status_code=202,
+    dependencies=[Depends(reject_authorization)],
+    response_model=CLIUpgradeState,
+)
+async def cli_upgrade(
+    request: Request, _identity: Admin, engine: CLIEngine, body: CLIUpgradeRequest | None = None
+):
+    if request.query_params:
+        raise AppError(422, "INVALID_REQUEST", "升级仅接受引擎名称。")
+    runner = request.app.state.cli_runner
+    job = await runner.request(f"/v1/engines/{engine}/upgrade", method="POST")
+    runner.invalidate_capabilities()
+    return job
 
 
 async def model_view(db: DB, provider: LLMProvider) -> LLMProviderView:

@@ -1,12 +1,13 @@
 FROM node:22-bookworm-slim AS engines
 ARG CLI_ENGINES="codex agy codebuddy grok_build"
-ARG CODEX_VERSION=0.175.0
-ARG CODEBUDDY_VERSION=2.190.0
+ARG CODEX_VERSION=0.177.3
+ARG CODEBUDDY_VERSION=2.191.0
 ARG GROK_VERSION=1.0.106
-ARG AGY_RELEASE=1.5.27-6126849739325440
-ARG AGY_AMD64_SHA512=10e4b681c388e020d56f25e07c1838d5dee2a23a57b2cd36bc354c02a58d212b6cbc3b0b7e713c8acd697ac1e74317abbd60aeebb6351ae21c3a158c7ecef8be
-ARG AGY_ARM64_SHA512=a3fd0c0844122e9c49471dca97064a34767291243466465be87ade0a258c2f3f36b206b3d0b3c4d281464a8541f56f8675c179952bb258b75d018b95e4d2bf23
+ARG AGY_RELEASE=1.5.29-4984632496750592
+ARG AGY_AMD64_SHA512=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
+ARG AGY_ARM64_SHA512=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
 RUN set -eu; mkdir -p /opt/cli/bin; cp /usr/local/bin/node /opt/cli/bin/; \
+    cp -a /usr/local/lib/node_modules/npm /opt/cli/npm; \
     for engine in $CLI_ENGINES; do \
       case "$engine" in \
         codex) pkg="@openai/codex@$CODEX_VERSION" ;; \
@@ -22,7 +23,13 @@ RUN set -eu; mkdir -p /opt/cli/bin; cp /usr/local/bin/node /opt/cli/bin/; \
              mkdir /tmp/agy; tar -xzf /tmp/agy.tgz -C /tmp/agy; \
              install -m755 "/tmp/agy/antigravity" /opt/cli/bin/agy; continue ;; \
         *) exit 1 ;; esac; \
-      npm install --global --prefix /opt/cli --no-audit --no-fund "$pkg"; \
+      npm install --global --prefix /opt/cli --ignore-scripts --no-audit --no-fund "$pkg"; \
+      if [ "$engine" = grok_build ]; then \
+        node -e 'const fs = require("fs"), z = require("zlib"); \
+          const pkg = "/opt/cli/lib/node_modules/@xai-official/grok/node_modules/@xai-official/grok-linux-" + process.arch; \
+          const bin = "/opt/cli/bin/grok"; fs.unlinkSync(bin); \
+          fs.writeFileSync(bin, z.brotliDecompressSync(fs.readFileSync(pkg + "/bin/grok.br"), {maxOutputLength: 536870912}), {mode: 0o755});'; \
+      fi; \
     done; chmod -R a+rX /opt/cli
 
 FROM python:3.12-slim

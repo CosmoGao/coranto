@@ -9,6 +9,7 @@ from app.adapters import Command, model_names, valid_names
 from app.credentials import auth_revision, credential_dir, mark_rejected, rejected_auth
 from app.executor import MAX_BYTES, capture, codex_model_names
 from app.output import AUTH_ERROR, RunnerError
+from app.runtime_upgrade import resolve_binary
 
 
 def read_limited(path):
@@ -69,7 +70,7 @@ async def grok_models(run, config, env):
 
 async def codebuddy_models(run, env):
     proc = await asyncio.create_subprocess_exec(
-        "codebuddy",
+        await resolve_binary("codebuddy"),
         "--acp",
         "--permission-mode",
         "dontAsk",

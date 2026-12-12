@@ -30,22 +30,30 @@
 
 ### 架构师实机核验矩阵
 
-以下为架构调查记录的版本和能力，后续镜像应固定并复核对应版本。命令中的方括号表示可选参数，尖括号表示由适配器填入的值。运行时目录和 schema 路径由执行器生成。
+下表列出当前 Runner 镜像固定的 CLI 版本和对应的账号能力。管理页显示部署实例的实际运行版本。命令中的方括号表示可选参数，尖括号表示由适配器填入的值。运行时目录和 schema 路径由执行器生成。
 
 | 引擎及实测版本 | Linux amd64 / arm64 安装 | 无 Keyring 的凭据及状态 | 登录与注销 |
 | --- | --- | --- | --- |
-| codex · 0.175.0 | `npm install -g @openai/codex`，包选择平台 musl 二进制 | 先创建专属 CODEX_HOME 并在 config.toml 写入 `cli_auth_credentials_store = "file"`，落盘 auth.json。目录缺失会导致状态命令加载失败。 | `codex login status` 的 0/1 表示已登录/未登录。`codex login --device-auth` 显示 auth.openai.com/codex/device 和设备码并轮询。`codex logout` 注销。 |
-| agy · 1.5.27（Gemini 订阅） | 官方 `https://antigravity.google/cli/install.sh` 安装器使用 `--dir /usr/local/bin`，按架构选择原生包 | 缺 org.freedesktop.secrets 时自动回退至专属 HOME 下的 .gemini 文件存储。`agy models` 或 `agy usage --json` 配合 CI=true、stdin=DEVNULL，未登录约 1 秒内退出 1。 | 500×32 PTY 注入 `SSH_CONNECTION=127.0.0.1 12345 127.0.0.1 22` 及 `SSH_TTY=/dev/pts/0` 触发 Remote SSH OAuth。支持 Google OAuth 或 Cloud 项目，解析 OSC 8 链接，浏览器完成授权后回填授权码。注销清理该 HOME 的凭据。 |
-| codebuddy · 2.190.0（WorkBuddy） | Node.js 22，`npm install -g @tencent-ai/codebuddy-code` | Linux 专属 HOME 下的 .local/share/CodeBuddyExtension/Data/Public/auth/ 保存订阅凭据。文件状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 启动 `codebuddy --permission-mode dontAsk --tools "" --strict-mcp-config`，首次仅确认当次临时目录，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
-| grok_build · 1.0.106 | 安装 `https://x.ai/cli/grok-<ver>-linux-<arch>.gz` 到 /usr/local/bin/grok，或用 `@xai-official/grok` 包 | 专属 HOME 下的 .grok/auth.json。`grok models` 未登录也可能退出 0，须识别首行 `You are not authenticated.`。 | `grok login --device-auth` 输出 accounts.x.ai/oauth2/device 链接与 8 位设备码并轮询，也支持 `--oauth` 回调。`grok logout` 注销。 |
+| codex · 0.177.3 | 从 npm 安装固定版本的 `@openai/codex` 及对应平台包 | 先创建专属 CODEX_HOME 并在 config.toml 写入 `cli_auth_credentials_store = "file"`，落盘 auth.json。目录缺失会导致状态命令加载失败。 | `codex login status` 的 0/1 表示已登录/未登录。`codex login --device-auth` 显示 auth.openai.com/codex/device 和设备码并轮询。`codex logout` 注销。 |
+| agy · 1.5.29（Gemini 订阅） | 从 Google 官方存储下载 `1.5.29-4984632496750592` 对应架构的归档，校验固定 SHA-512 | 缺 org.freedesktop.secrets 时自动回退至专属 HOME 下的 .gemini 文件存储。`agy models` 或 `agy usage --json` 配合 CI=true、stdin=DEVNULL，未登录约 1 秒内退出 1。 | 500×32 PTY 注入 `SSH_CONNECTION=127.0.0.1 12345 127.0.0.1 22` 及 `SSH_TTY=/dev/pts/0` 触发 Remote SSH OAuth。支持 Google OAuth 或 Cloud 项目，解析 OSC 8 链接，浏览器完成授权后回填授权码。注销清理该 HOME 的凭据。 |
+| codebuddy · 2.191.0（WorkBuddy） | Node.js 22，从 npm 安装固定版本的 `@tencent-ai/codebuddy-code` | Linux 专属 HOME 下的 .local/share/CodeBuddyExtension/Data/Public/auth/ 保存订阅凭据。文件状态用于初步检测，实际可调用性由探针验证。 | 受限 PTY 启动 `codebuddy --permission-mode dontAsk --tools "" --strict-mcp-config`，首次仅确认当次临时目录，选择中国站、国际站或企业域，回填浏览器 localhost 回调地址。注销清理该配置的凭据。 |
+| grok_build · 1.0.106 | 从官方 npm 平台包提取 `grok.br`，用内置 Node 解压到 `bin/grok` | 专属 HOME 下的 .grok/auth.json。`grok models` 未登录也可能退出 0，须识别首行 `You are not authenticated.`。 | `grok login --device-auth` 输出 accounts.x.ai/oauth2/device 链接与 8 位设备码并轮询，也支持 `--oauth` 回调。`grok logout` 注销。 |
+
+### 管理员在线升级 CLI
+
+「管理 → LLM Provider 配置 → 原生 CLI 运行环境」显示当前运行版本和目标稳定版。Runner 从 npm 的 `latest` 标签或 Google 的架构专属 manifest 查询目标，检查结果缓存 5 分钟。「检查更新」立即刷新。管理会话发起升级时返回 HTTP 202，页面每 1.5 秒轮询 Runner 的本地任务状态。同一引擎在途请求共用一个任务。
+
+升级在 `cli_homes/.cli-runtime/<engine>/.staging-<id>/` 下载和自检，使用独立的临时 HOME。Codex、CodeBuddy 由内置 npm 校验包完整性并以 `--ignore-scripts` 安装；Grok 校验平台包 SHA-512 并解压其中的 Brotli 程序，agy 按官方 manifest 校验 SHA-512 并提取普通文件。任何下载、校验或版本自检错误都会显示在管理页，可直接重试。
+
+自检通过后，Runner 将安装目录移入同卷的 `releases/`，原子切换 `current`，保留当前与上一份安装。后续调用、登录、目录查询、注销和版本探测选择内置与已激活程序中的较高版本；相同版本使用镜像程序。重启后继续使用卷内的有效安装，并清理中断的暂存目录。账号目录、登录草稿与凭据交接记录各自独立。
 
 ### 账号模型目录与编辑会话
 
 | 固定版本 | 目录来源 | 鉴权与临时错误 |
 | --- | --- | --- |
-| Codex 0.175.0 | 在独占槽位中轮转缓存后运行 `codex debug models`，读取本次写入的可见条目。 | 未生成新缓存时用 app-server 的 `model/list` 区分远端 401 和网络失败。 |
-| agy 1.5.27-6126849739325440 | `agy models` 提供文本列表，仅支持帮助选项。 | 未登录时退出 1 并写 stderr，网络超时单独报错。 |
-| CodeBuddy 2.190.0 | 此版会将位置参数 `models` 作为对话内容。使用 `--acp` 的 `initialize` 和 `session/new` 读取 `result.models.availableModels[].modelId`。 | 本地轮询检查有效的 `*.info`。ACP 会拒绝损坏的登录，离线时也可能返回站点内置清单；实际可调用性由所选轻量模型的连接探针验证。 |
+| Codex 0.177.3 | 在独占槽位中轮转缓存后运行 `codex debug models`，读取本次写入的可见条目。 | 未生成新缓存时用 app-server 的 `model/list` 区分远端 401 和网络失败。 |
+| agy 1.5.29-4984632496750592 | `agy models` 提供文本列表，仅支持帮助选项。 | 未登录时退出 1 并写 stderr，网络超时单独报错。 |
+| CodeBuddy 2.191.0 | 此版会将位置参数 `models` 作为对话内容。使用 `--acp` 的 `initialize` 和 `session/new` 读取 `result.models.availableModels[].modelId`。 | 本地轮询检查有效的 `*.info`。ACP 会拒绝损坏的登录，离线时也可能返回站点内置清单；实际可调用性由所选轻量模型的连接探针验证。 |
 | Grok Build 1.0.106 | `grok models` 会复用新鲜缓存；轮转旧文件后只读取本次写出的 `.grok/models_cache.json`。 | 401 和网络中断均可能退出 0 并输出内置清单。Runner 只在临时目录检查诊断，复原旧缓存，向调用者返回错误码。 |
 
 新建调用 `POST /admin/llm-providers/cli-setup`，旧入口 `codex-setup` 仍可使用。修改已有服务时，临时登录由管理员会话发起，Redis 将临时 ID 绑定到服务和目标引擎一小时。登录事件、状态、目录均在隔离的 `.staging/<UUID>` 下处理。放弃修改会清理临时目录及会话，业务推理始终使用正式服务目录。创建与清理临时会话时顺带回收超过两小时且未使用的临时目录。
@@ -92,6 +100,6 @@ CLI 推理优先采用厂商通过 `usage` 返回的 Token 计数。缺少可用
 
 第一阶段自动化验证使用 PostgreSQL、Redis 和本地模型夹具。Runner 持续集成使用 stub 二进制校验 argv、隔离、取消和输出解析，登录测试使用有归属的临时监听器。真实订阅授权、运行真实推理与容器重建后复用凭据属于上线前单独验收，本矩阵记录的安装、参数和无头状态探测不能替代这些验收。
 
-固定镜像实测：Codex 和 Grok 的设备码命令可提取授权链接与设备码；agy 的个人 OAuth 与 Cloud 项目菜单可进入授权链接；CodeBuddy 需先确认本次空目录，然后选择站点，企业站点还会提示输入服务地址。Linux 下 CodeBuddy 2.190.0 的文件凭据位于该 HOME 的 `.local/share/CodeBuddyExtension/Data/Public/auth/*.info`，同名 `.info.logged-out` 标记表示已注销。Grok 的 `GROK_SANDBOX` 仅为推理设置，登录、状态探测和注销使用原生认证子命令的默认环境。
+固定镜像实测：Codex 和 Grok 的设备码命令可提取授权链接与设备码；agy 的个人 OAuth 与 Cloud 项目菜单可进入授权链接；CodeBuddy 需先确认本次空目录，然后选择站点，企业站点还会提示输入服务地址。Linux 下 CodeBuddy 2.191.0 的文件凭据位于该 HOME 的 `.local/share/CodeBuddyExtension/Data/Public/auth/*.info`，同名 `.info.logged-out` 标记表示已注销。Grok 的 `GROK_SANDBOX` 仅为推理设置，登录、状态探测和注销使用原生认证子命令的默认环境。
 
 网页登录要求两端配置相同的内部共享密钥。事件缓冲最多 500 条、64 KiB。关闭抽屉会终止会话；临时断线时浏览器自动携带事件序号续传。完成或过期后短时保留终态供浏览器读取。回调路径只返回一次 HTTP 状态码，CLI 的重定向响应不会触发第二次请求。Stub 测试覆盖四款引擎、真实 PTY、环回监听器、跨会话拒绝与注销。实机认证入口的检查使用空 HOME，真实订阅登录、付费模型推理和容器重建后的凭据复用需由持有测试账号的运维人员验证。

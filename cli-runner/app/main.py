@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app import upgrade_api
 from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute
 from app.auth_api import router as auth_router
 from app.auth_api import sessions
@@ -26,13 +27,19 @@ from app.executor import (
 )
 from app.handoffs import router as handoff_router
 from app.output import RunnerError
+from app.runtime_upgrade import clean_staging
+from app.upgrade_api import Upgrades
+from app.upgrade_api import router as upgrade_router
 
 
 @asynccontextmanager
 async def lifespan(app):
+    clean_staging()
+    upgrade_api.upgrades = Upgrades()
     try:
         yield
     finally:
+        await upgrade_api.upgrades.close()
         pending = list(sessions.sessions.values())
         for session in pending:
             sessions.remove(session)
@@ -182,6 +189,7 @@ async def stream(provider_id: UUID, body: Execute, request: Request):
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
+router.include_router(upgrade_router)
 router.include_router(auth_router)
 router.include_router(handoff_router)
 app.include_router(router)

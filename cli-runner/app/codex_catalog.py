@@ -10,6 +10,7 @@ from pathlib import Path
 
 from app.credentials import auth_revision
 from app.output import RunnerError
+from app.runtime_upgrade import resolve_binary
 
 # 固定版 CLI 请求事件中的状态码。只检查已携带认证头的 /models 请求。
 STATUS = re.compile(
@@ -23,7 +24,7 @@ async def retry_catalog(run, env, max_bytes):
     config = Path(env["CODEX_HOME"])
     revision = auth_revision(config)
     proc = await asyncio.create_subprocess_exec(
-        "codex",
+        await resolve_binary("codex"),
         "app-server",
         cwd=run,
         env={**env, "RUST_LOG": "off,codex_otel.log_only=info", "CODEX_SQLITE_HOME": str(run)},
