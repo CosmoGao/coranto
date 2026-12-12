@@ -213,6 +213,44 @@ async def test_staged_login(app, new_client, runner, tmp_path, source, save, mon
             assert (
                 await admin.patch(path, json={**payload, "cli_staging_id": other})
             ).status_code == 401
+            upstream = home / ".codex/fixture-models.json"
+            offline = upstream.with_suffix(".offline")
+            upstream.rename(offline)
+            failed = await admin.patch(path, json=payload)
+            assert (
+                failed.status_code == 502
+                and failed.json()["error"]["code"] == "CLI_EXECUTION_FAILED"
+            )
+            assert (await admin.get(path)).json() == original
+            assert (await admin.get(auth + "/status", params=query)).json()["authenticated"]
+            offline.rename(upstream)
+            if source == "cli_native":
+                revoked = home / "revoked"
+                revoked.touch()
+                denied = await admin.patch(path, json=payload)
+                assert (
+                    denied.status_code == 401
+                    and denied.json()["error"]["code"] == "CLI_AUTH_REQUIRED"
+                )
+                assert (await admin.get(path)).json() == original
+                assert not (await admin.get(auth + "/status", params=query)).json()["authenticated"]
+                assert old.read_text() == "original-fixture"
+                original_catalog = {
+                    "provider_type": "cli_native",
+                    "provider_id": original["id"],
+                    "cli_engine": "agy",
+                }
+                assert (await admin.post(PROVIDERS + "/models", json=original_catalog)).json() == {
+                    "models": ["fixture-model"]
+                }
+                revoked.unlink()
+                relogin = await admin.post(auth + "/sessions", params=query, json={})
+                assert relogin.status_code == 201
+                async with asyncio.timeout(8):
+                    events = await admin.get(
+                        f"{auth}/sessions/{relogin.json()['session_id']}/events", params=query
+                    )
+                assert '"authenticated"' in events.text
             saved = await admin.patch(path, json=payload)
             assert saved.status_code == 200, saved.text
             assert saved.json()["cli_engine"] == "codex" and saved.json()["credential_updated_at"]

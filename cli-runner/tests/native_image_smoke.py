@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import secrets
+import shutil
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -51,18 +52,18 @@ async def verify_codex_catalog():
         )
         template = json.loads(bundled)["models"][0]
         visible = ["fixture-fast", "fixture-deep"]
-        revoked = False
 
         class Catalog(BaseHTTPRequestHandler):
             def do_GET(self):
                 if self.path.split("?")[0] != "/models":
                     self.send_error(404)
                     return
-                if revoked:
-                    self.send_response(401)
+                if self.server.reply != 200:
+                    self.send_response(self.server.reply)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(b'{"error":{"code":"token_invalidated"}}')
+                    if self.server.reply == 401:
+                        self.wfile.write(b'{"error":{"code":"token_invalidated"}}')
                     return
                 models = [dict(template, slug=slug, visibility="list") for slug in visible]
                 models.append(dict(template, slug="fixture-hidden", visibility="hide"))
@@ -75,6 +76,7 @@ async def verify_codex_catalog():
                 pass
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
+            server.reply = 200
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -83,7 +85,8 @@ async def verify_codex_catalog():
                 assert await executor.codex_model_names(run, home, env) == visible
                 visible[1] = "fixture-new"
                 assert await executor.codex_model_names(run, home, env) == visible
-                revoked = True
+                await verify_codex_switch(config, server)
+                server.reply = 401
                 try:
                     await executor.codex_model_names(run, home, env)
                 except RunnerError as error:
@@ -96,7 +99,7 @@ async def verify_codex_catalog():
                 replacement = config / "login-fixture.json"
                 replacement.write_bytes((config / "auth.json").read_bytes())
                 replacement.replace(config / "auth.json")
-                revoked = False
+                server.reply = 200
                 assert await executor.is_authenticated("codex", run, home, env)
                 assert await executor.codex_model_names(run, home, env) == visible
             finally:
@@ -111,6 +114,63 @@ async def verify_codex_catalog():
             raise AssertionError("断网时不能将 CLI 内置目录返回给管理员")
 
     return provider
+
+
+async def verify_codex_switch(selected_config, server):
+    # 临时账号沿用刚选模的凭据和缓存，厂商在保存前改变响应。
+    target, stage_id = uuid4(), uuid4()
+    staged = executor.HOMES / ".staging" / str(stage_id)
+    shutil.copytree(selected_config, staged / ".codex")
+    with executor.workspace(target, ADAPTER_REGISTRY["grok_build"]) as (_, home, _):
+        old = home / ".grok/auth.json"
+        old.write_text("original-fixture")
+    workspace = executor.workspace
+
+    @contextmanager
+    def test_workspace(*args, **kwargs):
+        with workspace(*args, **kwargs) as work:
+            if "CODEX_HOME" in work[2]:
+                with (Path(work[2]["CODEX_HOME"]) / "config.toml").open("a") as config:
+                    config.write(f'openai_base_url = "http://127.0.0.1:{server.server_port}"\n')
+            yield work
+
+    with patch.object(executor, "workspace", test_workspace):
+        transfer = Transfer(
+            target,
+            Handoff(
+                handoff_id=uuid4(),
+                staging_id=stage_id,
+                engine="codex",
+                previous_engine="grok_build",
+            ),
+        )
+        credential = staged / ".codex/auth.json"
+        before = credential.read_bytes()
+        cache = staged / ".codex/models_cache.json"
+        selected = cache.read_bytes()
+        for status, expected in [(503, "CLI_EXECUTION_FAILED"), (401, "CLI_AUTH_REQUIRED")]:
+            server.reply = status
+            try:
+                await transfer.prepare()
+            except RunnerError as error:
+                assert error.code == expected, error.code
+            else:
+                raise AssertionError("Codex 目录校验失败时应在交接前返回")
+            assert old.read_text() == "original-fixture" and credential.read_bytes() == before
+            assert cache.read_bytes() == selected
+            assert not transfer.record.exists() and not transfer.backup.exists()
+
+        # 模拟重新登录替换凭据，再用同一临时目录保存。
+        replacement = credential.with_suffix(".renewed")
+        replacement.write_bytes(before)
+        replacement.replace(credential)
+        server.reply = 200
+        await transfer.prepare()
+        assert (transfer.backup / ".grok/auth.json").read_text() == "original-fixture"
+        await transfer.finish()
+        assert not transfer.backup.exists() and not staged.exists()
+        with executor.workspace(target, ADAPTER_REGISTRY["codex"]) as work:
+            assert await executor.is_authenticated("codex", *work)
 
 
 async def expect_catalog_error(engine, workspace, code):

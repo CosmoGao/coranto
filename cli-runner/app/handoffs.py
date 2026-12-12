@@ -95,11 +95,8 @@ class Transfer:
                 raise RunnerError("CLI_AUTH_REQUIRED")
             adapter = ADAPTER_REGISTRY[self.data.engine]
             with executor.workspace(self.data.staging_id, adapter, staged=True) as work:
-                if self.data.engine in {"grok_build", "codebuddy"}:
-                    # 保存前强制刷新 Grok 目录或建立新的 ACP 会话，跳过快速登录轮询。
-                    await provider_model_names(self.data.engine, *work)
-                elif not await executor.is_authenticated(self.data.engine, *work):
-                    raise RunnerError("CLI_AUTH_REQUIRED")
+                # 用同一账号目录查询复核当前授权。失败时会话、原目录和交接记录均未改动。
+                await provider_model_names(self.data.engine, *work)
             await sessions.close_provider(self.data.staging_id, staged=True)
         await sessions.close_provider(self.provider_id)
         self.record_intent()
