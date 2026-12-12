@@ -55,6 +55,13 @@ async def test_codex_setup_catalog_and_probe(app, new_client, runner, tmp_path, 
         model_file = home / ".codex/fixture-models.json"
         model_file.unlink()
         assert (await admin.post(catalog, json=request)).status_code == 502
+        values = {**selection, "name": "已配置", "is_enabled": True}
+        failed = await admin.patch(path, json=values)
+        assert (
+            failed.status_code == 502 and failed.json()["error"]["code"] == "CLI_EXECUTION_FAILED"
+        )
+        assert (await admin.get(path)).json() == first
+        assert (await admin.get(path + "/cli-auth/status")).json()["authenticated"]
         # 上游离线时 CLI 仍成功输出内置目录，业务调用原有的缓存应保留。
         cache = home / ".codex/models_cache.json"
         assert json.loads(cache.read_bytes())["models"][0]["slug"] == "fixture-fast"
@@ -63,7 +70,7 @@ async def test_codex_setup_catalog_and_probe(app, new_client, runner, tmp_path, 
         model_file.write_text('{"models":[{"slug":"fixture-new","visibility":"list"}]}')
         assert (await admin.post(catalog, json=request)).json() == {"models": ["fixture-new"]}
 
-        response = await admin.patch(path, json={**selection, "name": "已配置", "is_enabled": True})
+        response = await admin.patch(path, json=values)
         assert response.status_code == 200 and response.json()["id"] == target
         assert (await admin.get(path)).json()["light_model"] == selection["light_model"]
         response = await admin.post(path + "/test")
