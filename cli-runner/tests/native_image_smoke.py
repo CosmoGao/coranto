@@ -19,6 +19,7 @@ import httpx
 from app import executor
 from app.adapters import ADAPTER_REGISTRY, Command, Execute
 from app.catalog import provider_model_names
+from app.handoffs import Handoff, Transfer
 from app.main import app
 from app.output import RunnerError
 
@@ -121,7 +122,39 @@ async def expect_catalog_error(engine, workspace, code):
         raise AssertionError(f"{engine} 应返回 {code}")
 
 
-async def verify_grok_catalog():
+async def expect_handoff_error(provider, staging_id, engine, code, **fixture_env):
+    transfer = Transfer(
+        provider,
+        Handoff(
+            handoff_id=uuid4(), staging_id=staging_id, engine=engine, previous_engine="codex"
+        ),
+    )
+    original = transfer.live / ".codex/auth.json"
+    before = original.read_bytes()
+    workspace = executor.workspace
+
+    @contextmanager
+    def staged_workspace(*args, **kwargs):
+        with workspace(*args, **kwargs) as work:
+            work[2].update(fixture_env)
+            yield work
+
+    with patch.object(executor, "workspace", staged_workspace):
+        try:
+            await transfer.prepare()
+        except RunnerError as error:
+            assert error.code == code, error.code
+        else:
+            raise AssertionError("目标账号校验失败时应保留原凭据")
+    assert (
+        transfer.stage.is_dir()
+        and not transfer.record.exists()
+        and not transfer.backup.exists()
+    )
+    assert original.read_bytes() == before
+
+
+async def verify_grok_catalog(provider):
     status = 200
     name = "fixture-fast"
 
@@ -145,7 +178,8 @@ async def verify_grok_catalog():
         def log_message(self, *args):
             pass
 
-    with executor.workspace(uuid4(), ADAPTER_REGISTRY["grok_build"]) as work:
+    staged = uuid4()
+    with executor.workspace(staged, ADAPTER_REGISTRY["grok_build"], staged=True) as work:
         run, home, env = work
         config = home / ".grok"
         (config / "auth.json").write_text("{}")
@@ -163,7 +197,27 @@ async def verify_grok_catalog():
                 status = 401
                 await expect_catalog_error("grok_build", work, "CLI_AUTH_REQUIRED")
                 assert not await executor.is_authenticated("grok_build", *work)
-                (config / "auth.json").write_text('{"renewed":true}')
+                credential = config / "auth.json"
+                credential.write_text('{"renewed":true}')
+                status = 200
+                assert await provider_model_names("grok_build", *work) == [name]
+                cached = (config / "models_cache.json").read_bytes()
+                for response_status, code in [
+                    (500, "CLI_EXECUTION_FAILED"),
+                    (401, "CLI_AUTH_REQUIRED"),
+                ]:
+                    status = response_status
+                    await expect_handoff_error(
+                        provider,
+                        staged,
+                        "grok_build",
+                        code,
+                        XAI_API_KEY="fixture",
+                        GROK_MODELS_LIST_URL=env["GROK_MODELS_LIST_URL"],
+                    )
+                    assert (config / "models_cache.json").read_bytes() == cached
+                    assert credential.read_text() == '{"renewed":true}'
+                credential.write_text('{"renewed":"again"}')
             finally:
                 server.shutdown()
                 thread.join()
@@ -173,8 +227,9 @@ async def verify_grok_catalog():
         assert await executor.is_authenticated("grok_build", *work)
 
 
-async def verify_codebuddy_catalog():
-    with executor.workspace(uuid4(), ADAPTER_REGISTRY["codebuddy"]) as work:
+async def verify_codebuddy_catalog(provider):
+    staged = uuid4()
+    with executor.workspace(staged, ADAPTER_REGISTRY["codebuddy"], staged=True) as work:
         _, home, env = work
         config = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
         config.mkdir(parents=True)
@@ -182,6 +237,9 @@ async def verify_codebuddy_catalog():
         credential.write_text("invalid")
         await expect_catalog_error("codebuddy", work, "CLI_AUTH_REQUIRED")
         assert not await executor.is_authenticated("codebuddy", *work)
+        credential.write_text("damaged-after-selection")
+        await expect_handoff_error(provider, staged, "codebuddy", "CLI_AUTH_REQUIRED")
+        assert credential.read_text() == "damaged-after-selection"
         # 合成 API Key 仅传入断网子进程，验证固定版本 ACP 的实际响应形状。
         env["CODEBUDDY_API_KEY"] = "offline-fixture"
         credential.write_text("{}")
@@ -191,8 +249,8 @@ async def verify_codebuddy_catalog():
 
 async def verify():
     codex = await verify_codex_catalog()
-    await verify_grok_catalog()
-    await verify_codebuddy_catalog()
+    await verify_grok_catalog(codex)
+    await verify_codebuddy_catalog(codex)
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(

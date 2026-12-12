@@ -284,3 +284,36 @@ async def test_staged_catalog_rejection_and_relogin(client, engine):
     assert (await client.get(path + "/models", params={"engine": engine})).status_code == 401
     assert (await client.post(path + "/logout", params=params)).status_code == 200
     assert not home.exists() and (executor.HOMES / str(provider)).exists()
+
+
+@pytest.mark.parametrize("engine", ["grok_build", "codebuddy"])
+async def test_handoff_after_temporary_catalog_failure(engine, client):
+    provider, staging, op = uuid4(), uuid4(), uuid4()
+    stage = executor.HOMES / ".staging" / str(staging)
+    live = executor.HOMES / str(provider)
+    with executor.workspace(provider, ADAPTER_REGISTRY["codex"]):
+        original = live / ".codex/auth.json"
+        original.write_text("original")
+    with executor.workspace(staging, ADAPTER_REGISTRY[engine], staged=True):
+        config = credential_dir(engine, stage)
+        config.mkdir(parents=True, exist_ok=True)
+        credential = config / ("auth.json" if engine == "grok_build" else "fixture.info")
+        credential.write_text("temporary-login")
+    diagnostic = stage / "diagnostic"
+    diagnostic.write_text("Network(status: 500)")
+    path = f"/v1/providers/{provider}"
+    body = dict(
+        handoff_id=str(op), staging_id=str(staging), engine=engine, previous_engine="codex"
+    )
+    failed = await client.post(path + "/adopt-staging", json=body)
+    assert failed.status_code == 502 and failed.json()["code"] == "CLI_EXECUTION_FAILED"
+    assert original.read_text() == "original" and credential.read_text() == "temporary-login"
+    assert (await client.get("/v1/handoffs")).json() == {"handoffs": []}
+
+    diagnostic.unlink()
+    assert (await client.post(path + "/adopt-staging", json=body)).is_success
+    assert (
+        await client.post(f"{path}/handoffs/{op}/resolve", json={"committed": True})
+    ).is_success
+    assert not stage.exists() and not original.exists()
+    assert (live / credential.relative_to(stage)).read_text() == "temporary-login"

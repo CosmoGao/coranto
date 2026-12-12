@@ -57,7 +57,9 @@ if args[:1] == ["--acp"]:
         reply = {"result": {"protocolVersion": 1}}
         if request["method"] == "session/new":
             assert request["params"] == {"cwd": str(run), "mcpServers": []}
-            if (home / "revoked").exists():
+            if (home / "diagnostic").exists():
+                reply = {"error": {"code": -32603, "message": "temporarily unavailable"}}
+            elif (home / "revoked").exists():
                 reply = {"error": {"code": -32000, "message": "Authentication required"}}
             else:
                 entries = [
