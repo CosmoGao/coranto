@@ -79,6 +79,7 @@ class LLMProviderCreate(CLIFields):
 
 
 class LLMProviderPatch(CLIFields):
+    cli_staging_id: UUID | None = None
     provider_type: ProviderType | None = None
     name: ProviderName | None = None
     base_url: ProviderURL | None = None

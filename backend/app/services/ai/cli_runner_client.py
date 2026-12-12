@@ -97,6 +97,26 @@ class CLIRunnerClient:
         async with aclosing(self.frames(path, body, method=method)) as frames:
             return await anext(frames)
 
+    async def adopt_staging(self, provider_id, staging_id, engine, previous_engine, *, handoff_id):
+        result = await self.request(
+            f"/v1/providers/{provider_id}/adopt-staging",
+            {
+                "handoff_id": str(handoff_id),
+                "staging_id": str(staging_id) if staging_id else None,
+                "engine": engine,
+                "previous_engine": previous_engine,
+            },
+        )
+        if result.get("prepared") is not True:
+            raise error("CLI_CLEANUP_FAILED")
+
+    async def resolve_handoff(self, provider_id, handoff_id, *, committed):
+        result = await self.request(
+            f"/v1/providers/{provider_id}/handoffs/{handoff_id}/resolve", {"committed": committed}
+        )
+        if result.get("resolved") is not True:
+            raise error("CLI_CLEANUP_FAILED")
+
     async def logout(self, provider_id, engine, *, staged=False):
         suffix = "&staged=true" if staged else ""
         result = await self.request(

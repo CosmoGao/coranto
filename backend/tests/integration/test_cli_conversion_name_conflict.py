@@ -41,15 +41,15 @@ async def test_conflicting_http_name_preserves_original_login(
         assert '"authenticated"' in events.text
         assert (home / ".codex/auth.json").is_file()
 
-        logout = AsyncMock(wraps=runner.logout)
-        monkeypatch.setattr(runner, "logout", logout)
+        prepare = AsyncMock(wraps=runner.adopt_staging)
+        monkeypatch.setattr(runner, "adopt_staging", prepare)
         failed = await admin.patch(path, json={**http, "is_default": make_default})
         original = (await admin.get(path)).json()
         assert original["name"] == "原 CLI 服务" and original["provider_type"] == "cli_native"
         status = (await admin.get(path + "/cli-auth/status")).json()
         assert (failed.status_code, status["authenticated"]) == (409, True)
         assert failed.json()["error"]["code"] == "CONFLICT"
-        logout.assert_not_awaited()
+        prepare.assert_not_awaited()
         assert (home / ".codex/auth.json").is_file()
         assert (await admin.get(f"{PROVIDERS}/{existing.json()['id']}")).json()["is_default"]
 
@@ -57,19 +57,20 @@ async def test_conflicting_http_name_preserves_original_login(
             path, json={**http, "name": "可用名称", "is_default": make_default}
         )
         assert retried.status_code == 200 and retried.json()["is_default"] == make_default
-        logout.assert_awaited_once()
+        prepare.assert_awaited_once()
         assert not home.exists()
 
 
 async def test_concurrent_name_claim_while_runner_cleans_up(app, new_client, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def hold_cleanup(*args):
+    async def hold_cleanup(*args, **kwargs):
         entered.set()
         await release.wait()
 
-    logout = AsyncMock(side_effect=hold_cleanup)
-    monkeypatch.setattr(app.state.cli_runner, "logout", logout)
+    prepare = AsyncMock(side_effect=hold_cleanup)
+    monkeypatch.setattr(app.state.cli_runner, "adopt_staging", prepare)
+    monkeypatch.setattr(app.state.cli_runner, "resolve_handoff", AsyncMock())
     async with new_client() as admin:
         assert (await setup(admin)).status_code == 201
         first = await create_provider(admin, "先切换", CLI)
@@ -95,4 +96,4 @@ async def test_concurrent_name_claim_while_runner_cleans_up(app, new_client, mon
         assert converting.result().status_code == 200
         assert creating.result().status_code == renaming.result().status_code == 409
         assert (await admin.get(second)).json()["provider_type"] == "cli_native"
-        logout.assert_awaited_once()
+        prepare.assert_awaited_once()

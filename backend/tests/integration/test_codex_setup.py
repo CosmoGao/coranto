@@ -144,7 +144,10 @@ async def test_cli_setup_for_each_engine(app, new_client, runner, tmp_path):
 
 @pytest.mark.parametrize("cli_runner_url", ["auth_stub.py"], indirect=True)
 @pytest.mark.parametrize("source", ["openai_compatible", "cli_native"])
-async def test_staged_login_and_discard(app, new_client, runner, tmp_path, source):
+@pytest.mark.parametrize("save", [False, True], ids=["discard", "save"])
+async def test_staged_login(app, new_client, runner, tmp_path, source, save, monkeypatch):
+    monkeypatch.setattr(app.state.settings, "coranto_cli_runner_url", runner.url)
+    monkeypatch.setattr(app.state.settings, "coranto_cli_runner_token", runner.token)
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
         body = {
@@ -157,7 +160,9 @@ async def test_staged_login_and_discard(app, new_client, runner, tmp_path, sourc
             body["cli_engine"] = "agy"
         else:
             body["base_url"] = "https://fixture.example/v1"
+            body["api_key"] = "http-fixture-key"
         original = (await admin.post(PROVIDERS, json=body)).json()
+        assert original["credential_configured"] == (source == "openai_compatible")
         path = PROVIDERS + "/" + original["id"]
         auth = path + "/cli-auth"
         if source == "cli_native":
@@ -189,6 +194,39 @@ async def test_staged_login_and_discard(app, new_client, runner, tmp_path, sourc
         assert (await admin.post(PROVIDERS + "/models", json=request)).json() == {
             "models": ["staged-model"]
         }
+        if save:
+            payload = {
+                **login,
+                "provider_type": "cli_native",
+                "light_model": "staged-model",
+                "cli_staging_id": sid,
+            }
+            conflict = (await admin.get(PROVIDERS + "/" + other)).json()["name"]
+            assert (await admin.patch(path, json={**payload, "name": conflict})).status_code == 409
+            assert (await admin.get(path)).json() == original
+            assert (home / ".codex/auth.json").is_file()
+            if source == "cli_native":
+                assert old.read_text() == "original-fixture"
+            assert (
+                await admin.patch(path, json={**payload, "cli_engine": "codebuddy"})
+            ).status_code == 401
+            assert (
+                await admin.patch(path, json={**payload, "cli_staging_id": other})
+            ).status_code == 401
+            saved = await admin.patch(path, json=payload)
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["cli_engine"] == "codex" and saved.json()["credential_updated_at"]
+            assert (await admin.patch(path, json=payload)).json() == saved.json()
+            assert not home.exists()
+            assert not await app.state.redis.exists("coranto:cli_staging:" + sid)
+            if source == "cli_native":
+                assert not old.exists()
+            assert (await admin.get(auth + "/status")).json()["authenticated"]
+            assert (await admin.post(path + "/test")).status_code == 200
+            assert (
+                home.parent.parent / original["id"] / "probe-model"
+            ).read_text() == "staged-model"
+            return
         assert (await admin.delete(auth + "/staging/" + sid)).status_code == 204
         assert not home.exists()
         assert (await admin.delete(auth + "/staging/" + sid)).status_code == 204

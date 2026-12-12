@@ -19,6 +19,7 @@ from app.schemas.ai import (
     CLISetupCreate,
     CLIStagingView,
 )
+from app.services.ai.cli_handoff import get_staging, staging_key
 from app.services.ai.provider import get_provider
 
 router = APIRouter(
@@ -44,25 +45,9 @@ class CLITarget:
         return f"/v1/providers/{self.id}/{operation}?{self.query}"
 
 
-def staging_key(staging_id):
-    return f"coranto:cli_staging:{staging_id}"
-
-
-async def get_staging(request, provider_id, staging_id):
-    key = staging_key(staging_id)
-    redis = request.app.state.redis
-    raw = await redis.get(key)
-    if not raw:
-        return None
-    binding = CLIStagingView.model_validate_json(raw)
-    if binding.provider_id != provider_id or binding.staging_id != staging_id:
-        raise AppError(422, "CLI_PROVIDER_REQUIRED", "临时登录与当前服务不匹配。")
-    return binding if await redis.expire(key, 3600) else None
-
-
 async def resolve_cli_target(provider, request, staging_id):
     if staging_id:
-        binding = await get_staging(request, provider.id, staging_id)
+        binding = await get_staging(request.app.state.redis, provider.id, staging_id)
         if not binding:
             raise AppError(401, "CLI_AUTH_REQUIRED", "临时登录已过期，请重新连接。")
         return CLITarget(provider, binding.cli_engine, staging_id)
@@ -92,7 +77,7 @@ async def discard_staging(
     provider_id: UUID, staging_id: UUID, _identity: Admin, db: DB, request: Request
 ) -> None:
     await get_provider(db, provider_id, lock=True)
-    if binding := await get_staging(request, provider_id, staging_id):
+    if binding := await get_staging(request.app.state.redis, provider_id, staging_id):
         await request.app.state.cli_runner.logout(staging_id, binding.cli_engine, staged=True)
         await request.app.state.redis.delete(staging_key(staging_id))
 

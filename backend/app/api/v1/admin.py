@@ -455,7 +455,12 @@ async def update_llm_provider(
     return await model_view(
         db,
         await llm.save_provider(
-            db, request.app.state.settings, data, provider_id, runner=request.app.state.cli_runner
+            db,
+            request.app.state.settings,
+            data,
+            provider_id,
+            runner=request.app.state.cli_runner,
+            redis=request.app.state.redis,
         ),
     )
 
@@ -464,7 +469,9 @@ async def update_llm_provider(
 async def remove_llm_provider(
     provider_id: UUID, request: Request, _identity: Admin, db: DB
 ) -> None:
-    await llm.delete_provider(db, provider_id, request.app.state.cli_runner)
+    await llm.delete_provider(
+        db, provider_id, request.app.state.cli_runner, redis=request.app.state.redis
+    )
 
 
 @router.post("/llm-providers/{provider_id}/test")

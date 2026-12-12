@@ -32,6 +32,7 @@ from app.schemas.ai import (
     TaskType,
     UsageStatus,
 )
+from app.services.ai import cli_handoff
 from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ai.quota import Charge, Quota, Tokens
 from app.services.ingest.urls import SecretRedactor
@@ -209,11 +210,7 @@ def provider_view(
 
 async def get_provider(db: AsyncSession, provider_id: UUID, *, lock: bool = False) -> LLMProvider:
     if lock:
-        await db.execute(
-            select(
-                func.pg_advisory_xact_lock(func.hashtextextended(f"llm-provider:{provider_id}", 0))
-            )
-        )
+        await cli_handoff.lock_provider(db, provider_id)
     provider = await db.get(LLMProvider, provider_id, populate_existing=lock)
     if provider is None:
         raise AppError(404, "NOT_FOUND", "找不到该模型服务。")
@@ -237,9 +234,9 @@ async def resolve_embedding_provider(
     if provider is None:
         return None
     if provider.provider_type == "cli_native":
-        if not provider.embedding_provider_id:
+        if not provider.embedding_provider_id or provider.embedding_provider_id == provider.id:
             return None
-        provider = await db.get(LLMProvider, provider.embedding_provider_id)
+        provider = await db.get(LLMProvider, provider.embedding_provider_id, populate_existing=True)
         if not provider or not provider.is_enabled or provider.provider_type != "openai_compatible":
             return None
     return provider if provider.embedding_model else None
@@ -304,6 +301,7 @@ async def save_provider(
     provider_id: UUID | None = None,
     *,
     runner: CLIRunnerClient | None = None,
+    redis=None,
 ) -> LLMProvider:
     clear = isinstance(data, LLMProviderPatch) and data.clear_credentials
     key = read_api_key(data.api_key)
@@ -316,11 +314,27 @@ async def save_provider(
         is_default=False,
         max_context_tokens=128000,
     )
+    runner = runner or CLIRunnerClient(settings)
+    staging_id = data.cli_staging_id if isinstance(data, LLMProviderPatch) else None
     previous_key = None
     previous_url = None
     previous_engine = None
     if provider_id is not None:
         provider = await get_provider(db, provider_id, lock=True)
+        last = await cli_handoff.receipt(db, provider_id)
+        if last:
+            if not last.value_json["complete"]:
+                await cli_handoff.resolve_locked(
+                    db, runner, redis, provider_id, last.value_json["handoff_id"]
+                )
+            if (
+                staging_id
+                and last.value_json["staging_id"] == str(staging_id)
+                and provider.cli_engine == data.cli_engine
+                and provider.provider_type == (data.provider_type or provider.provider_type)
+            ):
+                await db.commit()
+                return provider
         previous_url = provider.base_url
         previous_engine = provider.cli_engine
         try:
@@ -336,7 +350,13 @@ async def save_provider(
     previous_name = provider.name
     values = data.model_dump(
         exclude_unset=True,
-        exclude={"api_key", "clear_credentials", "is_default", "embedding_provider_id"},
+        exclude={
+            "api_key",
+            "clear_credentials",
+            "is_default",
+            "embedding_provider_id",
+            "cli_staging_id",
+        },
     )
     nullable = {
         "cli_engine",
@@ -375,7 +395,9 @@ async def save_provider(
                 422, "VALIDATION_ERROR", "请选择 CLI 引擎，并使用独立 HTTP 服务绑定向量模型。"
             )
         provider.embedding_model = None
-        provider.encrypted_api_key = provider.credential_updated_at = None
+        provider.encrypted_api_key = None
+        if previous_engine is None:
+            provider.credential_updated_at = None
         provider.cli_config_json = CLIRuntimeConfig.model_validate(
             cli_config if cli_config is not None else provider.cli_config_json or {}
         ).model_dump()
@@ -421,23 +443,65 @@ async def save_provider(
         and provider.provider_type == "cli_native"
         and previous_engine == provider.cli_engine
     ):
-        status = await (runner or CLIRunnerClient(settings)).request(
+        status = await runner.request(
             f"/v1/providers/{provider.id}/status?engine={provider.cli_engine}"
         )
         if status.get("authenticated") is not True:
             raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录当前 CLI 服务。")
-    if (
-        provider_id
-        and provider.provider_type == "cli_native"
-        and provider.cli_engine != previous_engine
-    ):
-        if (runner or CLIRunnerClient(settings)).url:
-            raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录目标 CLI 服务。")
-        if previous_engine:
-            await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
-    if previous_engine and provider.provider_type == "openai_compatible":
-        await (runner or CLIRunnerClient(settings)).logout(provider.id, previous_engine)
+    changing = provider_id is not None and provider.cli_engine != previous_engine
+    if staging_id:
+        if not changing or not provider.cli_engine:
+            raise AppError(422, "CLI_PROVIDER_REQUIRED", "临时登录与目标引擎不匹配。")
+        binding = await cli_handoff.get_staging(redis, provider_id, staging_id)
+        if not binding or binding.cli_engine != provider.cli_engine:
+            raise AppError(401, "CLI_AUTH_REQUIRED", "请重新登录目标 CLI 服务。")
+    elif changing and provider.cli_engine and runner.url:
+        raise AppError(401, "CLI_AUTH_REQUIRED", "请先登录目标 CLI 服务。")
 
+    if not changing or (not previous_engine and not staging_id):
+        await persist_provider(db, provider, data, provider_id, key, clear, settings)
+        return provider
+
+    handoff_id = uuid7()
+    try:
+        await runner.adopt_staging(
+            provider_id, staging_id, provider.cli_engine, previous_engine, handoff_id=handoff_id
+        )
+        if provider.cli_engine:
+            provider.credential_updated_at = datetime.now(UTC)
+        await persist_provider(
+            db,
+            provider,
+            data,
+            provider_id,
+            key,
+            clear,
+            settings,
+            handoff_id=handoff_id,
+            staging_id=staging_id,
+        )
+    except BaseException as failure:
+        # 包括提交应答丢失。在新事务持锁读取回执，数据库不可用时保留卷上日志供 Worker 恢复。
+        await db.rollback()
+        try:
+            committed = await cli_handoff.reconcile(db, runner, redis, provider_id, handoff_id)
+        except Exception:
+            await db.rollback()
+            committed = False
+        if committed and isinstance(failure, Exception):
+            return await get_provider(db, provider_id)
+        raise
+    try:
+        await cli_handoff.reconcile(db, runner, redis, provider_id, handoff_id)
+    except Exception:
+        await db.rollback()
+        raise AppError(502, "CLI_HANDOFF_PENDING", "模型服务配置已保存，凭据清理待重试。") from None
+    return provider
+
+
+async def persist_provider(
+    db, provider, data, provider_id, key, clear, settings, *, handoff_id=None, staging_id=None
+):
     # 仅在写入阶段串行处理跨服务的默认项和向量绑定。
     with db.no_autoflush:
         await db.execute(PROVIDER_LOCK)
@@ -465,15 +529,25 @@ async def save_provider(
 
     db.add(provider)
     try:
+        if handoff_id:
+            await cli_handoff.record_commit(db, provider_id, handoff_id, staging_id)
         await db.commit()
     except IntegrityError:
         await db.rollback()
         raise AppError(409, "CONFLICT", "模型服务名称已存在。") from None
-    return provider
 
 
-async def delete_provider(db: AsyncSession, provider_id: UUID, runner: CLIRunnerClient) -> None:
+async def delete_provider(
+    db: AsyncSession, provider_id: UUID, runner: CLIRunnerClient, *, redis=None
+) -> None:
     provider = await get_provider(db, provider_id, lock=True)
+    last = await cli_handoff.receipt(db, provider_id)
+    if last:
+        if not last.value_json["complete"]:
+            await cli_handoff.resolve_locked(
+                db, runner, redis, provider_id, last.value_json["handoff_id"]
+            )
+        await db.delete(last)
     if provider.provider_type == "cli_native":
         await runner.logout(provider.id, provider.cli_engine)
     await db.execute(PROVIDER_LOCK)
