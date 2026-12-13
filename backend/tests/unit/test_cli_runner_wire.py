@@ -16,7 +16,7 @@ class Answer(BaseModel):
 
 
 @pytest.mark.parametrize("engine", ["codex", "agy", "codebuddy", "grok_build"])
-async def test_cli_round_trip(cli_runner_url, engine):
+async def test_cli_round_trip(cli_runner_url, tmp_path, engine):
     provider = LLMProvider(
         id=uuid4(),
         base_url="",
@@ -30,6 +30,13 @@ async def test_cli_round_trip(cli_runner_url, engine):
         reasoning_thinking_mode="on",
         reasoning_reasoning_effort="high",
     )
+    if engine == "codebuddy":
+        home = tmp_path / "homes" / str(provider.id)
+        home.mkdir(mode=0o700, exist_ok=True)
+        home.chmod(0o700)
+        auth = home / ".local/share/CodeBuddyExtension/Data/Public/auth/fixture.info"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text("{}")
     settings = Settings.model_construct(coranto_cli_runner_url=cli_runner_url)
     settings.coranto_cli_runner_token = SecretStr("fixture")
     quota = AsyncMock()
@@ -39,6 +46,8 @@ async def test_cli_round_trip(cli_runner_url, engine):
         client.charge("enrich", None), messages, Answer, max_tokens=100
     )
     assert answer.answer == "ok" and quota.finish.await_count == 2
+    if engine == "codebuddy":
+        assert quota.finish.await_args.args[2:4] == ("ok", Tokens(8, 2, 10))
     provider.light_model = "probe"
     await client.probe(uuid4())
     fragments = [
@@ -53,7 +62,27 @@ async def test_cli_round_trip(cli_runner_url, engine):
     assert len(fragments) >= 2 and "".join(fragments) == "one [已隐藏] two"
     if engine == "grok_build":
         assert quota.finish.await_args.args[2:4] == ("ok", Tokens(8, 3, 11))
+    elif engine == "codebuddy":
+        assert quota.finish.await_args.args[2:4] == ("ok", Tokens(8, 2, 10))
     provider.light_model = "unauth"
+    with pytest.raises(AppError) as failure:
+        await client.probe(uuid4())
+    assert failure.value.code == "CLI_AUTH_REQUIRED"
+
+
+async def test_codebuddy_unauthenticated_fast_fail(cli_runner_url):
+    provider = LLMProvider(
+        id=uuid4(),
+        base_url="",
+        provider_type="cli_native",
+        cli_engine="codebuddy",
+        cli_config_json={},
+        light_model="probe",
+        reasoning_model="stream",
+    )
+    settings = Settings.model_construct(coranto_cli_runner_url=cli_runner_url)
+    settings.coranto_cli_runner_token = SecretStr("fixture")
+    client = LLMClient(provider, settings, AsyncMock())
     with pytest.raises(AppError) as failure:
         await client.probe(uuid4())
     assert failure.value.code == "CLI_AUTH_REQUIRED"

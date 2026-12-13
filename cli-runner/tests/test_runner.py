@@ -10,10 +10,10 @@ import httpx
 import pytest
 
 from app import executor
-from app.adapters import ADAPTER_REGISTRY, Command
+from app.adapters import ADAPTER_REGISTRY, Command, Execute
 from app.credentials import credential_dir
 from app.main import app
-from app.output import Output
+from app.output import Output, RunnerError
 
 
 @pytest.fixture
@@ -42,6 +42,7 @@ async def client(tmp_path, monkeypatch):
 async def test_native_calls(engine, client):
     provider = uuid4()
     path = f"/v1/providers/{provider}"
+    params = {"engine": engine}
     body = {
         "engine": engine,
         "prompt": "fixture prompt",
@@ -49,6 +50,21 @@ async def test_native_calls(engine, client):
         "model": "test",
         "output_schema": {"type": "object"},
     }
+    if engine == "codebuddy":
+        async with asyncio.timeout(2):
+            missing = await client.post(path + "/execute", json=body)
+            assert missing.status_code == 401 and missing.json() == {
+                "code": "CLI_AUTH_REQUIRED"
+            }
+            missing_stream = await client.post(
+                path + "/stream", json={**body, "model": "stream"}
+            )
+            error_frame = json.loads(missing_stream.text)
+            assert error_frame["type"] == "error" and error_frame["code"] == "CLI_AUTH_REQUIRED"
+        assert (await client.get(path + "/models", params=params)).status_code == 401
+        config = credential_dir(engine, executor.HOMES / str(provider))
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "fixture.info").write_text("{}")
     result = await client.post(path + "/execute", json=body)
     assert result.status_code == 200, result.text
     data = result.json()
@@ -68,12 +84,11 @@ async def test_native_calls(engine, client):
             "total_tokens": 8 + completion,
         },
     }
-    params = {"engine": engine}
-    if engine in {"grok_build", "codebuddy"}:
+    if engine == "grok_build":
         assert (await client.get(path + "/models", params=params)).status_code == 401
         config = credential_dir(engine, executor.HOMES / str(provider))
         config.mkdir(parents=True, exist_ok=True)
-        (config / ("fixture.info" if engine == "codebuddy" else "auth.json")).write_text("{}")
+        (config / "auth.json").write_text("{}")
     assert (await client.get(path + "/models", params=params)).json()["models"]
     async with asyncio.timeout(2):
         failure = await client.post(path + "/execute", json={**body, "model": "unauth"})
@@ -317,3 +332,265 @@ async def test_handoff_after_temporary_catalog_failure(engine, client):
     ).is_success
     assert not stage.exists() and not original.exists()
     assert (live / credential.relative_to(stage)).read_text() == "temporary-login"
+
+
+def test_codebuddy_command_system_prompt_file(tmp_path):
+    adapter = ADAPTER_REGISTRY["codebuddy"]
+    schema = {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+        "required": ["title"],
+    }
+    request = Execute(
+        engine="codebuddy",
+        model="default-model",
+        prompt="hello",
+        system="你是新闻编辑",
+        output_schema=schema,
+        effort="none",
+    )
+    command = adapter.command(request, tmp_path, stream=False, timeout=60)
+    assert "--output-format" in command.argv
+    assert command.argv[command.argv.index("--output-format") + 1] == "stream-json"
+    assert "--no-session-persistence" in command.argv
+    assert "--strict-mcp-config" in command.argv
+    assert "--include-partial-messages" not in command.argv
+    assert "--json-schema" not in command.argv
+    assert "--system-prompt" not in command.argv
+    assert command.argv[command.argv.index("--effort") + 1] == "minimal"
+    prompt_file = Path(command.argv[command.argv.index("--system-prompt-file") + 1])
+    assert prompt_file == tmp_path / "system.txt"
+    content = prompt_file.read_text()
+    assert content.startswith("你是新闻编辑\n\n")
+    expected_schema = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    assert expected_schema in content
+
+
+def test_codebuddy_usage_does_not_double_count_cache():
+    output = Output("codebuddy")
+    output.parse(
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "OK",
+            "usage": {
+                "input_tokens": 12,
+                "cache_read_input_tokens": 4,
+                "cache_creation_input_tokens": 0,
+                "output_tokens": 5,
+            },
+            "modelUsage": {
+                "default-model": {
+                    "inputTokens": 8,
+                    "cacheReadInputTokens": 4,
+                    "cacheCreationInputTokens": 0,
+                    "outputTokens": 5,
+                }
+            },
+        }
+    )
+    assert output.saw_result
+    assert output.usage == {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+    multi = Output("codebuddy")
+    multi.parse(
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "OK",
+            "modelUsage": {
+                "m1": {
+                    "inputTokens": 6,
+                    "cacheReadInputTokens": 2,
+                    "cacheCreationInputTokens": 1,
+                    "outputTokens": 3,
+                },
+                "m2": {
+                    "inputTokens": 4,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                    "outputTokens": 2,
+                },
+            },
+        }
+    )
+    assert multi.usage == {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18}
+
+    usage_only = Output("codebuddy")
+    usage_only.parse(
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "OK",
+            "usage": {
+                "input_tokens": 12,
+                "cache_read_input_tokens": 4,
+                "cache_creation_input_tokens": 2,
+                "output_tokens": 5,
+            },
+        }
+    )
+    assert usage_only.usage == {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+    fallback = Output("codebuddy")
+    fallback.parse(
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "OK",
+            "modelUsage": {"bad": {"inputTokens": True, "outputTokens": 1}},
+            "usage": {
+                "input_tokens": 2,
+                "cache_read_input_tokens": 5,
+                "output_tokens": 3,
+            },
+        }
+    )
+    assert fallback.usage == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+
+    zero = Output("codebuddy")
+    zero.parse(
+        {
+            "type": "result",
+            "is_error": False,
+            "result": "OK",
+            "modelUsage": {"m1": {"inputTokens": 0, "outputTokens": 0}},
+        }
+    )
+    assert zero.usage is None
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["401 Token expired"],
+                "errors_info": [{"status": 401, "category": "custom_model_auth"}],
+            },
+            "CLI_AUTH_REQUIRED",
+        ),
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["Session expired"],
+                "errors_info": [{"category": "auth"}],
+            },
+            "CLI_AUTH_REQUIRED",
+        ),
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["  401 Invalid API key provided"],
+            },
+            "CLI_AUTH_REQUIRED",
+        ),
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["400 Unauthorized field"],
+                "errors_info": [{"status": 400, "category": "api_error"}],
+            },
+            "CLI_EXECUTION_FAILED",
+        ),
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["403 Unauthorized for model"],
+                "errors_info": [{"status": 403, "category": "custom_model_auth"}],
+            },
+            "CLI_EXECUTION_FAILED",
+        ),
+        (
+            {
+                "type": "result",
+                "is_error": True,
+                "errors": ["500 Upstream error"],
+                "errors_info": [{"status": 500, "category": "server_error"}],
+            },
+            "CLI_EXECUTION_FAILED",
+        ),
+    ],
+)
+def test_codebuddy_error_mapping(frame, expected):
+    output = Output("codebuddy")
+    with pytest.raises(RunnerError) as failure:
+        output.parse(frame)
+    assert failure.value.code == expected
+
+
+async def test_codebuddy_http_error_boundaries_and_truncation(client, tmp_path):
+    provider = uuid4()
+    path = f"/v1/providers/{provider}"
+    home = executor.HOMES / str(provider)
+    home.mkdir(mode=0o700, exist_ok=True)
+    config = credential_dir("codebuddy", home)
+    config.mkdir(parents=True, exist_ok=True)
+    credential = config / "fixture.info"
+    credential.write_text("{}")
+
+    def payload(model):
+        return {"engine": "codebuddy", "prompt": "fixture prompt", "model": model}
+
+    # 非 401 错误（含 400 消息中含 unauthorized、403 custom_model_auth、500）不污染凭据。
+    for model in ("err400", "err403", "err500"):
+        response = await client.post(path + "/execute", json=payload(model))
+        assert response.status_code == 502 and response.json() == {
+            "code": "CLI_EXECUTION_FAILED"
+        }
+        assert not (config / ".coranto-rejected-auth").exists()
+        assert (await client.get(path + "/status", params={"engine": "codebuddy"})).json()[
+            "authenticated"
+        ]
+
+    # 缺少终态 result 帧的截断流在非流式与流式下均应报错。
+    truncated = await client.post(path + "/execute", json=payload("truncated"))
+    assert truncated.status_code == 502 and truncated.json() == {"code": "CLI_EXECUTION_FAILED"}
+    truncated_stream = await client.post(path + "/stream", json=payload("truncated"))
+    stream_events = [json.loads(line) for line in truncated_stream.text.splitlines()]
+    assert (
+        stream_events[-1]["type"] == "error"
+        and stream_events[-1]["code"] == "CLI_EXECUTION_FAILED"
+    )
+    assert not (config / ".coranto-rejected-auth").exists()
+
+    # 防御性 JSON 数组展开应能正常解析。
+    array_ok = await client.post(path + "/execute", json=payload("array"))
+    assert array_ok.status_code == 200, array_ok.text
+    assert json.loads(array_ok.json()["content"]) == {"answer": "ok"}
+    assert array_ok.json()["usage"] == {
+        "prompt_tokens": 8,
+        "completion_tokens": 2,
+        "total_tokens": 10,
+    }
+
+    # 401（不含 Unauthorized 字样）准确映射 CLI_AUTH_REQUIRED 并写入 .coranto-rejected-auth。
+    err401 = await client.post(path + "/execute", json=payload("err401"))
+    assert err401.status_code == 401 and err401.json() == {"code": "CLI_AUTH_REQUIRED"}
+    assert (config / ".coranto-rejected-auth").is_file()
+    assert not (await client.get(path + "/status", params={"engine": "codebuddy"})).json()[
+        "authenticated"
+    ]
+
+    # 凭据更新后恢复可用；验证非 dict 数组元素被拒绝为 CLI_EXECUTION_FAILED。
+    credential.write_text('{"renewed":true}')
+    assert (await client.get(path + "/status", params={"engine": "codebuddy"})).json()[
+        "authenticated"
+    ]
+    bad_cli = tmp_path / "codebuddy"
+    bad_cli.write_text(
+        "#!/usr/bin/env python3\nimport sys\n"
+        "print('fixture 1.2.3' if sys.argv[1:] == ['--version'] else '[123]')\n"
+    )
+    bad_cli.chmod(0o755)
+    malformed = await client.post(path + "/execute", json=payload("test"))
+    assert malformed.status_code == 502 and malformed.json() == {"code": "CLI_EXECUTION_FAILED"}
+    assert (await client.get(path + "/status", params={"engine": "codebuddy"})).json()[
+        "authenticated"
+    ]

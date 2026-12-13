@@ -4,6 +4,19 @@
 
 ## 未发布 [Unreleased]
 
+### 修复
+
+- 修复原生 CLI 服务 `CodeBuddy`（内置 `@tencent-ai/codebuddy-code@2.191.0`）非流式调用（管理页「测试连接」与后台文章加工 `enrich`）因输出 JSON 数组导致 100% 返回 `CLI_EXECUTION_FAILED`（HTTP 502）的缺陷：统一非流式与流式输出协议为 `--output-format stream-json`、要求终态 `result` 帧并保留 JSON 数组防御性解析。
+- 消除 CodeBuddy 结构化调用因 `--json-schema` 与 `--tools ""` 冲突触发的 4 轮无效重试：移除 `--json-schema`，改由 `--system-prompt-file` 在首轮注入紧凑 JSON Schema 约束，严格维持零工具安全边界并复用后端既有 JSON 提取与 Pydantic 校验/一次修复链路。
+- 为 CodeBuddy 推理补充 `--no-session-persistence` 避免在 `cli_homes` 落盘会话历史文件，增加本地凭据预检以实现未登录毫秒级快速失败；按 `errors_info` 精确区分 401 鉴权失败（返回 `CLI_AUTH_REQUIRED` 并标记 `.coranto-rejected-auth`）与 400/403/5xx 上游错误（返回 `CLI_EXECUTION_FAILED` 且不污染有效凭据）；优先按 `modelUsage` 汇总用量并修正缓存 token 重复计入。
+- 补齐 `cli-runner` 与 `backend` 单元测试，并在 `coranto-cli-runner` 成品镜像 `--network none` 断网冒烟中覆盖真实 CodeBuddy `2.191.0` 非流式探针、单轮零工具结构化输出、流式脱敏、400/403/500/401 错误与凭据拒收边界及会话不落盘校验。
+
+### 从 v0.5.0 升级与回退
+
+- 本次补丁**无数据库迁移**（沿用 Alembic `0020_independent_embedding_providers`），**无前端界面、环境变量或 Compose 配置变更**。
+- 从 `v0.5.0` 升级：记录当前 `v0.5.0` 固定镜像摘要，备份数据库与 `cli_homes` 卷后，将镜像更新为新补丁版本并重新拉起（启用 CLI 时使用 `docker compose --profile cli up -d --wait`），核对 `/api/v1/version`、`alembic current` 仍为 `0020_independent_embedding_providers`，并在管理页验证 CodeBuddy「测试连接」与后台文章加工。
+- 如需回退：停止新版 Stack（含 Runner），切回 `v0.5.0` 固定镜像与原配置重新启动即可（因无数据结构变更，无需数据库降级）。
+
 ## [v0.5.0](https://github.com/CosmoGao/coranto/releases/tag/v0.5.0) - 2026-12-13
 
 ### 独立向量模型服务

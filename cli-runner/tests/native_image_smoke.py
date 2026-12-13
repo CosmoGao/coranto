@@ -1,4 +1,4 @@
-"""在断网成品镜像里检查登录、Codex 账号目录和 Grok 推理。"""
+"""在断网成品镜像里检查登录、账号目录及 Grok 与 CodeBuddy 推理。"""
 
 import asyncio
 import base64
@@ -462,6 +462,265 @@ async def verify_codebuddy_catalog(provider):
         assert {"default-model", "fast-model"} <= set(names)
 
 
+async def verify_codebuddy_inference():
+    provider = uuid4()
+    requests = []
+    state = {"status": 200, "parts": ["OK"], "error_body": None}
+
+    class CodeBuddyStub(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            if not self.path.endswith("/chat/completions"):
+                self.send_error(404)
+                return
+            requests.append(body)
+            if state["status"] != 200:
+                self.send_response(state["status"])
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(state["error_body"]).encode())
+                return
+            usage = {
+                "prompt_tokens": 12,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens": 5,
+                "total_tokens": 17,
+            }
+            if body.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunks = (
+                    [{"role": "assistant"}] + [{"content": p} for p in state["parts"]] + [{}]
+                )
+                for delta in chunks:
+                    frame = {
+                        "id": "chatcmpl-cb-fixture",
+                        "created": 1,
+                        "object": "chat.completion.chunk",
+                        "model": body.get("model", "default-model"),
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta,
+                                "finish_reason": None if delta else "stop",
+                            }
+                        ],
+                    }
+                    if not delta:
+                        frame["usage"] = usage
+                    self.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps(
+                        {
+                            "id": "chatcmpl-cb-fixture",
+                            "created": 1,
+                            "object": "chat.completion",
+                            "model": body.get("model", "default-model"),
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "".join(state["parts"]),
+                                    },
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "usage": usage,
+                        }
+                    ).encode()
+                )
+
+        def log_message(self, *args):
+            pass
+
+    def system_text(body):
+        chunks = []
+        for message in body.get("messages", []):
+            if message.get("role") != "system":
+                continue
+            content = message.get("content", "")
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, list):
+                chunks.extend(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                )
+        return "\n".join(chunks)
+
+    workspace = executor.workspace
+    with workspace(provider, ADAPTER_REGISTRY["codebuddy"]) as (_, home, _):
+        config = home / ".local/share/CodeBuddyExtension/Data/Public/auth"
+        config.mkdir(parents=True, exist_ok=True)
+        credential = config / "test.info"
+        credential.write_text("{}")
+
+    extra_env = {}
+    expected_usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    with ThreadingHTTPServer(("127.0.0.1", 0), CodeBuddyStub) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+
+            @contextmanager
+            def offline_workspace(target, adapter, *args, **kwargs):
+                with workspace(target, adapter, *args, **kwargs) as (run, target_home, env):
+                    env.update(
+                        CODEBUDDY_BASE_URL=url,
+                        CODEBUDDY_API_KEY="offline-fixture",
+                        **extra_env,
+                    )
+                    yield run, target_home, env
+
+            probe_req = Execute(
+                engine="codebuddy",
+                model="default-model",
+                prompt="Reply with OK.",
+                timeout_seconds=60,
+            )
+            schema = {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+            }
+            structured_req = Execute(
+                engine="codebuddy",
+                model="default-model",
+                prompt="Return the structured answer.",
+                system="你是信息分析助手",
+                output_schema=schema,
+                timeout_seconds=60,
+            )
+            stream_req = Execute(
+                engine="codebuddy",
+                model="default-model",
+                prompt="Stream the fixture.",
+                timeout_seconds=60,
+            )
+            with patch.object(executor, "workspace", offline_workspace):
+                # 1. 非流式探针（execute）
+                requests.clear()
+                state.update(status=200, parts=["OK"], error_body=None)
+                (probe_res,) = [
+                    event async for event in executor.execute(provider, probe_req, False)
+                ]
+                assert probe_res["content"] == "OK", probe_res
+                assert probe_res["usage"] == expected_usage, probe_res
+                assert len(requests) == 1 and not requests[0].get("tools"), requests
+
+                # 2. 结构化输出（带 output_schema）：请求轮次严格为 1，无任何工具，首轮带 Schema
+                requests.clear()
+                state.update(status=200, parts=['{"answer":"ok"}'], error_body=None)
+                (struct_res,) = [
+                    event async for event in executor.execute(provider, structured_req, False)
+                ]
+                assert json.loads(struct_res["content"]) == {"answer": "ok"}, struct_res
+                assert struct_res["usage"] == expected_usage, struct_res
+                assert len(requests) == 1 and not requests[0].get("tools"), requests
+                sys_prompt = system_text(requests[0])
+                assert "你是信息分析助手" in sys_prompt, sys_prompt
+                assert (
+                    json.dumps(schema, ensure_ascii=False, separators=(",", ":")) in sys_prompt
+                ), sys_prompt
+
+                # 3. 流式输出（stream）：增量 delta、跨分片脱敏与终态 usage
+                requests.clear()
+                state.update(status=200, parts=["one ", "sk-fixt", "ure two"], error_body=None)
+                stream_events = [
+                    event async for event in executor.execute(provider, stream_req, True)
+                ]
+                assert len(stream_events) >= 2, stream_events
+                assert all(e["type"] == "delta" for e in stream_events[:-1]), stream_events
+                assert "".join(e["text"] for e in stream_events[:-1]) == "one [已隐藏] two"
+                assert stream_events[-1] == {"type": "done", "usage": expected_usage}
+                assert len(requests) == 1 and not requests[0].get("tools"), requests
+
+                # 4. 非 401 错误（400/403/500）：映射 CLI_EXECUTION_FAILED 且不污染有效凭据
+                for status, error_body, env_override in (
+                    (400, {"error": {"message": "Unauthorized bad param", "code": 400}}, {}),
+                    (403, {"error": {"message": "Model forbidden", "code": 403}}, {}),
+                    (
+                        500,
+                        {"error": {"message": "Internal failure", "code": 500}},
+                        {"CODEBUDDY_MAX_RETRIES": "0"},
+                    ),
+                ):
+                    extra_env.clear()
+                    extra_env.update(env_override)
+                    requests.clear()
+                    state.update(status=status, error_body=error_body)
+                    try:
+                        [event async for event in executor.execute(provider, probe_req, False)]
+                    except RunnerError as error:
+                        assert error.code == "CLI_EXECUTION_FAILED", (status, error.code)
+                    else:
+                        raise AssertionError(
+                            f"CodeBuddy 上游 {status} 应返回 CLI_EXECUTION_FAILED"
+                        )
+                    assert not (config / ".coranto-rejected-auth").exists()
+                    with workspace(provider, ADAPTER_REGISTRY["codebuddy"]) as work:
+                        assert await executor.is_authenticated("codebuddy", *work)
+
+                # 5. 非流式 401（不含 Unauthorized 字样）：写拒收并拦截下次调用
+                extra_env.clear()
+                requests.clear()
+                state.update(
+                    status=401, error_body={"error": {"message": "Token expired", "code": 401}}
+                )
+                try:
+                    [event async for event in executor.execute(provider, probe_req, False)]
+                except RunnerError as error:
+                    assert error.code == "CLI_AUTH_REQUIRED", error.code
+                else:
+                    raise AssertionError("CodeBuddy 401 应返回 CLI_AUTH_REQUIRED")
+                assert (config / ".coranto-rejected-auth").is_file()
+                with workspace(provider, ADAPTER_REGISTRY["codebuddy"]) as work:
+                    assert not await executor.is_authenticated("codebuddy", *work)
+
+                requests.clear()
+                try:
+                    [event async for event in executor.execute(provider, probe_req, False)]
+                except RunnerError as error:
+                    assert error.code == "CLI_AUTH_REQUIRED", error.code
+                else:
+                    raise AssertionError("凭据拒收后下一次调用应在本地直接拒绝")
+                assert len(requests) == 0, requests
+
+                # 6. 更新凭据后验证流式 401 同样返回 CLI_AUTH_REQUIRED 并标记拒收
+                credential.write_text('{"renewed":true}')
+                with workspace(provider, ADAPTER_REGISTRY["codebuddy"]) as work:
+                    assert await executor.is_authenticated("codebuddy", *work)
+                requests.clear()
+                try:
+                    [event async for event in executor.execute(provider, stream_req, True)]
+                except RunnerError as error:
+                    assert error.code == "CLI_AUTH_REQUIRED", error.code
+                else:
+                    raise AssertionError("CodeBuddy 流式 401 应返回 CLI_AUTH_REQUIRED")
+                assert (config / ".coranto-rejected-auth").is_file()
+                with workspace(provider, ADAPTER_REGISTRY["codebuddy"]) as work:
+                    assert not await executor.is_authenticated("codebuddy", *work)
+        finally:
+            server.shutdown()
+            thread.join()
+
+    # 7. 会话不落盘：验证 .codebuddy/projects 下无任何持久化文件
+    projects = home / ".codebuddy/projects"
+    assert not projects.exists() or not any(p.is_file() for p in projects.rglob("*")), list(
+        projects.rglob("*")
+    )
+
+
 async def verify():
     expected = {
         "codex": "0.177.3",
@@ -476,6 +735,7 @@ async def verify():
     codex = await verify_codex_catalog()
     await verify_grok_catalog(codex)
     await verify_codebuddy_catalog(codex)
+    await verify_codebuddy_inference()
     provider = uuid4()
     request = Execute(engine="grok_build", model="grok-build", prompt="Reply with OK.")
     async with httpx.AsyncClient(
@@ -506,7 +766,11 @@ async def verify():
             assert response.status_code == 401 and response.json() == {
                 "code": "CLI_AUTH_REQUIRED"
             }, (engine, response.text)
-        for engine, model in (("grok_build", "grok-build"), ("codex", "gpt-5.4")):
+        for engine, model in (
+            ("grok_build", "grok-build"),
+            ("codex", "gpt-5.4"),
+            ("codebuddy", "default-model"),
+        ):
             path = f"/v1/providers/{uuid4()}"
             body = request.model_dump() | {"engine": engine, "model": model}
             async with asyncio.timeout(8):
@@ -601,4 +865,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=volume) as homes:
         executor.HOMES = Path(homes)
         asyncio.run(verify())
-    print("四款 CLI 目录鉴权、Grok 推理与 Codex 凭据交接回滚和提交通过。")
+    print("四款 CLI 目录鉴权、Grok 与 CodeBuddy 推理及 Codex 凭据交接回滚和提交通过。")

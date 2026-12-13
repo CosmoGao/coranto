@@ -303,12 +303,14 @@ async def execute(provider, request, stream):
                 if rejected_auth(config, request.engine):
                     raise RunnerError("CLI_AUTH_REQUIRED")
                 revision = auth_revision(config, request.engine)
+                if request.engine == "codebuddy" and not revision:
+                    raise RunnerError("CLI_AUTH_REQUIRED")
             command = adapter.command(request, run, stream, timeout)
             output = Output(request.engine)
             redact = SecretRedactor()
             buffer = bytearray()
             deltas = []
-            json_lines = stream or request.engine in {"codex", "agy"}
+            json_lines = stream or request.engine in {"codex", "agy", "codebuddy"}
             try:
                 async with aclosing(
                     process(command, run, env, deadline - loop.time())
@@ -329,22 +331,28 @@ async def execute(provider, request, stream):
                             if not line.strip():
                                 continue
                             try:
-                                frame = json.loads(line)
+                                parsed = json.loads(line)
                             except ValueError:
                                 if AUTH_ERROR.search(line[:256]):
                                     raise RunnerError("CLI_AUTH_REQUIRED") from None
                                 raise
-                            fragment = output.parse(frame)
-                            if fragment:
-                                if stream:
-                                    if safe := redact.feed(fragment):
-                                        yield {"type": "delta", "text": safe}
-                                else:
-                                    deltas.append(fragment)
+                            frames = parsed if isinstance(parsed, list) else [parsed]
+                            for frame in frames:
+                                if not isinstance(frame, dict):
+                                    raise ValueError("unexpected frame")
+                                fragment = output.parse(frame)
+                                if fragment:
+                                    if stream:
+                                        if safe := redact.feed(fragment):
+                                            yield {"type": "delta", "text": safe}
+                                    else:
+                                        deltas.append(fragment)
                 if command.final_file and command.final_file.is_file():
                     if command.final_file.stat().st_size > MAX_BYTES:
                         raise RunnerError("CLI_EXECUTION_FAILED")
                     output.content = command.final_file.read_text()
+                if request.engine == "codebuddy" and not output.saw_result:
+                    raise RunnerError("CLI_EXECUTION_FAILED")
                 if not (output.content or output.has_delta or output.structured is not None):
                     raise RunnerError("CLI_EXECUTION_FAILED")
                 if stream:
