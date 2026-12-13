@@ -4,18 +4,56 @@
 
 ## 未发布 [Unreleased]
 
-### 修复
+## [v0.5.1](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1) - 2026-12-13
 
-- 修复原生 CLI 服务 `CodeBuddy`（内置 `@tencent-ai/codebuddy-code@2.191.0`）非流式调用（管理页「测试连接」与后台文章加工 `enrich`）因输出 JSON 数组导致 100% 返回 `CLI_EXECUTION_FAILED`（HTTP 502）的缺陷：统一非流式与流式输出协议为 `--output-format stream-json`、要求终态 `result` 帧并保留 JSON 数组防御性解析。
-- 消除 CodeBuddy 结构化调用因 `--json-schema` 与 `--tools ""` 冲突触发的 4 轮无效重试：移除 `--json-schema`，改由 `--system-prompt-file` 在首轮注入紧凑 JSON Schema 约束，严格维持零工具安全边界并复用后端既有 JSON 提取与 Pydantic 校验/一次修复链路。
-- 为 CodeBuddy 推理补充 `--no-session-persistence` 避免在 `cli_homes` 落盘会话历史文件，增加本地凭据预检以实现未登录毫秒级快速失败；按 `errors_info` 精确区分 401 鉴权失败（返回 `CLI_AUTH_REQUIRED` 并标记 `.coranto-rejected-auth`）与 400/403/5xx 上游错误（返回 `CLI_EXECUTION_FAILED` 且不污染有效凭据）；优先按 `modelUsage` 汇总用量并修正缓存 token 重复计入。
-- 补齐 `cli-runner` 与 `backend` 单元测试，并在 `coranto-cli-runner` 成品镜像 `--network none` 断网冒烟中覆盖真实 CodeBuddy `2.191.0` 非流式探针、单轮零工具结构化输出、流式脱敏、400/403/500/401 错误与凭据拒收边界及会话不落盘校验。
+### CodeBuddy 连接测试与文章加工修复
+
+- 修复内置 CodeBuddy 2.191.0 在「测试连接」和后台文章加工（`enrich`）中因解析 JSON 数组失败而返回 HTTP 502 的问题。Runner 统一读取 `stream-json`，兼容数组形式的事件，并要求收到终态 `result`，避免将截断的响应当成成功。[修复 PR #54](https://github.com/CosmoGao/coranto/pull/54)
+- 结构化调用在首轮通过 `--system-prompt-file` 传入 JSON Schema，消除 `--json-schema` 与禁用工具冲突引起的四轮无效重试。工具仍全部禁用，后端继续校验结果，必要时尝试一次修复。
+- 缺少本地登录凭据时直接提示登录。Runner 优先检查 `errors_info`，遇到 401 或明确的鉴权错误时返回 `CLI_AUTH_REQUIRED` 并标记该凭据被拒。普通 400、403 和 5xx 错误返回 `CLI_EXECUTION_FAILED`，保留有效凭据。
+- 推理增加 `--no-session-persistence`，不再向 `cli_homes` 写入新的 CodeBuddy 会话历史。用量优先按 `modelUsage` 汇总，修复缓存 token 重复计数。
 
 ### 从 v0.5.0 升级与回退
 
-- 本次补丁**无数据库迁移**（沿用 Alembic `0020_independent_embedding_providers`），**无前端界面、环境变量或 Compose 配置变更**。
-- 从 `v0.5.0` 升级：记录当前 `v0.5.0` 固定镜像摘要，备份数据库与 `cli_homes` 卷后，将镜像更新为新补丁版本并重新拉起（启用 CLI 时使用 `docker compose --profile cli up -d --wait`），核对 `/api/v1/version`、`alembic current` 仍为 `0020_independent_embedding_providers`，并在管理页验证 CodeBuddy「测试连接」与后台文章加工。
-- 如需回退：停止新版 Stack（含 Runner），切回 `v0.5.0` 固定镜像与原配置重新启动即可（因无数据结构变更，无需数据库降级）。
+**本补丁无数据库迁移。** Alembic 仍为 `0020_independent_embedding_providers`，前端界面、环境变量、Compose 和 Nginx 配置均未变更。
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.5.1/README.md#快速启动ghcr-预构建镜像)生成独立的数据库密码和应用密钥，设置 `CORANTO_VERSION=v0.5.1`。使用原生 CLI 时还需配置 Runner 地址、共享密钥并启用 `cli` profile。
+
+1. 记录 [v0.5.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.5.0)。暂停入口并等待任务完成，停止写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.5.1/README.md#升级前备份与回退)加密保存并校验同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 与 Redis 冷卷、原配置和密钥。启用 CLI 时，完整备份 `cli_homes` 凭据卷并保留属主和权限。
+2. 沿用原项目、卷、网络和 profile，**保留原 `CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 Runner 共享密钥 `CORANTO_CLI_RUNNER_TOKEN`**。统一使用下列固定镜像，或将版本变量设为 `CORANTO_VERSION=v0.5.1`。启用 CLI 时运行 `docker compose --profile cli up -d --wait`，纯 HTTP 部署运行 `docker compose up -d --wait`。Portainer 用户在原 Stack 更新镜像并重新部署。
+3. 确认 `/api/v1/version` 返回 `v0.5.1 / 8852c75`，`/api/v1/healthz` 和 `/api/v1/readyz` 返回正常。检查 Worker、Sandbox 和已启用的 Runner，用 `docker compose exec backend alembic current` 核对数据库版本。
+4. **升级后请用获授权的真实 CodeBuddy 账号复测。** 在「系统管理 → LLM Provider 配置」点击「测试连接」，再加工一篇测试文章，检查摘要、任务状态和用量。断网测试使用模拟上游，无法验证真实账号的授权、模型可用性和计费。
+
+回退时停止新版服务（含启用的 Runner），保留数据卷并核对新增写入。切回 v0.5.0 固定镜像、原配置、原密钥和原卷后重新启动，核对版本 `v0.5.0 / 16a51a5` 及健康状态，无需数据库降级。若数据受损，保留现有卷，将同一恢复点的 PostgreSQL、Redis 和启用的 `cli_homes` 恢复到空卷再启动。恢复后需核对备份时间点之后的写入。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.5.1`](https://github.com/CosmoGao/coranto/tree/v0.5.1) 指向 [`8852c751f10d96486a382882c778fa49327babfa`](https://github.com/CosmoGao/coranto/commit/8852c751f10d96486a382882c778fa49327babfa)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49134806433) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49136196516) 的七项检查及 `publish` 均通过。
+
+发布时，每张镜像的 `v0.5.1`、`0.5` 和 `latest` 均指向该镜像的同一多架构索引。Backend 和 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.5.1@sha256:8208de88344e6bb2ab2dde181c838e68fd257aa05f01eaee6a61c4dd5f0aa846`
+- `ghcr.io/cosmogao/coranto-web:v0.5.1@sha256:eb0d9dee21fedf165ecffe4f2bfddc8c76bc6c2b058e1fb3d9b49d91fd00cbbb`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.5.1@sha256:2defe8a5d76e8c4aa6eb55464cba3ff4cc271369883804d126fdb012e2394f12`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.5.1@sha256:9536557fd87f43a27b7eba73f31ff96a1f5dcfcd35c11acb4de95355995594fd`
+
+<details>
+<summary>各平台 manifest 摘要和验证结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:25edb746a67948ab018dafb28594e40ac00c26f0ec195f0e8bd4881a960e0319` | `sha256:606e9a2a810fa0a319728d42f04959c25e2e79783ad48f02c11dcc4273c31c68` |
+| web | `sha256:93df4779d51698e5dc65d65a14a13a7e1e648cb049d6df0563cf693c6145d40a` | `sha256:30e038286f4133634642e98ce27bdb92f4daca06d1baba7dbbf133918751bdd0` |
+| sandbox | `sha256:f27b55307ab0806395a248304da3781e2202cf86c86f50b2f9a2571eba7caaa8` | `sha256:926bda184025735f313b96f233c9472b5d0e0324582204497f8de34e7b8b684d` |
+| cli-runner | `sha256:4b58a1576ab079d8e5fdb5b38d6fe0b70db12bb26595faf581d7aefbd9108425` | `sha256:573eb38a839da755f583e5c413087be0809e5a8d6746cba9018b8f417ede87a1` |
+
+八份平台配置的 OCI 标签均匹配来源 `https://github.com/CosmoGao/coranto`、版本 `v0.5.1`、上述完整提交和许可证 `Apache-2.0`。使用空凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+断网运行正式 Runner 镜像，使用内置 CodeBuddy 2.191.0 和本地模拟上游验证了非流式连接测试、单轮无工具的结构化输出、流式脱敏、401 与 400/403/500 的错误处理，以及推理后未写入会话历史。
+
+</details>
+
+本版还包含 [v0.5.0 发布文档 #53](https://github.com/CosmoGao/coranto/pull/53)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.5.0...v0.5.1)
 
 ## [v0.5.0](https://github.com/CosmoGao/coranto/releases/tag/v0.5.0) - 2026-12-13
 
