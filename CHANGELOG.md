@@ -4,11 +4,52 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.5.0](https://github.com/CosmoGao/coranto/releases/tag/v0.5.0) - 2026-12-13
+
 ### 独立向量模型服务
 
-- 「系统管理 → LLM Provider 配置」分为对话与推理、可选向量两个区域，分别设置默认服务和测试连接。向量区支持 OpenRouter 专用目录、通用目录回退、手工输入和 1536 维校验。
-- 入库向量化、向量补算和语义检索可独立于对话服务运行。开启自动摘要但缺少默认对话服务时，先按原文生成向量，恢复对话服务后再补摘要。未配置向量服务时混合检索回退到关键词。启用后分批补算已跳过文章。新旧向量调用可在用量审计中一起筛选，日配额继续生效。
-- 管理 API 将向量字段和探针移至 `/admin/embedding-providers`。旧版对话配置请求应移除向量字段。升级前备份数据库和密钥，在线执行 Alembic `0019 → 0020`。原有向量配置自动复制并重加密，保留原先生效的默认项、文章向量和历史用量。存在独立配置或用量关联时拒绝降级，需恢复升级前备份。见[迁移说明](docs/architecture-embedding-providers.md)。
+- 在「系统管理 → LLM Provider 配置」同一页，分别为「对话与推理模型服务」和「向量模型服务（可选）」设置全局默认项、测试连接。向量区优先读取 OpenRouter 的 `/embeddings/models`，回退到 `/models` 时优先展示向量候选，也可手填模型 ID。连接测试会检查 `/embeddings` 返回的向量是否为 1536 维。[独立向量服务 #52](https://github.com/CosmoGao/coranto/pull/52)
+- HTTP 和原生 CLI 对话服务均可搭配独立向量服务。缺少默认对话服务时，可先按原文生成向量，恢复对话服务后再补摘要。缺少默认向量服务时，混合检索回退到关键词检索，显式语义检索返回 HTTP 503。启用默认向量服务后，Worker 分批补算符合条件的 `skipped` 文章。
+- 管理 API 客户端需从对话服务请求中移除旧向量字段，改用 `/api/v1/admin/embedding-providers` 管理向量配置和探针。新产生的向量用量按 `embedding_provider_id` 记账，历史用量仍可查询，个人与共享日配额继续生效。
+
+### 从 v0.4.0 升级与回退
+
+首次部署按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.5.0/README.md#快速启动ghcr-预构建镜像)生成独立的数据库密码和应用密钥，在 `.env` 中设置 `CORANTO_VERSION=v0.5.0`。使用原生 CLI 时还要配置内部 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. 记录 [v0.4.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.4.0)。暂停入口，等任务处理完毕后停止旧版 API、Worker 和启用的 Runner。按同一恢复点备份并验证 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、原部署配置及密钥。启用 CLI 时一并备份整个 `cli_homes` 卷，保留属主和权限。加密保存以上备份。
+2. **保留原 `CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 Runner 共享密钥。** 沿用原项目、卷、端口、网络和 profile，统一更新下列镜像。使用版本变量时设为 `CORANTO_VERSION=v0.5.0`。纯 HTTP 部署执行 `docker compose up -d --wait`，启用 CLI 时执行 `docker compose --profile cli up -d --wait`。Portainer 用户在原 Stack 更新镜像后重新部署。
+3. Backend 启动时在线运行 `alembic upgrade head`，从 `0019_cli_native_providers` 升至 `0020_independent_embedding_providers`。迁移会复制地址和向量模型均非空的 HTTP 配置，只沿用原先生效的向量默认项。系统用当前密钥或保留的旧密钥解密原凭据，再用当前密钥重新加密，绑定新表和新 UUID。既有文章向量和历史用量保留。离线 SQL 无法复制配置。若解密失败，事务回滚，核对原密钥后再重试。[迁移细节](docs/architecture-embedding-providers.md)
+4. 用 `docker compose exec backend alembic current` 确认到达 `0020_independent_embedding_providers (head)`。检查 `/api/v1/healthz`、`/api/v1/readyz`、Worker、Sandbox 和启用的 Runner，确认 `/api/v1/version` 返回 `v0.5.0 / 16a51a5`。核对两个默认项。原来共用凭据的服务以后需分别更新地址和凭据。
+5. **存在独立向量配置或用量关联时，迁移会拒绝直接降级。** 回退前停止新版服务，保留新版卷并核对备份后新增的写入。将同一恢复点的 PostgreSQL、Redis 和启用的 `cli_homes` 恢复到空卷，配回原配置、密钥及 v0.4.0 固定镜像，核验后再开放入口。
+
+第三方按量计费的向量接口与真实 CLI 订阅混用，仍需用获授权的生产账号验证连通性、推理和计费。
+
+### 发布核验与固定镜像
+
+注释标签 `v0.5.0` 指向 `16a51a58f31261e16d784114c6717ec1043cb122`。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/48993901876) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49066122703) 的七项门禁及 `publish` 均通过。
+
+核验时每张镜像的 `v0.5.0`、`0.5` 和 `latest` 指向同一多架构索引。Backend 和 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.5.0@sha256:2af99fa787e3728af25ee00277e25891f615de9df4c4dd4e87a0c4afe0485072`
+- `ghcr.io/cosmogao/coranto-web:v0.5.0@sha256:d969b83f131596c1cffc41fa13c1f4c62c75a4fd27b59e25b0cabcb57ef8f6f4`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.5.0@sha256:56312f7c8a528c6e7ee78f37698709c2379605f9c2e846e9b8324d2b87ce097a`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.5.0@sha256:de25a2fa3d2971c10588737428cfadf9d96c1adedff40268f7d0f22747cc07e5`
+
+<details>
+<summary>各平台 manifest 摘要与拉取结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:149375bd8bbc5a95f51d2c14a770196b60592438f048d85c349267ec06003c1b` | `sha256:18224af6146e2e63daa2d698ae411d27f5ce0bf9e23fe748863196c7107664d6` |
+| web | `sha256:d8b6e4d8acbc47e98441cd7fbf1f4f8d0e66cf58f233837de1d8ec438a2f61d8` | `sha256:6f03006817660bc3fb7db1e278ff56b3e2a58e13b9605c76c0bbd09501fc84ff` |
+| sandbox | `sha256:52927dec8fb457797d23182a500b7f5e2bef962f67deebecd00aa3053abe308d` | `sha256:e06b338c2c0446c5df60a5abc79a6a481dfe08ef604629401a1c69b8f837f0e7` |
+| cli-runner | `sha256:7ad2dd875e6afd2f535051bc98a1fa03e93afcfdbb3f21030d4f737225109d2a` | `sha256:27869f5adb33c66f22773e102fc0c612e4794dd5238358ef56f16769fd45d802` |
+
+八份平台配置的 OCI 标签均匹配来源 `https://github.com/CosmoGao/coranto`、版本 `v0.5.0`、上述完整提交和许可证 `Apache-2.0`。使用空 Docker 凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+</details>
+
+自 v0.4.0 以来的变更还包含 [v0.4.0 发布文档 #51](https://github.com/CosmoGao/coranto/pull/51)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.4.0...v0.5.0)
 
 ## [v0.4.0](https://github.com/CosmoGao/coranto/releases/tag/v0.4.0) - 2026-12-12
 
