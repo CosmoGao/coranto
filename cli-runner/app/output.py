@@ -67,7 +67,70 @@ class Output:
         self.structured = None
         self.content = ""
         self.has_delta = False
+        self.saw_result = False
         self.snapshots = {}
+
+    def _error_code(self, frame) -> str:
+        if self.engine == "codebuddy":
+            errors_info = frame.get("errors_info")
+            if isinstance(errors_info, list):
+                has_explicit_status = False
+                for entry in errors_info:
+                    if not isinstance(entry, dict):
+                        continue
+                    status = entry.get("status")
+                    if (type(status) is int and status == 401) or entry.get(
+                        "category"
+                    ) == "auth":
+                        return "CLI_AUTH_REQUIRED"
+                    if type(status) is int:
+                        has_explicit_status = True
+                if has_explicit_status:
+                    return "CLI_EXECUTION_FAILED"
+            errors = frame.get("errors")
+            if isinstance(errors, list) and any(
+                isinstance(item, str) and re.match(r"^\s*401\b", item) for item in errors
+            ):
+                return "CLI_AUTH_REQUIRED"
+        return (
+            "CLI_AUTH_REQUIRED"
+            if AUTH_ERROR.search(json.dumps(frame).encode())
+            else "CLI_EXECUTION_FAILED"
+        )
+
+    def _codebuddy_model_usage(self, frame) -> tuple[bool, dict[str, int] | None]:
+        model_usage = frame.get("modelUsage")
+        if not isinstance(model_usage, dict) or not model_usage:
+            return False, None
+        prompt = 0
+        completion = 0
+        valid = False
+        for entry in model_usage.values():
+            if not isinstance(entry, dict):
+                continue
+            inp = entry.get("inputTokens")
+            out = entry.get("outputTokens")
+            if not (type(inp) is int and type(out) is int and min(inp, out) >= 0):
+                continue
+            valid = True
+            cache_read = entry.get("cacheReadInputTokens")
+            cache_write = entry.get("cacheCreationInputTokens")
+            prompt += inp + sum(
+                n for n in (cache_read, cache_write) if type(n) is int and n >= 0
+            )
+            completion += out
+        if not valid:
+            return False, None
+        usage = (
+            dict(
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                total_tokens=prompt + completion,
+            )
+            if prompt or completion
+            else None
+        )
+        return True, usage
 
     def parse(self, frame):
         kind = frame.get("type")
@@ -81,13 +144,15 @@ class Output:
             or envelope.get("stopReason")
             in {"max_tokens", "max_turn_requests", "refusal", "cancelled"}
         ):
-            code = (
-                "CLI_AUTH_REQUIRED"
-                if AUTH_ERROR.search(json.dumps(frame).encode())
-                else "CLI_EXECUTION_FAILED"
-            )
-            raise RunnerError(code)
-        usage = envelope.get("usage") or frame.get("usage")
+            raise RunnerError(self._error_code(frame))
+        if kind == "result":
+            self.saw_result = True
+        used_model_usage = False
+        if self.engine == "codebuddy":
+            used_model_usage, model_usage = self._codebuddy_model_usage(frame)
+            if used_model_usage and model_usage is not None:
+                self.usage = model_usage
+        usage = None if used_model_usage else (envelope.get("usage") or frame.get("usage"))
         if isinstance(usage, dict):
             prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
             completion = usage.get("completion_tokens", usage.get("output_tokens"))
@@ -100,7 +165,14 @@ class Output:
                 cache_read = usage.get("cacheReadTokens", cache_read)
                 cache_write = usage.get("cacheWriteTokens", cache_write)
             if type(prompt) is int and type(completion) is int and min(prompt, completion) >= 0:
-                prompt += sum(n for n in (cache_read, cache_write) if type(n) is int and n >= 0)
+                cache_total = sum(
+                    n for n in (cache_read, cache_write) if type(n) is int and n >= 0
+                )
+                if self.engine == "codebuddy":
+                    # CodeBuddy 2.191.0 的 result.usage.input_tokens 已包含缓存 token。
+                    prompt = max(prompt, cache_total)
+                else:
+                    prompt += cache_total
                 total = usage.get("total_tokens", prompt + completion)
                 self.usage = (
                     dict(

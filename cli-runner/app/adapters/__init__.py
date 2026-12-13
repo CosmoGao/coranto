@@ -178,7 +178,7 @@ class CodeBuddy(CLIAdapter):
             self.binary,
             "-p",
             "--output-format",
-            "stream-json" if stream else "json",
+            "stream-json",
             "--model",
             request.model,
             "--max-turns",
@@ -188,13 +188,25 @@ class CodeBuddy(CLIAdapter):
             "--tools",
             "",
             "--strict-mcp-config",
+            "--no-session-persistence",
         ]
         if stream:
             args.append("--include-partial-messages")
+        system_parts = []
         if request.system:
-            args.extend(["--system-prompt", request.system])
+            system_parts.append(request.system)
         if request.output_schema:
-            args.extend(["--json-schema", json.dumps(request.output_schema)])
+            schema_json = json.dumps(
+                request.output_schema, ensure_ascii=False, separators=(",", ":")
+            )
+            system_parts.append(
+                "仅返回严格满足以下 JSON Schema 的单个 JSON 对象，"
+                f"不要输出额外解释或 Markdown 代码块：{schema_json}"
+            )
+        if system_parts:
+            args.extend(
+                ["--system-prompt-file", file(run, "system.txt", "\n\n".join(system_parts))]
+            )
         if request.effort:
             args.extend(["--effort", "minimal" if request.effort == "none" else request.effort])
         return Command(args, request.prompt)

@@ -119,6 +119,22 @@ else:
         assert args[args.index("--reasoning-effort") + 1] == "high"
     else:
         assert os.environ["CODEBUDDY_IS_SANDBOX"] == "1"
+        assert "-p" in args
+        assert args[args.index("--output-format") + 1] == "stream-json"
+        assert "--no-session-persistence" in args
+        assert "--strict-mcp-config" in args
+        assert "--json-schema" not in args
+        assert "--system-prompt" not in args
+        if model == "stream":
+            assert "--include-partial-messages" in args
+        elif model in {"test", "probe", "repair", "array"}:
+            assert "--include-partial-messages" not in args
+        if model in {"test", "repair"}:
+            assert "--system-prompt-file" in args
+            system_text = Path(args[args.index("--system-prompt-file") + 1]).read_text()
+            assert "JSON Schema" in system_text and '"type":"object"' in system_text
+        if model == "probe":
+            assert "--system-prompt-file" not in args
 prompt = (
     Path(args[args.index("--prompt-file") + 1]).read_text()
     if engine == "grok"
@@ -130,10 +146,64 @@ if engine == "agy":
     prompt = message["message"]["content"]
 assert "fixture prompt" in prompt or (model == "probe" and "Reply with OK" in prompt)
 usage = {"input_tokens": 8, "output_tokens": 2}
+cb_usage = {
+    "input_tokens": 8,
+    "cache_read_input_tokens": 3,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 2,
+}
+cb_model_usage = {
+    model: {
+        "inputTokens": 5,
+        "cacheReadInputTokens": 3,
+        "cacheCreationInputTokens": 0,
+        "outputTokens": 2,
+    }
+}
 answer = {"answer": "ok"}
 if model == "repair" and "请重新生成" not in prompt:
     answer = {}
+if engine == "codebuddy" and model in {"err401", "err400", "err403", "err500", "truncated"}:
+    print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
+    if model == "truncated":
+        if "--include-partial-messages" in args:
+            print(
+                json.dumps({"type": "stream_event", "event": {"delta": {"text": "partial "}}}),
+                flush=True,
+            )
+        print(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": "partial "}]},
+                }
+            )
+        )
+    else:
+        cases = {
+            "err401": (401, "custom_model_auth", "401 Token expired"),
+            "err400": (400, "api_error", "400 Unauthorized parameter"),
+            "err403": (403, "custom_model_auth", "403 Forbidden: model denied"),
+            "err500": (500, "server_error", "500 Internal server error"),
+        }
+        status, category, message = cases[model]
+        print(
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "errors": [message],
+                    "errors_info": [
+                        {"status": status, "category": category, "message": message}
+                    ],
+                }
+            )
+        )
+    sys.exit()
 if model == "stream":
+    if engine == "codebuddy":
+        print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
     for part in ["one ", "sk-fixt", "ure two"]:
         if engine == "agy":
             frame = {
@@ -164,13 +234,34 @@ if model == "stream":
             "cacheWriteTokens": 0,
             "outputTokens": 3,
         }
-    print(
-        json.dumps(
-            {"event": "result", "result": {"usage": usage}}
-            if engine == "agy"
-            else {"type": "result", "usage": usage}
+    if engine == "codebuddy":
+        text = "one sk-fixture two"
+        print(
+            json.dumps(
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+            ),
+            flush=True,
         )
-    )
+        print(
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": text,
+                    "usage": cb_usage,
+                    "modelUsage": cb_model_usage,
+                }
+            )
+        )
+    else:
+        print(
+            json.dumps(
+                {"event": "result", "result": {"usage": usage}}
+                if engine == "agy"
+                else {"type": "result", "usage": usage}
+            )
+        )
 elif engine == "codex":
     Path(args[args.index("-o") + 1]).write_text(json.dumps(answer))
     print(json.dumps({"type": "turn.completed", "usage": usage}))
@@ -182,4 +273,21 @@ elif engine == "agy":
 elif engine == "grok":
     print(json.dumps({"text": json.dumps(answer), "stopReason": "end_turn", "usage": usage}))
 else:
-    print(json.dumps({"structured_output": answer, "usage": usage}))
+    payload = "OK" if model == "probe" else json.dumps(answer)
+    frames = [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": payload}]}},
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": payload,
+            "usage": cb_usage,
+            "modelUsage": cb_model_usage,
+        },
+    ]
+    if model == "array":
+        print(json.dumps(frames))
+    else:
+        for frame in frames:
+            print(json.dumps(frame))
