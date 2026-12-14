@@ -1,7 +1,9 @@
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from anyio import CancelScope
 from arq import Retry
 from arq.connections import ArqRedis
 from redis.exceptions import LockNotOwnedError, RedisError
@@ -15,6 +17,15 @@ from app.models.reports import Report
 from app.models.sources import Article, JobRun, Source
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import SearchSourceConfig, WechatProviderConfig
+from app.services.ai.cli_runner_client import error as cli_runner_error
+from app.services.ai.cli_slots import (
+    CLISlotLease,
+    acquire_cli_slot,
+    clear_job_state,
+    record_report_slot_busy,
+    resolve_cli_slot_limits,
+    safe_release_cli_slot,
+)
 from app.services.ai.embedding_provider import default_embedding_provider_query
 from app.services.ai.provider import default_provider_query
 from app.services.ai.queue import enqueue_ai, enqueue_embeddings
@@ -25,14 +36,15 @@ from app.services.ingest.pipeline import Capture, SavedArticles, capture_source,
 from app.services.ingest.sandbox_client import SANDBOX_ERRORS
 from app.services.ingest.wechat import SINGLE_IMPORT, WECHAT_BRIDGE
 from app.services.report_service import (
-    GENERATION_TIMEOUT,
+    CLI_REPORT_GENERATION_TIMEOUT,
     claim_report,
     enqueue_report_generation,
+    error_report,
     expire_reports,
     report_job_id,
     worker_report,
 )
-from app.services.report_stream import run_report_generation
+from app.services.report_stream import run_report_generation, write_report_progress
 from app.services.scraper_studio_service import (
     active_spec_query,
     cleanup_expired_studio_sessions,
@@ -52,13 +64,15 @@ from app.services.wechat_import_service import (
     finish_import,
     start_import,
 )
+from app.workers.ai_jobs import _cli_runner
 from app.workers.ai_jobs import enrich_article_job as enrich_article_job
 from app.workers.ai_jobs import translate_article_job as translate_article_job
 
+logger = logging.getLogger(__name__)
 RETRY_DELAYS = (30, 120, 300)
 FETCH_TIMEOUT = 90
 WECHAT_IMPORT_TIMEOUT = 60
-REPORT_JOB_TIMEOUT = GENERATION_TIMEOUT + 40
+REPORT_JOB_TIMEOUT = CLI_REPORT_GENERATION_TIMEOUT + 40
 RECOVERY_LEASE = timedelta(seconds=FETCH_TIMEOUT + 15)
 FETCH_ERRORS = {
     *SANDBOX_ERRORS,
@@ -91,34 +105,168 @@ async def recover_pending_reports_cron(ctx) -> None:
         await enqueue_report_generation(ctx["redis"], report_id, attempt)
 
 
-async def generate_report_job(ctx, report_id: str, attempt: int = 1) -> None:
-    report_uuid = UUID(report_id)
-    sessions, settings = ctx["sessions"], ctx["settings"]
-    started = datetime.now(UTC)
+async def _fail_report_busy_exhausted(
+    sessions,
+    report_id: UUID,
+    attempt: int,
+    job_id: str,
+    started: datetime,
+) -> None:
+    busy = cli_runner_error("CLI_RUNNER_BUSY")
     async with sessions() as db:
-        user = await db.scalar(
-            select(User)
-            .join(Report, Report.user_id == User.id)
+        report = await db.scalar(
+            select(Report)
             .where(
-                Report.id == report_uuid,
+                Report.id == report_id,
                 worker_report(),
                 Report.generation_attempt == attempt,
                 Report.status == "pending",
             )
+            .with_for_update()
         )
-        if user is None:
+        if report is None:
             return
-        claimed = await claim_report(
-            db, user, report_uuid, settings, Quota(sessions, settings), attempt
+        error_report(report, busy.code, busy.message)
+        finished = datetime.now(UTC)
+        db.add(
+            JobRun(
+                job_type="generate_report",
+                idempotency_key=job_id,
+                attempt=attempt,
+                user_id=report.user_id,
+                status="failed",
+                error_code=busy.code,
+                error_summary=busy.message,
+                duration_ms=round((finished - started).total_seconds() * 1000),
+                started_at=started,
+                finished_at=finished,
+            )
         )
-    if claimed is None:
-        return
-    report, generation = claimed
-    final = (
-        await run_report_generation(sessions, ctx["redis"], report, generation)
-        if generation
-        else report
-    )
+        await db.commit()
+
+
+async def generate_report_job(ctx, report_id: str, attempt: int = 1) -> None:
+    report_uuid = UUID(report_id)
+    sessions, settings = ctx["sessions"], ctx["settings"]
+    redis = ctx.get("redis")
+    job_id = report_job_id(report_uuid, attempt)
+    started = datetime.now(UTC)
+
+    async with sessions() as db:
+        row = (
+            await db.execute(
+                select(Report.status, Report.generation_attempt)
+                .join(User, User.id == Report.user_id)
+                .where(Report.id == report_uuid, worker_report())
+            )
+        ).one_or_none()
+        if row is None or row.generation_attempt != attempt or row.status != "pending":
+            is_active = (
+                row is not None and row.generation_attempt == attempt and row.status == "streaming"
+            )
+            if not is_active:
+                await clear_job_state(redis, job_id)
+            return
+        provider = await db.scalar(default_provider_query())
+
+    runner = _cli_runner(ctx)
+    lease: CLISlotLease | None = None
+    lease_provider_id: UUID | None = None
+    if provider is not None and provider.provider_type == "cli_native" and runner.url:
+        runner_max, effective_provider_limit = await resolve_cli_slot_limits(provider, runner)
+        acquired, lease = await acquire_cli_slot(
+            redis,
+            runner_url=runner.url,
+            provider_id=provider.id,
+            global_limit=runner_max,
+            provider_limit=effective_provider_limit,
+        )
+        if not acquired:
+            delay, slot_state = await record_report_slot_busy(
+                redis, job_id, arq_try=ctx.get("job_try", 1)
+            )
+            if delay is not None:
+                await write_report_progress(
+                    redis,
+                    report_uuid,
+                    attempt,
+                    {
+                        "stage": "queue",
+                        "message": "CLI Runner 槽位已满，报告正在排队等待执行…",
+                    },
+                )
+                logger.info(
+                    "CLI 并发槽位已满，报告延后重排",
+                    extra={
+                        "report_id": str(report_uuid),
+                        "attempt": attempt,
+                        "provider_id": str(provider.id),
+                        "slot_busy_count": slot_state.slot_busy_count,
+                        "defer_seconds": round(delay, 3),
+                        "global_limit": runner_max,
+                        "provider_limit": effective_provider_limit,
+                    },
+                )
+                raise Retry(defer=delay)
+            await _fail_report_busy_exhausted(sessions, report_uuid, attempt, job_id, started)
+            await clear_job_state(redis, job_id)
+            return
+        lease_provider_id = provider.id
+
+    handed_off = False
+    try:
+        await clear_job_state(redis, job_id)
+        async with sessions() as db:
+            user = await db.scalar(
+                select(User)
+                .join(Report, Report.user_id == User.id)
+                .where(
+                    Report.id == report_uuid,
+                    worker_report(),
+                    Report.generation_attempt == attempt,
+                    Report.status == "pending",
+                )
+            )
+            if user is None:
+                return
+            claimed = await claim_report(
+                db,
+                user,
+                report_uuid,
+                settings,
+                Quota(sessions, settings),
+                attempt,
+                runner=runner,
+            )
+        if claimed is None:
+            return
+        report, generation = claimed
+        if generation:
+            llm = generation[0]
+            initial_lease = (
+                lease
+                if lease is not None
+                and llm.runner is not None
+                and llm.provider.id == lease_provider_id
+                else None
+            )
+            if initial_lease is None and lease is not None:
+                await safe_release_cli_slot(redis, lease)
+                lease = None
+            else:
+                handed_off = initial_lease is not None
+            final = await run_report_generation(
+                sessions, redis, report, generation, initial_lease=initial_lease
+            )
+        else:
+            if lease is not None:
+                await safe_release_cli_slot(redis, lease)
+                lease = None
+            final = report
+    finally:
+        if lease is not None and not handed_off:
+            with CancelScope(shield=True):
+                await safe_release_cli_slot(redis, lease)
     if final is None:
         return
 
@@ -128,7 +276,7 @@ async def generate_report_job(ctx, report_id: str, attempt: int = 1) -> None:
         db.add(
             JobRun(
                 job_type="generate_report",
-                idempotency_key=report_job_id(report_uuid, attempt),
+                idempotency_key=job_id,
                 attempt=attempt,
                 user_id=final.user_id,
                 status=status,

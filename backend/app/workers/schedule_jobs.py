@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from anyio import CancelScope
+from arq import Retry
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,10 +22,20 @@ from app.models.schedules import (
 )
 from app.schemas.reports import ReportCreate
 from app.schemas.schedules import ScheduleFilter
+from app.services.ai.cli_runner_client import error as cli_runner_error
+from app.services.ai.cli_slots import (
+    CLISlotLease,
+    acquire_cli_slot,
+    clear_job_state,
+    record_report_slot_busy,
+    resolve_cli_slot_limits,
+    safe_release_cli_slot,
+)
+from app.services.ai.provider import default_provider_query
 from app.services.ai.quota import Quota
 from app.services.notify.base import NotificationPayload, NotifyFailure
 from app.services.report_service import (
-    GENERATION_TIMEOUT,
+    CLI_REPORT_GENERATION_TIMEOUT,
     claim_report,
     filtered_material_rows,
     get_template,
@@ -40,9 +52,10 @@ from app.services.schedule_service import (
     next_slot,
     record_run_status,
 )
+from app.workers.ai_jobs import _cli_runner
 
 logger = logging.getLogger(__name__)
-SCHEDULE_JOB_TIMEOUT = GENERATION_TIMEOUT + 40
+SCHEDULE_JOB_TIMEOUT = CLI_REPORT_GENERATION_TIMEOUT + 40
 RUN_LEASE = timedelta(seconds=SCHEDULE_JOB_TIMEOUT + 20)
 DELIVERY_LEASE = timedelta(seconds=60)
 RETRY_DELAYS = (30, 120, 300)
@@ -256,20 +269,128 @@ async def _archive_run(ctx, run_id: UUID, report_id: UUID) -> None:
         await enqueue_delivery(ctx["redis"], delivery.id, delivery.attempt, delivery.next_retry_at)
 
 
+async def _fail_run_busy_exhausted(ctx, run_id: UUID) -> None:
+    now = datetime.now(UTC)
+    busy = cli_runner_error("CLI_RUNNER_BUSY")
+    async with ctx["sessions"]() as db:
+        locked = await _lock_run(db, run_id)
+        if locked is None:
+            return
+        run, schedule = locked
+        if (
+            run.status == "running"
+            and run.started_at is not None
+            and run.started_at > now - RUN_LEASE
+        ):
+            return
+        if run.status not in {"queued", "running"}:
+            return
+        _finish_run(run, schedule, "failed", busy)
+        await db.commit()
+
+
 async def run_scheduled_report_job(ctx, run_id: str) -> None:
     run_uuid = UUID(run_id)
-    quota = Quota(ctx["sessions"], ctx["settings"])
-    claimed = await _claim_run(ctx, run_uuid, quota)
-    if claimed is None:
-        return
-    user, report_id = claimed
+    redis = ctx.get("redis")
+    job_id = f"report-run:{run_uuid}"
+    now = datetime.now(UTC)
+
     async with ctx["sessions"]() as db:
-        generation_claim = await claim_report(db, user, report_id, ctx["settings"], quota)
-    if generation_claim is not None:
-        report, generation = generation_claim
-        if generation:
-            await run_report_generation(ctx["sessions"], ctx["redis"], report, generation)
-    await _archive_run(ctx, run_uuid, report_id)
+        run_row = (
+            await db.execute(
+                select(ReportScheduleRun.status, ReportScheduleRun.started_at).where(
+                    ReportScheduleRun.id == run_uuid
+                )
+            )
+        ).one_or_none()
+        if run_row is None or run_row.status not in {"queued", "running"}:
+            await clear_job_state(redis, job_id)
+            return
+        if (
+            run_row.status == "running"
+            and run_row.started_at is not None
+            and run_row.started_at > now - RUN_LEASE
+        ):
+            return
+        provider = await db.scalar(default_provider_query())
+
+    runner = _cli_runner(ctx)
+    lease: CLISlotLease | None = None
+    lease_provider_id: UUID | None = None
+    if provider is not None and provider.provider_type == "cli_native" and runner.url:
+        runner_max, effective_provider_limit = await resolve_cli_slot_limits(provider, runner)
+        acquired, lease = await acquire_cli_slot(
+            redis,
+            runner_url=runner.url,
+            provider_id=provider.id,
+            global_limit=runner_max,
+            provider_limit=effective_provider_limit,
+        )
+        if not acquired:
+            delay, slot_state = await record_report_slot_busy(
+                redis, job_id, arq_try=ctx.get("job_try", 1)
+            )
+            if delay is not None:
+                logger.info(
+                    "CLI 并发槽位已满，定时报告延后重排",
+                    extra={
+                        "run_id": str(run_uuid),
+                        "provider_id": str(provider.id),
+                        "slot_busy_count": slot_state.slot_busy_count,
+                        "defer_seconds": round(delay, 3),
+                        "global_limit": runner_max,
+                        "provider_limit": effective_provider_limit,
+                    },
+                )
+                raise Retry(defer=delay)
+            await _fail_run_busy_exhausted(ctx, run_uuid)
+            await clear_job_state(redis, job_id)
+            return
+        lease_provider_id = provider.id
+
+    handed_off = False
+    try:
+        await clear_job_state(redis, job_id)
+        quota = Quota(ctx["sessions"], ctx["settings"])
+        claimed = await _claim_run(ctx, run_uuid, quota)
+        if claimed is None:
+            return
+        user, report_id = claimed
+        async with ctx["sessions"]() as db:
+            generation_claim = await claim_report(
+                db, user, report_id, ctx["settings"], quota, runner=runner
+            )
+        if generation_claim is not None:
+            report, generation = generation_claim
+            if generation:
+                llm = generation[0]
+                initial_lease = (
+                    lease
+                    if lease is not None
+                    and llm.runner is not None
+                    and llm.provider.id == lease_provider_id
+                    else None
+                )
+                if initial_lease is None and lease is not None:
+                    await safe_release_cli_slot(redis, lease)
+                    lease = None
+                else:
+                    handed_off = initial_lease is not None
+                await run_report_generation(
+                    ctx["sessions"],
+                    redis,
+                    report,
+                    generation,
+                    initial_lease=initial_lease,
+                )
+        if lease is not None and not handed_off:
+            await safe_release_cli_slot(redis, lease)
+            lease = None
+        await _archive_run(ctx, run_uuid, report_id)
+    finally:
+        if lease is not None and not handed_off:
+            with CancelScope(shield=True):
+                await safe_release_cli_slot(redis, lease)
 
 
 def _delivery_failure(delivery: ReportDelivery, error: NotifyFailure, now: datetime) -> None:

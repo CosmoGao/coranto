@@ -32,6 +32,8 @@ from app.schemas.reports import (
     TemplateView,
 )
 from app.schemas.sources import Page
+from app.services.ai.cli_runner_client import CLIRunnerClient
+from app.services.ai.cli_slots import CLISlotLease
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
 from app.services.ai.reporter import (
@@ -49,11 +51,22 @@ from app.services.ingest.urls import normalized_url, sensitive_params
 logger = logging.getLogger(__name__)
 Generation = tuple[LLMClient, ReportPlan, list[Material]]
 GENERATION_TIMEOUT = 360
+CLI_REPORT_GENERATION_TIMEOUT = 600
 CANCELLED = "报告生成已取消。"
 INTERRUPTED = "报告生成已中断，请重新生成。"
 TIMED_OUT = "报告生成已超时，请缩短素材或稍后重试。"
 FINAL_STATES = {"completed", "failed", "cancelled"}
 WORKER_REPORT_TRIGGERS = ("manual", "api", "mcp")
+
+
+def report_generation_timeout(llm: LLMClient) -> int:
+    """HTTP 报告保持 360s 超时；原生 CLI 报告在 [360s, 600s] 内按 cli_timeout + 180s 计算。"""
+    if getattr(llm, "runner", None) is None:
+        return GENERATION_TIMEOUT
+    provider = getattr(llm, "provider", None)
+    cli_config = getattr(provider, "cli_config_json", None) or {}
+    cli_timeout = int(cli_config.get("timeout_seconds", 180))
+    return max(GENERATION_TIMEOUT, min(CLI_REPORT_GENERATION_TIMEOUT, cli_timeout + 180))
 
 
 def _visible_template(template, user_id: UUID):
@@ -614,10 +627,12 @@ async def _plan_generation(
     settings: Settings,
     quota: Quota,
     snapshots: list[dict],
+    *,
+    runner: CLIRunnerClient | None = None,
 ) -> Generation:
     if not snapshots:
         raise AppError(422, "BASKET_EMPTY", "报告没有可生成的文章快照。")
-    llm = LLMClient(await default_provider(db), settings, quota)
+    llm = LLMClient(await default_provider(db), settings, quota, runner=runner)
     materials = materials_from(snapshots)
     plan = await asyncio.to_thread(
         plan_report,
@@ -672,6 +687,8 @@ async def claim_report(
     settings: Settings,
     quota: Quota,
     attempt: int = 1,
+    *,
+    runner: CLIRunnerClient | None = None,
 ) -> tuple[Report, Generation | None] | None:
     report = await db.scalar(
         report_query(user.id, report_id)
@@ -684,13 +701,15 @@ async def claim_report(
     if user.is_active:
         try:
             _, snapshots = await snapshots_for_report(db, report)
-            generation = await _plan_generation(db, report, settings, quota, snapshots)
+            generation = await _plan_generation(
+                db, report, settings, quota, snapshots, runner=runner
+            )
             llm, plan, _ = generation
             report.synthesis_strategy = plan.strategy
             report.model_used = llm.provider.reasoning_model
             report.status = "streaming"
             report.generation_deadline = datetime.now(UTC) + timedelta(
-                seconds=GENERATION_TIMEOUT + 20
+                seconds=report_generation_timeout(llm) + 20
             )
         except AppError as error:
             error_report(report, error.code, error.message)
@@ -782,11 +801,14 @@ async def generate_report(
     report: Report,
     generation: Generation,
     emit: Emit,
+    *,
+    redis=None,
+    initial_lease: CLISlotLease | None = None,
 ) -> Report | None:
     llm, plan, materials = generation
     result, error = None, None
     try:
-        async with asyncio.timeout(GENERATION_TIMEOUT):
+        async with asyncio.timeout(report_generation_timeout(llm)):
             result = await synthesize(
                 llm,
                 report.id,
@@ -795,6 +817,8 @@ async def generate_report(
                 materials,
                 emit,
                 report_attempt=report.generation_attempt,
+                redis=redis,
+                initial_lease=initial_lease,
             )
     except AppError as exc:
         error = exc

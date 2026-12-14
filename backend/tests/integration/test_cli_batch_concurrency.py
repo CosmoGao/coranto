@@ -20,21 +20,28 @@ from app.core.errors import AppError
 from app.core.redis import make_redis
 from app.models.providers import LLMProvider, LLMQuotaReservation, LLMUsageLog
 from app.models.reader import ArticleEnrichment, ArticleTranslation
+from app.models.schedules import ReportScheduleRun
 from app.models.sources import Article, JobRun
+from app.services import report_stream
 from app.services.ai import cli_slots, reporter
 from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ai.cli_runner_client import error as cli_error
 from app.services.ai.cli_slots import (
+    REPORT_CLI_SLOT_MAX_DEFERRALS,
     acquire_cli_slot,
     cli_slot_keys,
     hold_cli_slot,
+    inspect_cli_slots,
     job_state_key,
+    load_job_state,
+    release_cli_slot,
     renew_cli_slot,
 )
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.queue import ENRICH_MAX_TRIES, TRANSLATE_MAX_TRIES, ai_job_id
 from app.services.ai.quota import Quota
 from app.services.ai.reporter import MapBatch, Material, ReportPlan, synthesize
+from app.services.report_service import report_job_id
 from app.workers import ai_jobs
 from app.workers.ai_jobs import (
     embed_article_job,
@@ -42,6 +49,11 @@ from app.workers.ai_jobs import (
     recover_ai_queue_cron,
     translate_article_job,
 )
+from app.workers.jobs import generate_report_job
+from app.workers.schedule_jobs import run_scheduled_report_job
+from tests.fixtures.studio_network import BASE as STUDIO_BASE
+from tests.fixtures.studio_network import HTML_SPEC, StudioNetwork
+from tests.integration.test_drift import DriftNetwork, capture
 from tests.integration.test_enrichment_batches import BATCHES, selection
 from tests.integration.test_reader import (
     ARTICLES,
@@ -52,7 +64,10 @@ from tests.integration.test_reader import (
 )
 from tests.integration.test_reader import model_server as model_server
 from tests.integration.test_reader import worker_queue as worker_queue
-from tests.integration.test_sources import accounts
+from tests.integration.test_reports import REPORTS, parse_events
+from tests.integration.test_scheduled_reports import SCHEDULES
+from tests.integration.test_scraper_studio import draft, generate, save
+from tests.integration.test_sources import SOURCES, accounts
 
 RUNNER = Path(__file__).resolve().parents[3] / "cli-runner"
 
@@ -130,7 +145,7 @@ def _make_stub_script(metrics_path: Path, lock_path: Path) -> str:
                     )
                 )
                 sys.exit(0)
-            if model == "stream":
+            if model == "stream" and "--json-schema" not in args:
                 for part in ("## 综合简报\\n\\n", "要点汇总 [1]。"):
                     delta = {{"step_type": "agent_response", "text_delta": part}}
                     print(
@@ -149,6 +164,43 @@ def _make_stub_script(metrics_path: Path, lock_path: Path) -> str:
 
             if "Reply with OK." in prompt:
                 answer = "OK"
+            elif '"previous_spec"' in prompt and '"recent_runs"' in prompt:
+                answer = {{
+                    "diagnosis_summary": "条目迁至新的列表节点。",
+                    "can_repair_declaratively": True,
+                    "proposed_spec": {{
+                        "mode": "html_list",
+                        "entry_url": "https://studio.coranto.test/news",
+                        "list_selector": "main > section.story",
+                        "fields": {{
+                            "title": {{"selector": "a", "required": True}},
+                            "link": {{"selector": "a", "attr": "href", "required": True}},
+                            "published_at": {{"selector": "time", "attr": "datetime"}},
+                            "summary": {{"selector": "p", "attr": "html"}},
+                        }},
+                        "detail_fetch": {{"enabled": True, "body_selector": "main .article-body"}},
+                    }},
+                    "change_summary": "更新列表选择器",
+                    "warnings": [],
+                }}
+            elif '"user_requirement"' in prompt and '"entry_url"' in prompt:
+                answer = {{
+                    "spec": {{
+                        "mode": "html_list",
+                        "entry_url": "https://studio.coranto.test/news",
+                        "list_selector": "main > article:not(.ad)",
+                        "fields": {{
+                            "title": {{"selector": "a", "required": True}},
+                            "link": {{"selector": "a", "attr": "href", "required": True}},
+                            "published_at": {{"selector": "time", "attr": "datetime"}},
+                            "summary": {{"selector": "p", "attr": "html"}},
+                        }},
+                        "detail_fetch": {{"enabled": True, "body_selector": "main .article-body"}},
+                    }},
+                    "summary": "定位观测新闻并保留原始时间",
+                    "suggested_title": "观测新闻",
+                    "warnings": [],
+                }}
             elif '"segments"' in prompt and '"original_md"' in prompt:
                 payload = extract_json('{{"target_lang"')
                 answer = {{
@@ -314,6 +366,18 @@ def _make_worker(app, queue_name: str, *, runner: CLIRunnerClient | None = None)
             func(enrich_article_job, timeout=30, max_tries=ENRICH_MAX_TRIES, keep_result=0),
             func(translate_article_job, timeout=30, max_tries=TRANSLATE_MAX_TRIES, keep_result=0),
             func(embed_article_job, timeout=30, max_tries=3, keep_result=0),
+            func(
+                generate_report_job,
+                timeout=60,
+                max_tries=REPORT_CLI_SLOT_MAX_DEFERRALS + 2,
+                keep_result=0,
+            ),
+            func(
+                run_scheduled_report_job,
+                timeout=60,
+                max_tries=REPORT_CLI_SLOT_MAX_DEFERRALS + 2,
+                keep_result=0,
+            ),
         ],
         queue_name=queue_name,
         redis_pool=redis,
@@ -775,6 +839,10 @@ async def test_cli_slots_real_redis_and_report_busy_recovery(
         lease_ttl=0.15,
     )
     assert ok1 and lease1 is not None
+    assert await inspect_cli_slots(app.state.redis, runner_url=url, provider_id=provider_id) == (
+        1,
+        1,
+    )
     ok_blocked, _ = await acquire_cli_slot(
         app.state.redis,
         runner_url=url,
@@ -786,6 +854,12 @@ async def test_cli_slots_real_redis_and_report_busy_recovery(
     assert ok_blocked is False
 
     await asyncio.sleep(0.2)
+    # 过期租约被纯只读过滤为 0，且 ZSET 原成员未被 inspect_cli_slots 改动。
+    assert await inspect_cli_slots(app.state.redis, runner_url=url, provider_id=provider_id) == (
+        0,
+        0,
+    )
+    assert await app.state.redis.zcard(global_key) == 1
     ok2, lease2 = await acquire_cli_slot(
         app.state.redis,
         runner_url=url,
@@ -911,3 +985,456 @@ async def test_cli_slots_real_redis_and_report_busy_recovery(
             assert reservations == []
             assert len(logs) == 5
             assert all(row.status == "ok" for row in logs)
+
+
+async def test_cli_batch_mixed_with_manual_and_scheduled_reports_unified_slots(
+    app, new_client, worker_queue, batch_cli_runner, monkeypatch
+):
+    monkeypatch.setattr(cli_slots, "CLI_SLOT_BACKOFF_STEPS", (0.04, 0.06, 0.08))
+    monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_DEFER_STEPS", (0.04, 0.06, 0.08))
+    monkeypatch.setattr(reporter, "REPORT_SLOT_WAIT_BACKOFF_STEPS", (0.04, 0.06))
+    batch_cli_runner.reset(delay=0.12)
+
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        saved = await _configure_cli_provider(
+            admin, app, batch_cli_runner.url, name="cli-unified", max_concurrency=8
+        )
+        provider_id = UUID(saved["id"])
+        uid = (await admin.get("/api/v1/auth/me")).json()["id"]
+
+        # 1) 8 篇批量摘要 + 3 篇全文翻译。
+        samples = [await failed_summary(app, uid) for _ in range(8)]
+        batch_resp = await admin.post(
+            BATCHES, json={"articles": [selection(sample) for sample in samples]}
+        )
+        assert batch_resp.status_code == 202 and batch_resp.json()["queued"] == 8
+        batch_id = batch_resp.json()["batch_id"]
+
+        translate_ids = []
+        for _ in range(3):
+            aid = await create_article(app, uid, language="en")
+            tr_resp = await admin.post(f"{ARTICLES}/{aid}/translate")
+            assert tr_resp.status_code == 202, tr_resp.text
+            translate_ids.append(UUID(aid))
+
+        # 2) 17 篇文章分别用于手动 Direct、手动 Map-Reduce 与定时报告。
+        report_aids = [await create_article(app, uid, language="zh-CN") for _ in range(17)]
+        direct_resp = await admin.post(
+            REPORTS,
+            json={"article_ids": report_aids[:2], "extra_instructions": "直接综合要点。"},
+        )
+        assert direct_resp.status_code == 201, direct_resp.text
+        assert direct_resp.json()["synthesis_strategy"] == "direct"
+        direct_id = UUID(direct_resp.json()["id"])
+
+        mr_resp = await admin.post(
+            REPORTS,
+            json={"article_ids": report_aids, "extra_instructions": "分层综合全部观测。"},
+        )
+        assert mr_resp.status_code == 201, mr_resp.text
+        assert mr_resp.json()["synthesis_strategy"] == "map_reduce"
+        mr_id = UUID(mr_resp.json()["id"])
+
+        sched_resp = await admin.post(
+            SCHEDULES,
+            json={
+                "name": "并发定时简报",
+                "schedule_type": "daily",
+                "schedule_config": {"hour": 8, "minute": 0},
+                "max_articles": 3,
+                "filter_config": {"date_field": "fetched_at"},
+                "extra_instructions": "定时综合近期观测。",
+            },
+        )
+        assert sched_resp.status_code == 201, sched_resp.text
+        schedule_id = sched_resp.json()["id"]
+        run_resp = await admin.post(f"{SCHEDULES}/{schedule_id}/run-now")
+        assert run_resp.status_code == 202, run_resp.text
+        run_id = UUID(run_resp.json()["id"])
+
+        # 同一 Worker 并发消化全部任务（runner_max=2），全部平稳排队成功。
+        await _drain_cli_worker(app, worker_queue, limit_seconds=60.0)
+
+        progress = (await admin.get(f"{BATCHES}/{batch_id}")).json()
+        assert (progress["succeeded"], progress["failed"], progress["remaining"]) == (8, 0, 0)
+
+        direct_detail = (await admin.get(f"{REPORTS}/{direct_id}")).json()
+        mr_detail = (await admin.get(f"{REPORTS}/{mr_id}")).json()
+        assert direct_detail["status"] == "completed" and "[1]" in direct_detail["content_markdown"]
+        assert mr_detail["status"] == "completed" and "[1]" in mr_detail["content_markdown"]
+
+        sched_runs = (await admin.get(f"{SCHEDULES}/{schedule_id}/runs")).json()
+        assert len(sched_runs) == 1 and sched_runs[0]["status"] == "succeeded"
+
+        metrics = batch_cli_runner.read()
+        assert metrics["active"] == 0
+        assert metrics["peak"] <= 2
+
+        async with app.state.sessions() as db:
+            translations = (
+                await db.scalars(
+                    select(ArticleTranslation).where(
+                        ArticleTranslation.article_id.in_(translate_ids)
+                    )
+                )
+            ).all()
+            assert len(translations) == 3 and all(row.status == "completed" for row in translations)
+            assert (await db.scalars(select(LLMQuotaReservation))).all() == []
+            logs = (
+                await db.scalars(select(LLMUsageLog).where(LLMUsageLog.provider_id == provider_id))
+            ).all()
+            assert logs and all(row.status == "ok" for row in logs)
+
+        assert await inspect_cli_slots(
+            app.state.redis, runner_url=batch_cli_runner.url, provider_id=provider_id
+        ) == (0, 0)
+        assert await app.state.redis.exists(job_state_key(report_job_id(direct_id, 1))) == 0
+        assert await app.state.redis.exists(job_state_key(report_job_id(mr_id, 1))) == 0
+        assert await app.state.redis.exists(job_state_key(f"report-run:{run_id}")) == 0
+
+
+async def test_report_cli_slot_queue_sse_cancel_and_exhaustion(
+    app, new_client, worker_queue, batch_cli_runner, monkeypatch
+):
+    monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_DEFER_STEPS", (0.04,))
+    monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_MAX_DEFERRALS", 2)
+    monkeypatch.setattr(report_stream, "POLL_SECONDS", 0.03)
+    batch_cli_runner.reset(delay=0.05)
+
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        saved = await _configure_cli_provider(
+            admin, app, batch_cli_runner.url, name="cli-report-queue", max_concurrency=8
+        )
+        provider_id = UUID(saved["id"])
+        uid = (await admin.get("/api/v1/auth/me")).json()["id"]
+        aid = await create_article(app, uid, language="zh-CN")
+
+        # 外部占满全部 2 个 Runner 槽位。
+        ok1, lease1 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        ok2, lease2 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        assert ok1 and ok2 and lease1 is not None and lease2 is not None
+        try:
+            # 1) 预认领 pending 期通过 SSE 上报 queue 进度，取消后迅速收敛为 cancelled 且清状态。
+            created = await admin.post(
+                REPORTS, json={"article_ids": [aid], "extra_instructions": "排队取消验证。"}
+            )
+            assert created.status_code == 201, created.text
+            cancel_id = UUID(created.json()["id"])
+
+            monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_DEFER_STEPS", (5.0,))
+            monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_MAX_DEFERRALS", 10)
+            from arq import Retry
+
+            ctx = {
+                "settings": app.state.settings,
+                "sessions": app.state.sessions,
+                "redis": app.state.redis,
+                "job_try": 1,
+            }
+            with pytest.raises(Retry):
+                await generate_report_job(ctx, str(cancel_id), 1)
+            assert (await admin.get(f"{REPORTS}/{cancel_id}")).json()["status"] == "pending"
+
+            async def cancel_soon():
+                await asyncio.sleep(0.08)
+                resp = await admin.post(f"{REPORTS}/{cancel_id}/cancel")
+                assert resp.status_code == 200 and resp.json()["status"] == "cancelled"
+
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                sse_task = tasks.create_task(admin.get(f"{REPORTS}/{cancel_id}/stream"))
+                tasks.create_task(cancel_soon())
+            events = parse_events(sse_task.result())
+            assert events[0][0] == "meta" and events[0][1]["status"] == "pending"
+            assert any(ev == "progress" and data["stage"] == "queue" for ev, data in events)
+            assert events[-1][0] == "error" and events[-1][1]["code"] == "REPORT_CANCELLED"
+
+            # 下次唤醒预检直接退出并清理 job_state。
+            await generate_report_job(ctx, str(cancel_id), 1)
+            assert await app.state.redis.exists(job_state_key(report_job_id(cancel_id, 1))) == 0
+
+            # 1.5) 排队后槽位释放：SSE 按序推送 queue -> direct -> delta -> done。
+            batch_cli_runner.reset(delay=0.25)
+            monkeypatch.setattr(report_stream, "POLL_SECONDS", 0.02)
+            queued_ok = await admin.post(
+                REPORTS, json={"article_ids": [aid], "extra_instructions": "排队转执行验证。"}
+            )
+            assert queued_ok.status_code == 201
+            queued_ok_id = UUID(queued_ok.json()["id"])
+            with pytest.raises(Retry):
+                await generate_report_job(ctx, str(queued_ok_id), 1)
+            assert (await admin.get(f"{REPORTS}/{queued_ok_id}")).json()["status"] == "pending"
+
+            async def release_and_run():
+                await asyncio.sleep(0.08)
+                await release_cli_slot(app.state.redis, lease1)
+                await generate_report_job(ctx, str(queued_ok_id), 1)
+
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                ok_sse_task = tasks.create_task(admin.get(f"{REPORTS}/{queued_ok_id}/stream"))
+                tasks.create_task(release_and_run())
+            ok_events = parse_events(ok_sse_task.result())
+            ok_stages = [data["stage"] for ev, data in ok_events if ev == "progress"]
+            assert ok_stages == ["queue", "direct"]
+            assert ok_events[-1][0] == "done"
+            batch_cli_runner.reset(delay=0.05)
+
+            # 重新占满全部 2 个槽位，验证预认领等待耗尽收敛。
+            ok1_re, lease1 = await acquire_cli_slot(
+                app.state.redis,
+                runner_url=batch_cli_runner.url,
+                provider_id=provider_id,
+                global_limit=2,
+                provider_limit=2,
+            )
+            assert ok1_re and lease1 is not None
+            async with app.state.sessions() as db:
+                # 清理 1.5 产生的用量日志，便于后续耗尽场景断言零用量。
+                for log in (await db.scalars(select(LLMUsageLog))).all():
+                    await db.delete(log)
+                await db.commit()
+
+            # 2) 等待耗尽：手动报告与定时报告均标为 failed(CLI_RUNNER_BUSY) 且记单条 JobRun。
+            monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_DEFER_STEPS", (0.02,))
+            monkeypatch.setattr(cli_slots, "REPORT_CLI_SLOT_MAX_DEFERRALS", 2)
+
+            exhaust_resp = await admin.post(
+                REPORTS, json={"article_ids": [aid], "extra_instructions": "耗尽验证。"}
+            )
+            assert exhaust_resp.status_code == 201
+            exhaust_id = UUID(exhaust_resp.json()["id"])
+
+            sched_resp = await admin.post(
+                SCHEDULES,
+                json={
+                    "name": "耗尽定时简报",
+                    "schedule_type": "daily",
+                    "schedule_config": {"hour": 9, "minute": 0},
+                    "filter_config": {"date_field": "fetched_at"},
+                    "extra_instructions": "定时耗尽验证。",
+                },
+            )
+            assert sched_resp.status_code == 201
+            sched_id = sched_resp.json()["id"]
+            run_resp = await admin.post(f"{SCHEDULES}/{sched_id}/run-now")
+            assert run_resp.status_code == 202
+            run_id = UUID(run_resp.json()["id"])
+
+            await _drain_cli_worker(app, worker_queue, limit_seconds=15.0)
+        finally:
+            await release_cli_slot(app.state.redis, lease1)
+            await release_cli_slot(app.state.redis, lease2)
+
+        failed_report = (await admin.get(f"{REPORTS}/{exhaust_id}")).json()
+        assert (failed_report["status"], failed_report["error_code"]) == (
+            "failed",
+            "CLI_RUNNER_BUSY",
+        )
+        async with app.state.sessions() as db:
+            report_runs = (
+                await db.scalars(
+                    select(JobRun).where(JobRun.idempotency_key == report_job_id(exhaust_id, 1))
+                )
+            ).all()
+            assert len(report_runs) == 1
+            assert (report_runs[0].status, report_runs[0].error_code) == (
+                "failed",
+                "CLI_RUNNER_BUSY",
+            )
+            sched_run = await db.get(ReportScheduleRun, run_id)
+            assert sched_run is not None
+            assert (sched_run.status, sched_run.error_code) == ("failed", "CLI_RUNNER_BUSY")
+            assert (await db.scalars(select(LLMUsageLog))).all() == []
+            assert (await db.scalars(select(LLMQuotaReservation))).all() == []
+
+        assert await app.state.redis.exists(job_state_key(report_job_id(exhaust_id, 1))) == 0
+        assert await app.state.redis.exists(job_state_key(f"report-run:{run_id}")) == 0
+        assert await inspect_cli_slots(
+            app.state.redis, runner_url=batch_cli_runner.url, provider_id=provider_id
+        ) == (0, 0)
+
+
+async def test_interactive_cli_callers_share_runner_and_respect_slots(
+    app, new_client, worker_queue, batch_cli_runner, monkeypatch
+):
+    monkeypatch.setattr(cli_slots, "PROBE_CLI_SLOT_BACKOFF_STEPS", (0.02, 0.02))
+    monkeypatch.setattr(cli_slots, "PROBE_CLI_SLOT_MAX_WAIT_SECONDS", 0.08)
+    monkeypatch.setattr(cli_slots, "INTERACTIVE_CLI_SLOT_BACKOFF_STEPS", (0.02, 0.02))
+    monkeypatch.setattr(cli_slots, "INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS", 0.08)
+    batch_cli_runner.reset(delay=0.05)
+
+    upstream = DriftNetwork(monkeypatch)
+    assert isinstance(upstream, StudioNetwork)
+
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        saved = await _configure_cli_provider(
+            admin, app, batch_cli_runner.url, name="cli-interactive", max_concurrency=8
+        )
+        provider_id = UUID(saved["id"])
+        uid = (await admin.get("/api/v1/auth/me")).json()["id"]
+
+        # 1) 槽位满时 probe 快速返回 503 CLI_RUNNER_BUSY，零用量、零预留。
+        ok1, lease1 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        ok2, lease2 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        assert ok1 and ok2 and lease1 is not None and lease2 is not None
+        try:
+            busy_probe = await admin.post(f"{PROVIDERS}/{saved['id']}/test")
+            assert busy_probe.status_code == 503
+            assert busy_probe.json()["error"]["code"] == "CLI_RUNNER_BUSY"
+
+            # scraper_studio 同样在槽位满超时后快速返回 503 CLI_RUNNER_BUSY。
+            studio_path, _ = await draft(admin, url=f"{STUDIO_BASE}/news")
+            busy_studio = await admin.post(studio_path + "/generate")
+            assert busy_studio.status_code == 503
+            assert busy_studio.json()["error"]["code"] == "CLI_RUNNER_BUSY"
+        finally:
+            await release_cli_slot(app.state.redis, lease1)
+            await release_cli_slot(app.state.redis, lease2)
+
+        async with app.state.sessions() as db:
+            assert (await db.scalars(select(LLMUsageLog))).all() == []
+            assert (await db.scalars(select(LLMQuotaReservation))).all() == []
+
+        # 2) 槽位释放后三类交互调用均复用共享 app.state.cli_runner 并成功。
+        monkeypatch.setattr(cli_slots, "PROBE_CLI_SLOT_MAX_WAIT_SECONDS", 2.0)
+        monkeypatch.setattr(cli_slots, "INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS", 2.0)
+        ok_probe = await admin.post(f"{PROVIDERS}/{saved['id']}/test")
+        assert ok_probe.status_code == 200 and ok_probe.json()["ok"] is True
+        assert app.state.cli_runner.url == batch_cli_runner.url
+        assert app.state.cli_runner.cached is not None
+
+        generated = await generate(admin, studio_path)
+        assert generated["current_spec"]["entry_url"] == f"{STUDIO_BASE}/news"
+        created_src = await save(admin, studio_path, visibility="shared")
+        assert created_src.status_code == 201, created_src.text
+        source_id = created_src.json()["id"]
+
+        # 构造采集漂移告警：槽位短暂占满时 drift_service 等待槽位释放后成功并归还槽位。
+        await capture(app, source_id)
+        upstream.layout = "partial"
+        await capture(app, source_id)
+        await capture(app, source_id)
+        upstream.layout = "updated"
+        upstream.repair = {**HTML_SPEC, "list_selector": "main > section.story"}
+        ok_d1, d_lease1 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        ok_d2, d_lease2 = await acquire_cli_slot(
+            app.state.redis,
+            runner_url=batch_cli_runner.url,
+            provider_id=provider_id,
+            global_limit=2,
+            provider_limit=2,
+        )
+        assert ok_d1 and ok_d2 and d_lease1 is not None and d_lease2 is not None
+
+        async def release_drift_slot():
+            await asyncio.sleep(0.05)
+            await release_cli_slot(app.state.redis, d_lease1)
+
+        try:
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                diag_task = tasks.create_task(admin.post(f"{SOURCES}/{source_id}/drift/diagnose"))
+                tasks.create_task(release_drift_slot())
+            diagnosed = diag_task.result()
+            assert diagnosed.status_code == 200, diagnosed.text
+            assert diagnosed.json()["status"] == "proposal_ready"
+        finally:
+            await release_cli_slot(app.state.redis, d_lease1)
+            await release_cli_slot(app.state.redis, d_lease2)
+        assert await inspect_cli_slots(
+            app.state.redis, runner_url=batch_cli_runner.url, provider_id=provider_id
+        ) == (0, 0)
+
+        # 3) probe 持槽期间，后台 enrich 感知 Redis 槽位占用走健康 slot_busy 轨道，runner_busy=0。
+        async with app.state.sessions() as db:
+            provider = await db.get(LLMProvider, provider_id)
+            provider.cli_config_json = {"max_concurrency": 1, "timeout_seconds": 60}
+            await db.commit()
+
+        batch_cli_runner.reset(delay=0.05)
+        sample = await failed_summary(app, uid)
+        sample_aid = UUID(selection(sample)["article_id"])
+        retry_id = None
+        async with app.state.sessions() as db:
+            row = await db.scalar(
+                select(ArticleEnrichment).where(ArticleEnrichment.article_id == sample_aid)
+            )
+            assert row is not None
+            row.status = "pending"
+            retry_id = row.retry_id
+            await db.commit()
+
+        from arq import Retry
+
+        probe_started = asyncio.Event()
+        release_probe = asyncio.Event()
+        orig_probe_req = app.state.cli_runner.request
+
+        async def tracked_request(path, body=None, *, method=None):
+            if path.endswith("/execute"):
+                probe_started.set()
+                await release_probe.wait()
+            return await orig_probe_req(path, body, method=method)
+
+        monkeypatch.setattr(app.state.cli_runner, "request", tracked_request)
+        probe_task = asyncio.create_task(admin.post(f"{PROVIDERS}/{saved['id']}/test"))
+        try:
+            await asyncio.wait_for(probe_started.wait(), timeout=5.0)
+            assert await inspect_cli_slots(
+                app.state.redis, runner_url=batch_cli_runner.url, provider_id=provider_id
+            ) == (1, 1)
+
+            enrich_ctx = {
+                "settings": app.state.settings,
+                "sessions": app.state.sessions,
+                "redis": app.state.redis,
+                "job_try": 1,
+            }
+            with pytest.raises(Retry):
+                await enrich_article_job(
+                    enrich_ctx, str(sample_aid), "zh-CN", str(retry_id) if retry_id else None
+                )
+            state = await load_job_state(
+                app.state.redis, ai_job_id("enrich", sample_aid, "zh-CN", retry_id)
+            )
+            assert state.slot_busy_count == 1
+            assert state.runner_busy_count == 0
+        finally:
+            release_probe.set()
+
+        probe_res = await probe_task
+        assert probe_res.status_code == 200
+        assert await inspect_cli_slots(
+            app.state.redis, runner_url=batch_cli_runner.url, provider_id=provider_id
+        ) == (0, 0)

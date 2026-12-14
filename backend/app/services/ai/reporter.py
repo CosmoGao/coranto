@@ -3,13 +3,21 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from math import ceil
+from time import monotonic
 from uuid import UUID
 
 import tiktoken
+from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.errors import AppError
 from app.schemas.reports import Strategy
+from app.services.ai.cli_slots import (
+    CLISlotLease,
+    acquire_client_cli_slot_waiting,
+    resolve_cli_slot_limits,
+    safe_release_cli_slot,
+)
 from app.services.ai.provider import LLMClient, json_text
 from app.services.ai.quota import Charge
 
@@ -18,6 +26,8 @@ ARTICLE_TOKENS = 2500
 MAP_BATCH_SIZE = 9
 MAP_CONCURRENCY = 4
 REPORT_CLI_BUSY_BACKOFF_STEPS: tuple[float, ...] = (2, 4, 6, 8, 10, 10, 10, 10)
+REPORT_SLOT_WAIT_BACKOFF_STEPS: tuple[float, ...] = (1.0, 2.0, 3.0, 5.0)
+REPORT_SLOT_WAIT_MAX_SECONDS: float = 180.0
 PROMPT_MARGIN = 64
 PLACEHOLDER = re.compile(r"{{\s*(date_range|article_count|extra_requirements|language)\s*}}")
 CITATION = re.compile(r"(?<!\\)\[([0-9]+(?:\s*[-–—,，、]\s*[0-9]+)*)\](?!\()")
@@ -299,27 +309,68 @@ async def _structured_with_cli_busy_retry[T: BaseModel](
     *,
     max_tokens: int,
     validate: Callable[[T], T] | None = None,
+    redis=None,
+    initial_lease: CLISlotLease | None = None,
+    slot_limits: tuple[int, int] | None = None,
+    on_slot_wait: Callable[[int, float], Awaitable[None]] | None = None,
+    on_slot_acquired: Callable[[bool], Awaitable[None]] | None = None,
 ) -> T:
+    pending_lease = initial_lease
     attempt = 0
-    while True:
-        try:
-            return await llm.structured(
-                charge,
-                messages,
-                schema,
-                max_tokens=max_tokens,
-                validate=validate,
-            )
-        except AppError as failure:
-            if (
-                llm.runner is None
-                or failure.code != "CLI_RUNNER_BUSY"
-                or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
-            ):
-                raise
-            delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
-            attempt += 1
-            await asyncio.sleep(delay)
+    try:
+        while True:
+            waited = False
+
+            async def _on_wait(wait_attempt: int, elapsed: float) -> None:
+                nonlocal waited
+                waited = True
+                if on_slot_wait is not None:
+                    await on_slot_wait(wait_attempt, elapsed)
+
+            lease_to_use = pending_lease
+            pending_lease = None
+            in_call = False
+            try:
+                async with acquire_client_cli_slot_waiting(
+                    redis,
+                    llm,
+                    backoff_steps=REPORT_SLOT_WAIT_BACKOFF_STEPS,
+                    max_wait_seconds=REPORT_SLOT_WAIT_MAX_SECONDS,
+                    initial_lease=lease_to_use,
+                    on_wait=_on_wait,
+                    slot_limits=slot_limits if attempt == 0 else None,
+                ):
+                    if on_slot_acquired is not None:
+                        await on_slot_acquired(waited)
+                    in_call = True
+                    return await llm.structured(
+                        charge,
+                        messages,
+                        schema,
+                        max_tokens=max_tokens,
+                        validate=validate,
+                    )
+            except AppError as failure:
+                # 退出槽位上下文时已先释放 Redis 槽位，再按退避等待后重抢。
+                if (
+                    not in_call
+                    or llm.runner is None
+                    or failure.code != "CLI_RUNNER_BUSY"
+                    or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
+                ):
+                    raise
+                if (
+                    llm.runner._cached_at is not None
+                    and (monotonic() - llm.runner._cached_at) >= 15
+                ):
+                    llm.runner.invalidate_capabilities()
+                delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
+                attempt += 1
+                await asyncio.sleep(delay)
+    finally:
+        if pending_lease is not None and redis is not None:
+            with CancelScope(shield=True):
+                await safe_release_cli_slot(redis, pending_lease)
 
 
 async def _map_batches(
@@ -329,53 +380,132 @@ async def _map_batches(
     report_attempt: int,
     batches: list[MapBatch],
     emit: Emit,
+    *,
+    redis=None,
+    initial_lease: CLISlotLease | None = None,
 ) -> list[MapSummary]:
-    slots = asyncio.Semaphore(await llm.effective_concurrency(MAP_CONCURRENCY))
-    charge = llm.charge("report_map", user_id, report_id=report_id, report_attempt=report_attempt)
-    completed = 0
-
-    async def map_one(batch: MapBatch) -> MapSummary:
-        def validate(summary: MapSummary) -> MapSummary:
-            expected = {article.reference for article in batch.materials}
-            refs = [note.source for note in summary.notes if note.finding.strip()]
-            if (
-                len(refs) != len(expected)
-                or len(summary.notes) != len(expected)
-                or set(refs) != expected
-            ):
-                raise ValueError("批次提要须覆盖每个引用编号")
-            return summary
-
-        nonlocal completed
-        async with slots:
-            summary = await _structured_with_cli_busy_retry(
-                llm,
-                charge,
-                batch.messages,
-                MapSummary,
-                max_tokens=batch.output_tokens,
-                validate=validate,
-            )
-            completed += 1
-            await emit(
-                "progress",
-                {
-                    "stage": "map",
-                    "completed_batches": completed,
-                    "total_batches": len(batches),
-                    "message": f"正在分层提炼，已完成 {completed}/{len(batches)} 批。",
-                },
-            )
-            return summary
-
-    tasks = [asyncio.create_task(map_one(batch)) for batch in batches]
+    pending_lease = initial_lease
+    tasks: list[asyncio.Task[MapSummary]] = []
     try:
+        slot_limits: tuple[int, int] | None = None
+        if redis is not None and llm.runner is not None and llm.runner.url:
+            slot_limits = await resolve_cli_slot_limits(llm.provider, llm.runner)
+            effective = max(1, min(MAP_CONCURRENCY, slot_limits[1]))
+        else:
+            effective = await llm.effective_concurrency(MAP_CONCURRENCY)
+        slots = asyncio.Semaphore(effective)
+        charge = llm.charge(
+            "report_map", user_id, report_id=report_id, report_attempt=report_attempt
+        )
+        completed = 0
+        active_batches = 0
+        waiting_batches = 0
+
+        async def map_one(batch: MapBatch) -> MapSummary:
+            def validate(summary: MapSummary) -> MapSummary:
+                expected = {article.reference for article in batch.materials}
+                refs = [note.source for note in summary.notes if note.finding.strip()]
+                if (
+                    len(refs) != len(expected)
+                    or len(summary.notes) != len(expected)
+                    or set(refs) != expected
+                ):
+                    raise ValueError("批次提要须覆盖每个引用编号")
+                return summary
+
+            nonlocal completed, pending_lease, active_batches, waiting_batches
+            async with slots:
+                batch_lease = pending_lease
+                pending_lease = None
+                batch_waited = False
+                batch_active = False
+
+                async def on_wait(_attempt: int, _elapsed: float) -> None:
+                    nonlocal waiting_batches, batch_waited
+                    batch_waited = True
+                    waiting_batches += 1
+                    await emit(
+                        "progress",
+                        {
+                            "stage": "map",
+                            "completed_batches": completed,
+                            "total_batches": len(batches),
+                            "message": (
+                                "CLI Runner 槽位已满，正在等待分层提炼槽位"
+                                f"（已完成 {completed}/{len(batches)} 批）…"
+                            ),
+                        },
+                    )
+
+                async def on_acquired(waited: bool) -> None:
+                    nonlocal waiting_batches, active_batches, batch_waited, batch_active
+                    if batch_waited:
+                        batch_waited = False
+                        waiting_batches = max(0, waiting_batches - 1)
+                    if not batch_active:
+                        batch_active = True
+                        active_batches += 1
+                    if waited:
+                        await emit(
+                            "progress",
+                            {
+                                "stage": "map",
+                                "completed_batches": completed,
+                                "total_batches": len(batches),
+                                "message": f"正在分层提炼，已完成 {completed}/{len(batches)} 批。",
+                            },
+                        )
+
+                try:
+                    summary = await _structured_with_cli_busy_retry(
+                        llm,
+                        charge,
+                        batch.messages,
+                        MapSummary,
+                        max_tokens=batch.output_tokens,
+                        validate=validate,
+                        redis=redis,
+                        initial_lease=batch_lease,
+                        slot_limits=slot_limits,
+                        on_slot_wait=on_wait,
+                        on_slot_acquired=on_acquired,
+                    )
+                finally:
+                    if batch_waited:
+                        batch_waited = False
+                        waiting_batches = max(0, waiting_batches - 1)
+                    if batch_active:
+                        batch_active = False
+                        active_batches = max(0, active_batches - 1)
+                completed += 1
+                message = (
+                    "CLI Runner 槽位已满，正在等待分层提炼槽位"
+                    f"（已完成 {completed}/{len(batches)} 批）…"
+                    if waiting_batches > 0 and active_batches == 0
+                    else f"正在分层提炼，已完成 {completed}/{len(batches)} 批。"
+                )
+                await emit(
+                    "progress",
+                    {
+                        "stage": "map",
+                        "completed_batches": completed,
+                        "total_batches": len(batches),
+                        "message": message,
+                    },
+                )
+                return summary
+
+        tasks = [asyncio.create_task(map_one(batch)) for batch in batches]
         return await asyncio.gather(*tasks)
     finally:
         for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if pending_lease is not None and redis is not None:
+            with CancelScope(shield=True):
+                await safe_release_cli_slot(redis, pending_lease)
 
 
 def validate_citations(text: str, article_count: int) -> tuple[str, int]:
@@ -405,50 +535,140 @@ async def synthesize(
     emit: Emit,
     *,
     report_attempt: int,
+    redis=None,
+    initial_lease: CLISlotLease | None = None,
 ) -> tuple[str, int]:
-    if plan.direct:
-        messages = plan.direct
-        task = "report_direct"
-    else:
-        await emit(
-            "progress",
-            {
-                "stage": "map",
-                "completed_batches": 0,
-                "total_batches": len(plan.batches),
-                "message": f"正在分层提炼 0/{len(plan.batches)} 批素材。",
-            },
-        )
-        summaries = await _map_batches(llm, user_id, report_id, report_attempt, plan.batches, emit)
-        messages = await asyncio.to_thread(_reduce, plan, summaries, articles)
-        await emit("progress", {"stage": "reduce", "message": "正在综合全部批次并生成报告。"})
-        task = "report_reduce"
+    pending_lease = initial_lease
+    try:
+        if plan.direct:
+            messages = plan.direct
+            task = "report_direct"
+            stage = "direct"
+        else:
+            await emit(
+                "progress",
+                {
+                    "stage": "map",
+                    "completed_batches": 0,
+                    "total_batches": len(plan.batches),
+                    "message": f"正在分层提炼 0/{len(plan.batches)} 批素材。",
+                },
+            )
+            map_lease = pending_lease
+            pending_lease = None
+            summaries = await _map_batches(
+                llm,
+                user_id,
+                report_id,
+                report_attempt,
+                plan.batches,
+                emit,
+                redis=redis,
+                initial_lease=map_lease,
+            )
+            messages = await asyncio.to_thread(_reduce, plan, summaries, articles)
+            await emit("progress", {"stage": "reduce", "message": "正在综合全部批次并生成报告。"})
+            task = "report_reduce"
+            stage = "reduce"
 
-    charge = llm.charge(
-        task, user_id, tier="reasoning", report_id=report_id, report_attempt=report_attempt
-    )
-    fragments: list[str] = []
-    attempt = 0
-    while True:
-        try:
-            async for text in llm.stream_text(
-                charge,
-                messages,
-                prompt_estimate=message_tokens(messages),
-                max_tokens=plan.output_tokens,
-            ):
-                fragments.append(text)
-                await emit("delta", {"text": text})
-            break
-        except AppError as failure:
-            if (
-                llm.runner is None
-                or failure.code != "CLI_RUNNER_BUSY"
-                or fragments
-                or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
-            ):
-                raise
-            delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
-            attempt += 1
-            await asyncio.sleep(delay)
-    return validate_citations("".join(fragments), len(articles))
+        charge = llm.charge(
+            task, user_id, tier="reasoning", report_id=report_id, report_attempt=report_attempt
+        )
+        fragments: list[str] = []
+        attempt = 0
+        direct_emitted = False
+        while True:
+            waited = False
+            already_emitted_direct = direct_emitted
+
+            async def on_wait(
+                _wait_attempt: int,
+                _elapsed: float,
+                *,
+                emitted_direct: bool = already_emitted_direct,
+            ) -> None:
+                nonlocal waited
+                waited = True
+                if stage == "direct":
+                    if not emitted_direct:
+                        await emit(
+                            "progress",
+                            {
+                                "stage": "queue",
+                                "message": "CLI Runner 槽位已满，报告正在排队等待执行…",
+                            },
+                        )
+                    else:
+                        await emit(
+                            "progress",
+                            {
+                                "stage": "direct",
+                                "message": "CLI Runner 槽位已满，正在等待执行槽位…",
+                            },
+                        )
+                else:
+                    await emit(
+                        "progress",
+                        {
+                            "stage": "reduce",
+                            "message": "CLI Runner 槽位已满，正在等待综合生成槽位…",
+                        },
+                    )
+
+            lease_to_use = pending_lease
+            pending_lease = None
+            in_call = False
+            try:
+                async with acquire_client_cli_slot_waiting(
+                    redis,
+                    llm,
+                    backoff_steps=REPORT_SLOT_WAIT_BACKOFF_STEPS,
+                    max_wait_seconds=REPORT_SLOT_WAIT_MAX_SECONDS,
+                    initial_lease=lease_to_use,
+                    on_wait=on_wait,
+                ):
+                    if (
+                        stage == "direct"
+                        and llm.runner is not None
+                        and (not direct_emitted or waited)
+                    ):
+                        direct_emitted = True
+                        await emit("progress", {"stage": "direct", "message": "正在生成报告。"})
+                    elif stage == "reduce" and waited:
+                        await emit(
+                            "progress",
+                            {"stage": "reduce", "message": "正在综合全部批次并生成报告。"},
+                        )
+                    in_call = True
+                    async for text in llm.stream_text(
+                        charge,
+                        messages,
+                        prompt_estimate=message_tokens(messages),
+                        max_tokens=plan.output_tokens,
+                    ):
+                        fragments.append(text)
+                        await emit("delta", {"text": text})
+                break
+            except AppError as failure:
+                # 退出槽位上下文时已先释放 Redis 槽位，首片输出后严禁重发。
+                if (
+                    not in_call
+                    or llm.runner is None
+                    or failure.code != "CLI_RUNNER_BUSY"
+                    or fragments
+                    or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
+                ):
+                    raise
+                if (
+                    llm.runner._cached_at is not None
+                    and (monotonic() - llm.runner._cached_at) >= 15
+                ):
+                    llm.runner.invalidate_capabilities()
+                delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
+                attempt += 1
+                await asyncio.sleep(delay)
+        return validate_citations("".join(fragments), len(articles))
+    finally:
+        if pending_lease is not None and redis is not None:
+            with CancelScope(shield=True):
+                await safe_release_cli_slot(redis, pending_lease)

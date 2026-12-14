@@ -7,6 +7,7 @@ from app.core.db import make_engine
 from app.core.logging import configure_logging
 from app.services.ai.cli_handoff import recover_cli_handoffs_cron
 from app.services.ai.cli_runner_client import CLIRunnerClient
+from app.services.ai.cli_slots import REPORT_CLI_SLOT_MAX_DEFERRALS
 from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
@@ -54,11 +55,24 @@ async def healthcheck_job(ctx) -> str:
     return "ok"
 
 
+REPORT_MAX_TRIES = REPORT_CLI_SLOT_MAX_DEFERRALS + 2
+
+
 class WorkerSettings:
     functions = [
         healthcheck_job,
-        func(generate_report_job, timeout=REPORT_JOB_TIMEOUT, max_tries=1, keep_result=0),
-        func(run_scheduled_report_job, timeout=SCHEDULE_JOB_TIMEOUT, max_tries=1, keep_result=0),
+        func(
+            generate_report_job,
+            timeout=REPORT_JOB_TIMEOUT,
+            max_tries=REPORT_MAX_TRIES,
+            keep_result=0,
+        ),
+        func(
+            run_scheduled_report_job,
+            timeout=SCHEDULE_JOB_TIMEOUT,
+            max_tries=REPORT_MAX_TRIES,
+            keep_result=0,
+        ),
         func(deliver_report_job, timeout=30, max_tries=1, keep_result=0),
         func(fetch_source_job, timeout=FETCH_TIMEOUT, max_tries=len(RETRY_DELAYS) + 1),
         func(
