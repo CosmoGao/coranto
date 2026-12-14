@@ -152,6 +152,10 @@ async function mockQueueFixtures(page: Page, role: "admin" | "member") {
     const json = (value: unknown, status = 200) => route.fulfill({ json: value, status });
 
     if (path === "/auth/me") return json(currentUser);
+    if (path === "/auth/me/preferences" && req.method() === "PATCH") {
+      const body = req.postDataJSON() as { theme_preference?: "system" | "light" | "dark" };
+      return json({ ...currentUser, theme_preference: body.theme_preference ?? currentUser.theme_preference });
+    }
     if (path === "/version") return json({ version: "fixture", commit: "fixture" });
     if (path === "/basket") return json({ items: [], limit: 200 });
     if (path === "/sources") {
@@ -387,6 +391,32 @@ for (const [width, height] of [[1440, 900], [1280, 800], [390, 844], [320, 720]]
           : page.getByTestId("queue-trigger-mobile");
         await expect(trigger).toBeVisible();
         await expect(trigger).toHaveAccessibleName("加工队列，3 项活跃，1 项失败");
+        await expect(trigger.locator(".queue-trigger-failed-dot")).toBeVisible();
+
+        // 整页级 WCAG 2.1 AA（显式覆盖 failed > 0 时的桌面侧栏与移动顶栏入口，清零 label-content-name-mismatch）
+        if (width === 1440 || width === 390) {
+          const { violations } = await new AxeBuilder({ page })
+            .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+            .analyze();
+          expect(violations.map((v) => [v.id, v.nodes.map((n) => n.target)])).toEqual([]);
+        }
+
+        if (width === 1440) {
+          // 验证侧栏底部总高度压至 ~110–130px，且品牌印徽尺寸 >= 24px
+          const footerHeight = await page.evaluate(() => {
+            const actions = document.querySelector(".sidebar .account-actions");
+            const version = document.querySelector(".sidebar .build-version");
+            if (!actions || !version) return 0;
+            return Math.round(actions.getBoundingClientRect().height + version.getBoundingClientRect().height);
+          });
+          expect(footerHeight).toBeGreaterThanOrEqual(105);
+          expect(footerHeight).toBeLessThanOrEqual(135);
+
+          const markBox = (await page.locator(".sidebar .brand-mark").boundingBox())!;
+          expect(markBox.width).toBeGreaterThanOrEqual(24);
+          expect(markBox.height).toBeGreaterThanOrEqual(24);
+          await page.screenshot({ path: info.outputPath(`sidebar-editorial-${theme}-${width}.png`), animations: "disabled" });
+        }
 
         if (width < 768) {
           const box = (await trigger.boundingBox())!;
@@ -457,4 +487,72 @@ test("双账号隔离：普通成员可见个人私有失败与脱敏 CLI 槽位
   await page.keyboard.press("Escape");
   await expect(confirm).toHaveCount(0);
   expect(adminRequestedEndpoints).toEqual([]);
+});
+
+test("Editorial Gazette 底座：品牌图标静态资源、无边框按钮、紧凑徽标与紧凑主题切换", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const externalRequests: string[] = [];
+  page.on("request", (req) => {
+    const url = req.url();
+    if (!url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost") && !url.startsWith("data:")) {
+      externalRequests.push(url);
+    }
+  });
+  await mockQueueFixtures(page, "admin");
+  await page.goto("/reader");
+
+  // 1. 品牌与 Favicon 静态资源直出且无外部 CDN 请求
+  const assets = [
+    ["/favicon.svg", "image/svg+xml"],
+    ["/favicon-16x16.png", "image/png"],
+    ["/favicon-32x32.png", "image/png"],
+    ["/apple-touch-icon.png", "image/png"],
+    ["/icon-192.png", "image/png"],
+    ["/icon-512.png", "image/png"],
+    ["/brand/mark.svg", "image/svg+xml"],
+    ["/brand/logo-light.svg", "image/svg+xml"],
+    ["/brand/logo-dark.svg", "image/svg+xml"],
+    ["/site.webmanifest", ""],
+  ] as const;
+  for (const [assetPath, expectedType] of assets) {
+    const res = await page.request.get(assetPath);
+    expect(res.status(), assetPath).toBe(200);
+    const contentType = res.headers()["content-type"] ?? "";
+    expect(contentType, assetPath).not.toContain("text/html");
+    if (expectedType) expect(contentType, assetPath).toContain(expectedType);
+  }
+  expect(externalRequests).toEqual([]);
+
+  // 2. 侧栏紧凑主题切换（三态 + PATCH 持久化）
+  const themeTrigger = page.getByRole("combobox", { name: "界面主题" });
+  await expect(themeTrigger).toBeVisible();
+  const patchPromise = page.waitForRequest((req) => (
+    req.url().endsWith("/api/v1/auth/me/preferences") && req.method() === "PATCH"
+  ));
+  await themeTrigger.click();
+  await page.getByRole("option", { name: "深色" }).click();
+  const patchReq = await patchPromise;
+  expect(patchReq.postDataJSON()).toEqual({ theme_preference: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await themeTrigger.click();
+  await page.getByRole("option", { name: "浅色" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // 3. 按钮无浅色实心灰边、ghost 悬停不弹出边框、Badge 为 12px/18px
+  const logoutBtn = page.getByRole("button", { name: "退出登录" });
+  await logoutBtn.hover();
+  await expect(logoutBtn).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+
+  await page.getByTestId("queue-trigger-sidebar").click();
+  const drawer = page.getByRole("dialog", { name: "加工队列" });
+  const badge = drawer.locator(".badge").first();
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveCSS("font-size", "12px");
+  await expect(badge).toHaveCSS("line-height", "18px");
+
+  await drawer.getByRole("button", { name: "一键重试全部失败" }).click();
+  const confirmBtn = page.getByRole("dialog", { name: "一键重试全部失败" }).getByRole("button", { name: "确认重试" });
+  await expect(confirmBtn).toBeEnabled();
+  await expect(confirmBtn).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
 });

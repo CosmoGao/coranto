@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 docs/frontend-standard/validate.py
       - run: git diff --exit-code -- docs/frontend-standard/
+      - run: python3 frontend/scripts/validate-brand-overrides.py
       - name: 核对规范 token 的直接引用和主题脚本的 CSP 哈希
         run: |
           python3 - <<'PY'
@@ -292,6 +293,20 @@ jobs:
           assert BUILD_INFO_PATH.stat().st_mode & 0o777 == 0o444
           ' "${commit:0:7}"
           docker run --rm coranto-web nginx -t
+          docker run --rm coranto-web sh -ec '
+            for f in \
+              /usr/share/nginx/html/brand/mark.svg \
+              /usr/share/nginx/html/brand/logo-light.svg \
+              /usr/share/nginx/html/brand/logo-dark.svg \
+              /usr/share/nginx/html/favicon.svg \
+              /usr/share/nginx/html/favicon-16x16.png \
+              /usr/share/nginx/html/favicon-32x32.png \
+              /usr/share/nginx/html/apple-touch-icon.png \
+              /usr/share/nginx/html/icon-192.png \
+              /usr/share/nginx/html/icon-512.png \
+              /usr/share/nginx/html/site.webmanifest; do
+              test -s "$f"
+            done'
           docker run --rm -i --init --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --cpus 1 --memory 1024m --pids-limit 256 \
             --tmpfs /tmp:rw,noexec,nosuid,size=256m --tmpfs /dev/shm:rw,nosuid,nodev,size=256m \

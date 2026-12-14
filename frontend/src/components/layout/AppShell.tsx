@@ -26,7 +26,20 @@ const navigation = [
 ];
 
 export function Brand() {
-  return <span className="brand">{brand.nameZh}<span lang="en">{brand.nameEn}</span></span>;
+  return (
+    <span className="brand">
+      <svg className="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <rect x="4" y="4" width="56" height="56" rx="12" fill="var(--color-brand-seal)" />
+        <rect x="12" y="12" width="40" height="8" rx="2" fill="var(--color-brand-seal-fg)" />
+        <rect x="12" y="24" width="16" height="28" rx="2" fill="var(--color-brand-seal-fg)" />
+        <rect x="32" y="24" width="20" height="12" rx="2" fill="var(--color-brand-seal-fg)" />
+        <rect x="32" y="40" width="20" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
+        <rect x="32" y="48" width="12" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
+      </svg>
+      <span className="brand-name">{brand.nameZh}</span>
+      <span className="brand-subtitle" lang="en">{brand.nameEn}</span>
+    </span>
+  );
 }
 
 export function SkipLink() {
@@ -50,7 +63,9 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   );
 }
 
-function AccountActions({ user, actions, close }: { user: User; actions?: ReactNode; close?: () => void }) {
+function AccountActions({
+  user, actions, close, compact = false,
+}: { user: User; actions?: ReactNode; close?: () => void; compact?: boolean }) {
   const query = useQueryClient();
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
@@ -83,12 +98,44 @@ function AccountActions({ user, actions, close }: { user: User; actions?: ReactN
       if (error instanceof ApiError && error.status === 401) loggedOut();
     },
   });
+  if (compact) {
+    return (
+      <div className="account-actions account-actions-compact">
+        {actions}
+        <div className="sidebar-account-row">
+          <NavLink to="/settings" end className="sidebar-account" onClick={close}>
+            <span className="account-icon"><UserRound aria-hidden="true" /></span>
+            <div className="sidebar-account-info">
+              <p>{user.display_name}</p>
+              <span>{roleLabels[user.role]} · 个人设置</span>
+            </div>
+          </NavLink>
+          <div className="sidebar-account-controls">
+            <ThemeControl user={user} compact />
+            <Button
+              variant="ghost"
+              size="compact"
+              iconOnly
+              className="logout-action"
+              aria-label="退出登录"
+              loading={logout.isPending}
+              loadingLabel="正在退出…"
+              onClick={() => logout.mutate()}
+            >
+              <LogOut aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        {logout.error && <p className="field-error" role="alert">{errorMessage(logout.error)}</p>}
+      </div>
+    );
+  }
   return (
     <div className="account-actions">
       {actions}
       <NavLink to="/settings" end className="sidebar-account" onClick={close}>
         <span className="account-icon"><UserRound aria-hidden="true" /></span>
-        <div>
+        <div className="sidebar-account-info">
           <p>{user.display_name}</p>
           <span>{roleLabels[user.role]} · 个人设置</span>
         </div>
@@ -161,11 +208,12 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
           <Navigation user={user} />
           <AccountActions
             user={user}
+            compact
             actions={
-              <>
+              <div className="sidebar-utility-row">
                 <ProcessingQueueTrigger onClick={openQueue} />
                 <BasketTrigger onClick={openBasket} />
-              </>
+              </div>
             }
           />
           <footer className="build-version" data-testid="sidebar-build-version" lang="en">{versionLabel}</footer>

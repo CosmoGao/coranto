@@ -285,9 +285,15 @@ it("全局入口展示实时活跃角标、温和失败提示、CLI 并发条与
   const navLinks = within(screen.getByRole("navigation", { name: "主导航" })).getAllByRole("link");
   expect(navLinks).toHaveLength(6);
 
-  // 侧栏入口角标与温和失败提示
+  // 侧栏入口角标与温和失败圆点（可见文案与 aria-label 严格子串匹配，无 !N / N 失败 违规文本）
+  const sidebar = screen.getByRole("complementary", { name: "应用侧栏" });
   const trigger = await screen.findByTestId("queue-trigger-sidebar");
   await waitFor(() => expect(trigger).toHaveAccessibleName("加工队列，3 项活跃，2 项失败"));
+  expect(trigger).toHaveTextContent("队列3");
+  expect(trigger).not.toHaveTextContent("失败");
+  expect(trigger.querySelector(".queue-trigger-failed-dot")).not.toBeNull();
+  expect(within(sidebar).getByRole("button", { name: "报告选材篮 0 篇" })).toHaveTextContent("选材篮0");
+  expect(within(sidebar).getByRole("combobox", { name: "界面主题" })).toBeVisible();
   await user.click(trigger);
 
   const drawer = await screen.findByRole("dialog", { name: "加工队列" });

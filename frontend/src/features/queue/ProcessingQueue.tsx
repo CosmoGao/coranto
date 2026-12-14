@@ -204,22 +204,18 @@ export function ProcessingQueueTrigger({
   return (
     <Button
       variant="secondary"
+      size="compact"
       className={mobile ? "queue-trigger-mobile" : "queue-trigger"}
       aria-label={label}
       aria-haspopup="dialog"
+      data-has-failed={failed > 0 || undefined}
       data-testid={mobile ? "queue-trigger-mobile" : "queue-trigger-sidebar"}
       onClick={(event) => onClick(event.currentTarget)}
     >
       <Activity aria-hidden="true" />
-      {!mobile && "加工队列"}
-      <span className="queue-trigger-badges" aria-hidden="true">
-        <span className="queue-trigger-count number">{active ?? "—"}</span>
-        {failed > 0 && (
-          <span className="queue-trigger-failed number">
-            {mobile ? `!${failed}` : `${failed} 失败`}
-          </span>
-        )}
-      </span>
+      {!mobile && <span className="queue-trigger-label">队列</span>}
+      {active !== null && <span className="queue-trigger-count number">{active}</span>}
+      {failed > 0 && <span className="queue-trigger-failed-dot" aria-hidden="true" />}
     </Button>
   );
 }

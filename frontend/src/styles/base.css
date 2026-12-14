@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../../../docs/frontend-standard/tokens.css";
+@import "./brand-overrides.css";
 
 :root {
   font-family: var(--font-sans);

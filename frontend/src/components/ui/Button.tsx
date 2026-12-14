@@ -1,7 +1,7 @@
 import type { ComponentPropsWithRef } from "react";
 
 type ButtonProps = ComponentPropsWithRef<"button"> & {
-  variant?: "primary" | "secondary" | "ghost" | "text" | "danger";
+  variant?: "primary" | "secondary" | "ghost" | "text" | "danger" | "danger-ghost" | "danger-text";
   size?: "default" | "compact";
   iconOnly?: boolean;
   loading?: boolean;
