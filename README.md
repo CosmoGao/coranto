@@ -110,7 +110,11 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在同页「原生 CLI 运行环境」点击「检查更新」可查看四款程序的当前版本和官方稳定版。「升级 CLI」会在后台下载、校验并切换程序，随后刷新服务卡片。原账号凭据继续保存在服务专属目录，升级失败可直接重试。
 
-v0.5.1 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+v0.5.2 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+
+从 v0.5.1 升级到 [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) 无需数据库迁移。保留原密钥和 `cli_homes` 凭据卷，同步升级各服务后，可将临时调低的 `CORANTO_WORKER_MAX_JOBS` 恢复到默认值 `16`。摘要和翻译在 CLI 繁忙时延后执行，等待期间不消耗普通失败重试次数。
+
+在「原生 CLI 运行环境」或编辑服务时查看 Runner 全局并发上限。例如，单服务设为 `8`、Runner 上限为 `4` 时，该服务最多同时执行 4 个请求，其他服务也共享这 4 个名额。页面会提示上限，仍可保存 `8`。调高全局上限前，请核对容器内存和进程数余量。
 
 [v0.5.1](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1) 修复了 CodeBuddy「测试连接」和文章加工因响应解析失败而返回 HTTP 502 的问题，消除了结构化调用中因工具禁用引起的重复请求。从 v0.5.0 升级无需数据库迁移。请保留原密钥和 `cli_homes` 凭据卷，升级后用获授权的真实账号复测「测试连接」，再加工一篇测试文章并核对摘要和用量。
 

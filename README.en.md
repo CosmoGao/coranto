@@ -110,7 +110,11 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.5.1 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.5.2 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+
+Upgrading from v0.5.1 to [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. If you temporarily lowered `CORANTO_WORKER_MAX_JOBS`, you can restore the default of `16` after upgrading all services together. Summary and translation jobs wait for CLI capacity without using up retries for execution failures.
+
+Check the runner’s global concurrency limit on the native CLI runtime card or in the provider editor. For example, a provider set to `8` can run at most four requests at a time when the runner limit is `4`. All providers share those four slots. You can still save `8` when the warning appears. Check the container’s available memory and process headroom before raising the global limit.
 
 [v0.5.1](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1) fixes the response parsing error that caused CodeBuddy connection tests and article processing to return HTTP 502. It also removes redundant requests that occurred when structured output depended on a disabled tool. Upgrading from v0.5.0 requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. After upgrading, test the connection with an authorized CodeBuddy account, then process a test article and check the summary and token usage.
 
