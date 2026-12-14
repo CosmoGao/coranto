@@ -4,21 +4,55 @@
 
 ## 未发布 [Unreleased]
 
-### 原生 CLI 批量并发排队、有界退避与记账修复
+## [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) - 2026-12-14
 
-- 修复原生 CLI 批量加工（摘要补跑与并发全文翻译）在 `CORANTO_WORKER_MAX_JOBS` 高于 Runner 全局并发上限时因 `CLI_RUNNER_BUSY` 快速耗尽普通重试而大面积永久失败的问题。Worker 新增基于 Redis Lua 租约的分布式 CLI 并发门控（支持租约心跳续期、取消即时释放与过期回收），槽位已满时非阻塞延后重排并立即归还 Worker 槽位，保障 RSS 抓取、HTTP 向量化、定时报告等非 CLI 任务不被饿死。
-- 将「健康排队等待」与「Runner 显式繁忙（`CLI_RUNNER_BUSY`）」「真实执行错误」彻底解耦：双轨有界退避避免持久繁忙时无限重排并正常收敛批次进度，排队/退避期间不写入海量垃圾 `failed` `job_runs`、不误判 `INTERRUPTED`；`CLI_EXECUTION_FAILED` 等真实瞬时错误继续严格执行既定重试次数，鉴权/超时/配额/输出格式错误仍在首次即落终态失败。
-- 新增 `Quota.release()`，在原生 CLI 遇 `CLI_RUNNER_BUSY` 且尚未产生任何输出（含管理页「测试连接」、批量加工及报告首片前）时回滚预留并清除未执行的 `running` 用量记录，彻底消除误导性 `error` 用量日志、12 分钟 `running` 误杀与 `daily_call_limit` 误扣。
-- 全文翻译在原生 CLI 模式下单篇内按 1 路顺序执行（多篇仍按有效并发上限并行且保留断点续翻），报告分层提炼（Map）并发受 Runner 全局上限约束，并为 Map 与首片前流式综合增加短窗口有界 `CLI_RUNNER_BUSY` 退避。
-- `coranto-cli-runner` 对 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` 做稳健正整数解析并在 `/v1/capabilities` 与管理接口透出当前生效的全局并发上限；管理页「原生 CLI 运行环境」与原生 CLI 编辑抽屉展示全局上限，单服务并发高于全局上限时给出温和非阻断提示，保留既定 `1–8` 配置兼容。[全局并发上限透出 #56](https://github.com/CosmoGao/coranto/pull/56)
+### 原生 CLI 批量排队与并发上限
+
+- **批量摘要和翻译在并发已满时排队。** Worker 通过 Redis 租约同时检查单服务和 Runner 全局上限。并发已满时，任务延后重排并立即释放 Worker 槽位，让抓取、HTTP 向量化和定时任务继续执行。租约定期续期，取消时释放，过期后可回收。[队列与用量修复 #57](https://github.com/CosmoGao/coranto/pull/57)
+- **等待不消耗普通失败重试次数。** Worker 等待 CLI 槽位时最多重排 400 次或等待 2 小时，Runner 明确返回 `CLI_RUNNER_BUSY` 时最多重排 12 次或等待 10 分钟。分别按先达到的限制结束，持续繁忙的任务最终记一次失败并更新批次进度。等待期间避免重复写入失败记录或误报 `INTERRUPTED`。执行失败、鉴权失败和超时继续按原策略处理。
+- **未执行的请求释放预留配额。** 测试连接、文章加工或报告在收到任何输出前遇到 `CLI_RUNNER_BUSY` 时，清除本次未执行的用量记录，避免误扣每日调用次数。报告已开始输出后不会自动重发。
+- 原生 CLI 翻译在一篇文章内按顺序分批执行，支持多篇并行和断点续翻。报告分层提炼遵守全局上限，提炼和首段输出前的综合请求可在短时间内退避重试。
+- **管理页显示 Runner 实际上限。** `GET /v1/capabilities` 和 `GET /api/v1/admin/cli-runner/capabilities` 提供 `max_concurrency`。在「LLM Provider 配置」的「原生 CLI 运行环境」和编辑抽屉中均可查看。单服务设置超过全局上限时会提示，仍可保存 `1–8`。全局配置为空、非整数或非正数时回退到 `2`。[管理页与接口 #56](https://github.com/CosmoGao/coranto/pull/56)
 
 ### 从 v0.5.1 升级与回退
 
-**本版本无数据库迁移。** Alembic 仍沿用 `0020_independent_embedding_providers`，`docker-compose.yml` 服务与网络结构不变。
+**无需数据库迁移。** Alembic 仍为 `0020_independent_embedding_providers`，Compose 服务、网络和 Nginx 配置未变。
 
-1. 升级前按[备份说明](./README.md#升级前备份与回退)完成 PostgreSQL、Redis、`cli_homes` 凭据卷及配置密钥的同点备份，保留原 `CORANTO_SECRET_KEY`、`CORANTO_SECRET_KEY_PREVIOUS` 与 `CORANTO_CLI_RUNNER_TOKEN`。
-2. 同步更新 `backend`（与 `worker` 共用）、`web`、`sandbox` 及启用的 `cli-runner` 镜像后重新启动（启用 CLI 使用 `docker compose --profile cli up -d --wait`）。此前为临时止血调低过 `CORANTO_WORKER_MAX_JOBS` 的部署，升级后可安全恢复至默认 `16`；如需调高 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY`，请结合 `cli-runner` 容器默认 `mem_limit: 2048m`、`pids_limit: 512` 与 `cpus: 2.0` 评估资源余量。
-3. 回退到 `v0.5.1` 无需数据库降级：停止新版服务（含启用的 Runner），保留数据卷并核对新增写入，切回 `v0.5.1` 固定镜像与原配置重启即可；若数据受损，从升级前同一恢复点还原 PostgreSQL、Redis 与 `cli_homes`。
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.5.2/README.md#快速启动ghcr-预构建镜像)生成独立的数据库密码和应用密钥，设置 `CORANTO_VERSION=v0.5.2`。使用原生 CLI 时另配 Runner 地址与共享密钥，启用 `cli` profile。
+
+1. 记录 [v0.5.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1)和当前配置。暂停入口，等待在途任务完成，停止写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.5.2/README.md#升级前备份与回退)加密保存并校验同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、原配置与密钥。启用 CLI 时完整备份 `cli_homes` 凭据卷，保留属主和权限。
+2. 沿用原项目、卷、网络与 profile，**保留原 `CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`**。将 Backend、Worker、Web、Sandbox 与已启用的 Runner 一起切换至下列固定镜像，或设置 `CORANTO_VERSION=v0.5.2`。启用 CLI 时运行 `docker compose --profile cli up -d --wait`，纯 HTTP 部署运行 `docker compose up -d --wait`。Portainer 用户在原 Stack 更新并重新部署。
+3. 升级后，曾临时调低 Worker 并发的部署可恢复默认值 `CORANTO_WORKER_MAX_JOBS=16`。Runner 上限独立生效。调高 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` 前，检查多进程运行时的峰值内存、进程数和 CPU 余量。Compose 为 Runner 默认设置 `mem_limit: 2048m`、`pids_limit: 512` 和 `cpus: 2.0`。
+4. 核对 `/api/v1/version` 返回 `v0.5.2 / 6bb52e0`，`/api/v1/healthz` 和 `/api/v1/readyz` 均正常。检查 Worker、Sandbox 与启用的 Runner，运行 `docker compose exec backend alembic current` 核对数据库版本。使用 CLI 时在管理页确认全局上限与超限提示，使用获授权的账号和少量测试文章验证补跑进度、失败原因和用量。
+
+**回退至 v0.5.1 无需数据库降级。** 暂停入口，等在途任务结束后停止新版服务和已启用的 Runner。保留卷并核对新增写入，切回 v0.5.1 固定镜像、原密钥、原卷和升级前的并发配置。重启后核对 `v0.5.1 / 8852c75` 和服务健康状态。若数据受损，保留现有卷，将同一恢复点的 PostgreSQL、Redis 和已启用的 `cli_homes` 恢复至空卷，再启动并核对备份之后的写入。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.5.2`](https://github.com/CosmoGao/coranto/tree/v0.5.2) 指向 [`6bb52e02103b8177e905d8e05163aa6ba601782d`](https://github.com/CosmoGao/coranto/commit/6bb52e02103b8177e905d8e05163aa6ba601782d)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49232529768) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49235012074) 的七项检查与 `publish` 均通过。
+
+发布时，每张镜像的 `v0.5.2`、`0.5` 和 `latest` 均指向该镜像的同一多架构索引。Backend 和 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.5.2@sha256:1fa93f44ebe7f4fa9c94ba7c0df82a4f7fa4ed9030b7926b209c57c9319c4701`
+- `ghcr.io/cosmogao/coranto-web:v0.5.2@sha256:3a03b60dc7bb19e757d96ab360d4556cd57d5b519ce7cae393768944a4561cca`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.5.2@sha256:9a88acb98a1acac2a5c93a6a05ee6e051e38dfe3b9d6d64d718f7aaf09d95a30`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.5.2@sha256:aa9023190cc90d818f7f6ce06a170558c79149607c5123534fb50cb5f8f998c7`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:be12a46dbf70322f393cac3b28d7fc338d316d3e67fd3a8fcd23826303803a9c` | `sha256:0d993a04cfe0c4ca1f42eddb211bdba2f66318b1bd0d141f25099d632ee367b6` |
+| web | `sha256:de64965da2eb7dbe1a718c5ab9a777cf0b724f8254ea08d2773882e7f4ac66c8` | `sha256:d9558a5347daed7796291e341dea3ca7d49b5232ce9d37506b0ba14da52d1347` |
+| sandbox | `sha256:b74faacfad4570ef8552a2f1e99d03dd362d598c923b333e6a13f036e329e019` | `sha256:9140e84267fc92b8c5ec109da91c74321fb6e73bd1215470eb437089564366cc` |
+| cli-runner | `sha256:c124759d50ca4803fc4c02cd20eaefd01bf3249fcca1379d618e71826d248de1` | `sha256:f90ff2f0ac7d45e6fafc2f2963fa2ff08c75ee85e2cee0b4232c6c1d69ead2f9` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.5.2`、上述完整提交和许可证 `Apache-2.0` 一致。使用空凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+</details>
+
+本版还包含 [v0.5.1 发布文档 #55](https://github.com/CosmoGao/coranto/pull/55)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.5.1...v0.5.2)
 
 ## [v0.5.1](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1) - 2026-12-13
 
