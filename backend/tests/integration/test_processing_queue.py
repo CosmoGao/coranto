@@ -5,7 +5,8 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, text
+from pydantic import SecretStr
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from uuid6 import uuid7
 
@@ -31,6 +32,7 @@ from app.workers.ai_jobs import (
     translate_article_job,
 )
 from tests.integration.test_api_keys import auth_header, make_key
+from tests.integration.test_cli_batch_concurrency import batch_cli_runner as batch_cli_runner
 from tests.integration.test_reader import (
     ARTICLES,
     configure,
@@ -49,6 +51,7 @@ BATCHES = f"{ARTICLES}/enrichment/retry-batches"
 
 
 async def _run_alembic(app, *args: str) -> None:
+    await app.state.engine.dispose()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -65,6 +68,7 @@ async def _run_alembic(app, *args: str) -> None:
     )
     stdout, stderr = await process.communicate()
     assert process.returncode == 0, (stdout + stderr).decode(errors="replace")
+    await app.state.engine.dispose()
 
 
 async def _seed_article(
@@ -507,7 +511,7 @@ async def test_processing_queue_isolation_privacy_and_api_key_scopes(
 
 
 async def test_processing_queue_cli_slots_overview_and_waiting_slot_state(
-    app, new_client, cli_runner_url
+    app, new_client, batch_cli_runner
 ):
     async with new_client() as admin, new_client() as member:
         await accounts(admin, member)
@@ -523,10 +527,9 @@ async def test_processing_queue_cli_slots_overview_and_waiting_slot_state(
         }
 
         # 配置原生 CLI 默认服务与独立 Runner
-        app.state.settings.coranto_cli_runner_url = cli_runner_url
-        app.state.settings.coranto_cli_runner_token = type(
-            "Secret", (), {"get_secret_value": lambda self: "fixture"}
-        )()
+        runner_url = batch_cli_runner.url
+        app.state.settings.coranto_cli_runner_url = runner_url
+        app.state.settings.coranto_cli_runner_token = SecretStr("fixture")
         provider_id = uuid7()
         async with app.state.sessions() as db:
             db.add(
@@ -569,7 +572,7 @@ async def test_processing_queue_cli_slots_overview_and_waiting_slot_state(
         await record_slot_busy(app.state.redis, job_id)
         acquired, lease = await acquire_cli_slot(
             app.state.redis,
-            runner_url=cli_runner_url,
+            runner_url=runner_url,
             provider_id=provider_id,
             global_limit=2,
             provider_limit=1,
@@ -580,7 +583,7 @@ async def test_processing_queue_cli_slots_overview_and_waiting_slot_state(
             member_summary_res = await member.get(f"{QUEUE}/summary")
             assert member_summary_res.status_code == 200
             assert "fixture" not in member_summary_res.text
-            assert cli_runner_url not in member_summary_res.text
+            assert runner_url not in member_summary_res.text
             data = member_summary_res.json()
             assert data["counts"]["pending"] == 1
             assert data["counts"]["waiting_slot"] == 1
@@ -607,7 +610,6 @@ async def test_processing_queue_cli_slots_overview_and_waiting_slot_state(
 
         # Runner 不可达时优雅降级
         app.state.settings.coranto_cli_runner_url = "http://127.0.0.1:1"
-        app.state.cli_runner.invalidate_capabilities()
         degraded = (await member.get(f"{QUEUE}/summary")).json()
         assert degraded["runtime"]["provider_mode"] == "cli_native"
         assert degraded["runtime"]["cli_slots"]["available"] is False
@@ -856,6 +858,15 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
         trans_job_id = ai_job_id("translate", trans_article_id, "zh-CN")
         await record_slot_busy(app.state.redis, trans_job_id)
 
+        # 将非本次向量测试文章标记为 completed，避免 recover_ai_queue_cron 触发无关向量调用
+        async with app.state.sessions() as db:
+            await db.execute(
+                update(Article)
+                .where(Article.id.in_([enrich_article_id, UUID(trans_article_id)]))
+                .values(embedding_status="completed")
+            )
+            await db.commit()
+
         embed_article_id, _ = await _seed_article(
             app,
             owner_user_id=admin_id,
@@ -873,6 +884,14 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
             embedding_status="processing",
         )
         async with app.state.sessions() as db:
+            db.add(
+                JobRun(
+                    job_type="embed_article",
+                    article_id=proc_article_id,
+                    status="running",
+                    started_at=datetime.now(UTC),
+                )
+            )
             db.add(
                 ArticleEnrichment(
                     article_id=proc_article_id,
@@ -951,6 +970,7 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
         await translate_article_job(ctx, str(trans_article_id), "zh-CN")
         await embed_article_job(ctx, str(embed_article_id))
         assert model_server.calls == {}
+        assert model_server.embedding_requests == []
         async with app.state.sessions() as db:
             assert (await db.scalars(select(LLMUsageLog))).all() == []
             assert (await db.scalars(select(LLMQuotaReservation))).all() == []
@@ -960,6 +980,7 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
         await recover_ai_queue_cron(ctx)
         await drain(app, worker_queue)
         assert model_server.calls == {}
+        assert model_server.embedding_requests == []
         async with app.state.sessions() as db:
             assert (await db.get(Article, embed_article_id)).embedding_status == "cancelled"
 
@@ -968,6 +989,7 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
         assert re_enrich.status_code == 202
         await drain(app, worker_queue)
         assert model_server.calls == {"enrich": 1}
+        assert model_server.embedding_requests == []
         async with app.state.sessions() as db:
             assert (await db.get(Article, embed_article_id)).embedding_status == "cancelled"
 
@@ -980,6 +1002,8 @@ async def test_cancel_pending_tasks_batch_convergence_worker_and_retrigger(
         )
         assert re_embed.status_code == 202 and re_embed.json()["queued"] == 1
         await drain(app, worker_queue)
-        assert model_server.calls.get("embed") == 1
+        assert model_server.calls["enrich"] == 2
+        assert model_server.calls["translate"] == 1
+        assert len(model_server.embedding_requests) == 1
         async with app.state.sessions() as db:
             assert (await db.get(Article, embed_article_id)).embedding_status == "completed"
