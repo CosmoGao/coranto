@@ -101,11 +101,72 @@ async def test_native_calls(engine, client):
     assert not (executor.HOMES / str(provider)).exists()
 
 
-async def test_internal_contract(client):
+async def test_internal_contract(client, monkeypatch):
+    monkeypatch.delenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", raising=False)
     response = await client.get("/v1/capabilities")
     assert response.status_code == 200
-    assert {e["version"] for e in response.json()["engines"]} == {"1.2.3"}
+    body = response.json()
+    assert body["max_concurrency"] == executor.DEFAULT_MAX_CONCURRENCY
+    assert {e["version"] for e in body["engines"]} == {"1.2.3"}
     assert (await client.get("/v1/providers/invalid/status?engine=codex")).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 2),
+        ("", 2),
+        ("   ", 2),
+        ("abc", 2),
+        ("2.5", 2),
+        ("true", 2),
+        ("0", 2),
+        ("-1", 2),
+        ("-10", 2),
+        ("1", 1),
+        ("4", 4),
+        ("  6  ", 6),
+    ],
+)
+async def test_max_concurrency_parsing_and_capabilities(client, monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", raising=False)
+    else:
+        monkeypatch.setenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", raw)
+    assert executor.max_concurrency() == expected
+    response = await client.get("/v1/capabilities")
+    assert response.status_code == 200
+    assert response.json()["max_concurrency"] == expected
+
+
+async def test_capacity_slot_matches_max_concurrency(monkeypatch):
+    # 非法或非正配置不抛出 ValueError，也不退化为 0 阻塞全部请求，统一回退默认 2。
+    for bad in ("", "   ", "invalid", "0", "-3"):
+        monkeypatch.setenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", bad)
+        slots = executor.Capacity()
+        async with slots.slot(uuid4(), 8), slots.slot(uuid4(), 8):
+            assert slots.total == 2
+        assert slots.total == 0
+
+    monkeypatch.setenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "invalid")
+    fallback_slots = executor.Capacity()
+    async with fallback_slots.slot(uuid4(), 8), fallback_slots.slot(uuid4(), 8):
+        with pytest.raises(executor.RunnerError, match="CLI_RUNNER_BUSY"):
+            async with fallback_slots.slot(uuid4(), 8):
+                pytest.fail("超过回退上限 2 后不应获得槽位")
+
+    monkeypatch.setenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "3")
+    custom_slots = executor.Capacity()
+    async with (
+        custom_slots.slot(uuid4(), 8),
+        custom_slots.slot(uuid4(), 8),
+        custom_slots.slot(uuid4(), 8),
+    ):
+        assert custom_slots.total == 3
+        with pytest.raises(executor.RunnerError, match="CLI_RUNNER_BUSY"):
+            async with custom_slots.slot(uuid4(), 8):
+                pytest.fail("超过配置上限 3 后不应获得槽位")
+    assert custom_slots.total == 0
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.models.providers import LLMUsageLog
-from app.services.ai.cli_runner_client import CLIRunnerClient
+from app.services.ai.cli_runner_client import CLIRunnerClient, error
 from app.services.ai.embedding_provider import EmbeddingClient, default_embedding_provider
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
@@ -28,7 +28,12 @@ async def test_cli_routes_quota_and_independent_vectors(
         await accounts(admin, member)
         capabilities = "/api/v1/admin/cli-runner/capabilities"
         assert (await member.get(capabilities)).status_code == 403
-        assert (await admin.get(capabilities)).json()["enabled"] is False
+        assert (await admin.get(capabilities)).json() == {
+            "enabled": False,
+            "healthy": False,
+            "max_concurrency": None,
+            "engines": [],
+        }
         common = {"light_model": "fixture-light", "reasoning_model": "fixture-reasoning"}
         http = await configure_embedding(
             admin, model_server, name="vectors", embedding_model="fixture-vector"
@@ -138,3 +143,72 @@ async def test_cli_routes_quota_and_independent_vectors(
         async with app.state.sessions() as db:
             assert await default_embedding_provider(db) is None
             assert (await default_provider(db)).id == provider.id
+
+
+async def test_admin_cli_runner_capabilities_max_concurrency(
+    app, new_client, monkeypatch, cli_runner_url
+):
+    endpoint = "/api/v1/admin/cli-runner/capabilities"
+    runner = app.state.cli_runner
+    async with new_client() as admin, new_client() as member:
+        await accounts(admin, member)
+        assert (await member.get(endpoint)).status_code == 403
+        assert (await admin.get(endpoint)).json() == {
+            "enabled": False,
+            "healthy": False,
+            "max_concurrency": None,
+            "engines": [],
+        }
+
+        runner.url = cli_runner_url
+        runner.token = SecretStr("fixture")
+        runner.invalidate_capabilities()
+        live = (await admin.get(endpoint)).json()
+        assert live["enabled"] is True and live["healthy"] is True
+        assert live["max_concurrency"] == 2
+        assert {row["engine"] for row in live["engines"]} == {
+            "codex",
+            "agy",
+            "codebuddy",
+            "grok_build",
+        }
+
+        mock_request = AsyncMock()
+        monkeypatch.setattr(runner, "request", mock_request)
+
+        runner.invalidate_capabilities()
+        mock_request.return_value = {"max_concurrency": 5, "engines": []}
+        assert (await admin.get(endpoint)).json() == {
+            "enabled": True,
+            "healthy": True,
+            "max_concurrency": 5,
+            "engines": [],
+        }
+
+        # 旧版 Runner 缺少 max_concurrency 或返回非法值时兼容降级为 null。
+        for payload in (
+            {"engines": []},
+            {"max_concurrency": 0, "engines": []},
+            {"max_concurrency": -1, "engines": []},
+            {"max_concurrency": True, "engines": []},
+            {"max_concurrency": "4", "engines": []},
+        ):
+            runner.invalidate_capabilities()
+            mock_request.return_value = payload
+            body = (await admin.get(endpoint)).json()
+            assert body == {
+                "enabled": True,
+                "healthy": True,
+                "max_concurrency": None,
+                "engines": [],
+            }
+
+        runner.invalidate_capabilities()
+        mock_request.side_effect = error("CLI_RUNNER_UNAVAILABLE")
+        assert (await admin.get(endpoint)).json() == {
+            "enabled": True,
+            "healthy": False,
+            "max_concurrency": None,
+            "engines": [],
+            "code": "CLI_RUNNER_UNAVAILABLE",
+        }

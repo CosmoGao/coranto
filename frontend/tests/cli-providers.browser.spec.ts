@@ -19,6 +19,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         cli_engine: engine, light_model: "", reasoning_model: "", is_enabled: false };
       let reserved = false;
       const retry = width === 1440 && theme === "light";
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.route("**/api/v1/**", (route) => {
@@ -27,9 +29,13 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         let json: unknown = [];
         if (path.endsWith("/auth/me")) json = FIXTURE_USER;
         if (path.endsWith("/system-settings")) json = { auto_enrich_enabled: false };
-        if (path.endsWith("/capabilities")) json = { enabled: true, healthy: true, engines: [
+        if (path.endsWith("/capabilities")) json = { enabled: true, healthy: true, max_concurrency: 2, engines: [
           { engine, installed: true, version: "1.2.3" },
         ] };
+        if (path.endsWith("/updates")) json = { enabled: true, healthy: true, engines: [{
+          engine, current_version: "1.2.3", target_version: "1.2.3", update_available: false, check_error: null,
+          upgrade: { status: "idle" },
+        }] };
         if (path.endsWith("/llm-providers")) {
           expect(req.method()).toBe("GET");
           json = [
@@ -89,6 +95,9 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         return route.fulfill({ json });
       });
       await page.goto("/admin?tab=llm-providers");
+      const runtimeCard = page.getByRole("region", { name: "原生 CLI 运行环境" });
+      await expect(runtimeCard).toContainText("当前 Runner 全局并发上限：2");
+      await expect(runtimeCard).toContainText("CORANTO_CLI_RUNNER_MAX_CONCURRENCY");
       const add = page.getByRole("button", { name: "新建对话模型服务" });
       await add.focus();
       await page.keyboard.press("Enter");
@@ -143,6 +152,13 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await dialog.getByRole("option", { name: "fixture-new" }).click();
       }
       await expect(dialog.getByText(/向量/)).toHaveCount(0);
+      const concurrency = dialog.getByRole("spinbutton", { name: "并发上限" });
+      await expect(dialog.getByText(/当前 Runner 全局并发上限为 2/)).toBeVisible();
+      await concurrency.fill("4");
+      const concurrencyNotice = dialog.getByRole("status").filter({ hasText: "CORANTO_CLI_RUNNER_MAX_CONCURRENCY" });
+      await expect(concurrencyNotice).toBeVisible();
+      await expect(concurrency).not.toHaveAttribute("aria-invalid", "true");
+      await expect(dialog.getByRole("button", { name: "保存对话模型服务" })).toBeEnabled();
       await dialog.getByRole("spinbutton", { name: /每日调用上限/ }).fill("12");
       expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -150,6 +166,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
       expect(violations.map((v) => v.id)).toEqual([]);
       await page.screenshot({ path: info.outputPath("cli-editor.png") });
+      await concurrency.fill("1");
+      await expect(concurrencyNotice).toHaveCount(0);
       const save = dialog.getByRole("button", { name: "保存对话模型服务" });
       if (retry) {
         failCatalog = true;
@@ -209,6 +227,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(row.getByText("已登录", { exact: true })).toBeVisible();
         await expect(row.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
       }
+      expect(pageErrors).toEqual([]);
     });
   }
 }
@@ -426,3 +445,96 @@ test("保存时临时登录过期后，重新绑定后能选模并保存", async
   await expect(editor).toHaveCount(0);
   await expect(page.getByText("轻量 · renewed-model")).toBeVisible();
 });
+
+for (const [width, height] of [[1440, 900], [320, 720]]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`已有并发 8 配置回显、非阻断提示保存与旧版降级 · ${width} × ${height} · ${theme}`, async ({ page }) => {
+      let runnerMax: number | null | undefined = 2;
+      let stored = {
+        id: "existing", name: "高并发订阅", provider_type: "cli_native", cli_engine: "codex",
+        base_url: "", light_model: "fixture-light", reasoning_model: "fixture-reasoning",
+        is_enabled: true, is_default: false,
+        cli_config: { max_concurrency: 8, timeout_seconds: 180, daily_call_limit: null },
+      };
+      const patches: Record<string, unknown>[] = [];
+      const consoleErrors: string[] = [];
+      page.on("pageerror", (error) => consoleErrors.push(error.message));
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.route("**/api/v1/**", (route) => {
+        const req = route.request();
+        const path = new URL(req.url()).pathname;
+        if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
+        if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
+        if (path.endsWith("/capabilities")) {
+          const payload: Record<string, unknown> = {
+            enabled: true, healthy: true,
+            engines: [{ engine: "codex", installed: true, version: "1.2.3" }],
+          };
+          if (runnerMax !== undefined) payload.max_concurrency = runnerMax;
+          return route.fulfill({ json: payload });
+        }
+        if (path.endsWith("/updates")) {
+          return route.fulfill({ json: {
+            healthy: true,
+            engines: [{
+              engine: "codex", current_version: "1.2.3", target_version: "1.2.3",
+              update_available: false, check_error: null, upgrade: { status: "idle" },
+            }],
+          } });
+        }
+        if (path.endsWith("/llm-providers")) return route.fulfill({ json: [stored] });
+        if (path.endsWith("/cli-auth/status")) return route.fulfill({ json: { installed: true, authenticated: true, version: "1.2.3" } });
+        if (path.endsWith("/models")) return route.fulfill({ json: { models: ["fixture-light", "fixture-reasoning"] } });
+        if (req.method() === "PATCH" && path.endsWith("/existing")) {
+          const body = req.postDataJSON();
+          patches.push(body);
+          stored = { ...stored, ...body };
+          return route.fulfill({ json: stored });
+        }
+        return route.fulfill({ json: [] });
+      });
+
+      await page.goto("/admin?tab=llm-providers");
+      const card = page.getByRole("region", { name: "原生 CLI 运行环境" });
+      await expect(card).toContainText("当前 Runner 全局并发上限：2");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+
+      await page.getByRole("button", { name: "编辑 高并发订阅" }).click();
+      const dialog = page.getByRole("dialog", { name: "编辑对话模型服务" });
+      const input = dialog.getByRole("spinbutton", { name: "并发上限" });
+      await expect(input).toHaveValue("8");
+      const notice = dialog.getByRole("status").filter({ hasText: "CORANTO_CLI_RUNNER_MAX_CONCURRENCY" });
+      await expect(notice).toBeVisible();
+      await expect(input).not.toHaveAttribute("aria-invalid", "true");
+      expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect((await new AxeBuilder({ page }).include('[role="dialog"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze()).violations.map((v) => v.id)).toEqual([]);
+
+      await dialog.getByRole("button", { name: "保存对话模型服务" }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(patches[0]).toMatchObject({ cli_config: { max_concurrency: 8 } });
+
+      await page.getByRole("button", { name: "编辑 高并发订阅" }).click();
+      await input.fill("2");
+      await expect(notice).toHaveCount(0);
+      await dialog.getByRole("button", { name: "保存对话模型服务" }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(patches[1]).toMatchObject({ cli_config: { max_concurrency: 2 } });
+
+      // 旧版 Runner 响应缺少 max_concurrency 字段时优雅隐藏且无控制台报错。
+      runnerMax = undefined;
+      await page.reload();
+      await expect(card).toContainText("已是最新");
+      await expect(card).not.toContainText("当前 Runner 全局并发上限");
+      expect(await card.textContent()).not.toMatch(/undefined|NaN/);
+      await page.getByRole("button", { name: "编辑 高并发订阅" }).click();
+      await expect(dialog.getByText("单服务范围 1–8；实际执行并发同时受 Runner 全局并发上限约束。")).toBeVisible();
+      await expect(dialog.getByRole("status").filter({ hasText: "CORANTO_CLI_RUNNER_MAX_CONCURRENCY" })).toHaveCount(0);
+      expect(consoleErrors).toEqual([]);
+    });
+  }
+}

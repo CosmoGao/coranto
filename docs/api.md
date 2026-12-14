@@ -291,7 +291,7 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 
 以下路径相对于 `/api/v1`。管理员以 `GET/PATCH /admin/system-settings` 读取或更新布尔字段 `auto_enrich_enabled`。源的 `auto_enrich_mode` 支持 `inherit`、`enabled`、`disabled`，源视图返回 `effective_auto_enrich`。有文章写权限且可见该文章的用户可发起 `POST /articles/{id}/enrichment`。排队或正在执行返回 202，已有结果返回 200，个人配额或限流返回 429。
 
-在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。`GET /admin/cli-runner/capabilities` 返回安装情况。`POST /admin/llm-providers/{id}/test` 仅测试对话模型，成功返回 `ok` 和 `latency_ms`。从 `0020` 起，对话服务的创建、更新和视图移除向量模型与绑定字段。旧客户端需改用下方独立接口。
+在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。`GET /admin/cli-runner/capabilities` 返回 `enabled`、`healthy`、`max_concurrency`（当前生效的 Runner 全局并发上限，未启用、离线或旧版 Runner 为 `null`）与 `engines`（各引擎安装状态和版本），离线或异常时另返回错误码 `code`。`POST /admin/llm-providers/{id}/test` 仅测试对话模型，成功返回 `ok` 和 `latency_ms`。从 `0020` 起，对话服务的创建、更新和视图移除向量模型与绑定字段。旧客户端需改用下方独立接口。
 
 `DELETE /admin/llm-providers/{id}` 删除原生 CLI 服务时返回 204。向同一路径发送 PATCH 可将服务改为 HTTP，成功返回 200。两项操作都会先按原 CLI 引擎终止登录会话、清除本地凭据，并保留历史用量。Runner 不可用或清理未获确认时返回错误，原 CLI 配置保留，恢复后可重试同一请求。清理期间可独立删除其他 HTTP 服务。
 
