@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, Plug, Plus } from "lucide-react";
+import { CircleAlert, Plug, Plus, TriangleAlert } from "lucide-react";
 import { useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { CLI_ENGINE_LABELS, CLI_ENGINES, cliAuthStatusKey, type CLIEngine, type RunnerCapabilities } from "../../api/ai";
+import {
+  CLI_ENGINE_LABELS, CLI_ENGINES, cliAuthStatusKey, validRunnerConcurrency,
+  type CLIEngine, type RunnerCapabilities,
+} from "../../api/ai";
 import type {
   CLIAuthStatus, LLMProvider, LLMProviderProbe, ReasoningEffort, SystemSettings, ThinkingMode,
 } from "../../api/ai";
@@ -81,6 +84,16 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
   const [draft, setDraft] = useState(initial);
   const cli = draft.provider_type === "cli_native";
   const detected = runner?.engines.find((engine) => engine.engine === draft.cli_engine);
+  const runnerMaxConcurrency = runner?.healthy && validRunnerConcurrency(runner.max_concurrency)
+    ? runner.max_concurrency
+    : null;
+  const parsedConcurrency = draft.max_concurrency.trim() === "" ? Number.NaN : Number(draft.max_concurrency);
+  const exceedsRunnerConcurrency = runnerMaxConcurrency !== null
+    && Number.isFinite(parsedConcurrency)
+    && parsedConcurrency > runnerMaxConcurrency;
+  const concurrencyHelp = runnerMaxConcurrency !== null
+    ? `单服务范围 1–8；当前 Runner 全局并发上限为 ${runnerMaxConcurrency}，实际执行并发取两者较小值。`
+    : "单服务范围 1–8；实际执行并发同时受 Runner 全局并发上限约束。";
   const client = useQueryClient();
   const [setup, setSetup] = useState<LLMProvider>();
   const [loginOpen, setLoginOpen] = useState(false);
@@ -299,8 +312,21 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
           {checkingCatalog && <p role="status">正在获取当前账号的模型目录…</p>}
           {configure && <>
           {cli ? <>
+            <div className="cli-concurrency-field">
+              <Field label="并发上限" help={concurrencyHelp} error={fields.max_concurrency}>
+                {(props) => <Input {...props} type="number" min={1} max={8} step={1} required
+                  value={draft.max_concurrency} onChange={(event) => edit("max_concurrency", event.target.value)} />}
+              </Field>
+              {exceedsRunnerConcurrency && <div className="cli-concurrency-notice" role="status">
+                <TriangleAlert aria-hidden="true" />
+                <p>
+                  当前设置高于 Runner 全局并发上限（{runnerMaxConcurrency}），实际执行仍受全局上限约束；可直接保存，如需提高请同步调整{" "}
+                  <code className="cli-env-var">CORANTO_CLI_RUNNER_MAX_CONCURRENCY</code>。
+                </p>
+              </div>}
+            </div>
             {([
-              ["max_concurrency", "并发上限", 1, 8], ["timeout_seconds", "单次超时（秒）", 30, 600],
+              ["timeout_seconds", "单次超时（秒）", 30, 600],
               ["daily_call_limit", "每日调用上限（UTC）", 0, 100000],
             ] as const).map(([key, label, min, max]) => <Field key={key} label={label}
               help={key === "daily_call_limit" ? "留空或填 0 表示不限次数。" : undefined}>
@@ -452,7 +478,9 @@ export function LLMProviders({ userId }: { userId: string }) {
       <div><h1 id="llm-providers-title">LLM Provider 配置</h1><p>分别设置对话与推理、向量化任务使用的全局默认服务。</p></div>
     </header>
     <EnrichmentPolicy userId={userId} />
-    {runner.data?.enabled && <CLIRuntimeCard userId={userId} />}
+    {runner.data?.enabled && (
+      <CLIRuntimeCard userId={userId} maxConcurrency={runner.data.healthy ? runner.data.max_concurrency : null} />
+    )}
     <Card className="llm-results">
       <div className="llm-section-header">
         <div><h2>对话与推理模型服务</h2>

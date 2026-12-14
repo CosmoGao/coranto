@@ -52,6 +52,7 @@ from app.services import wechat_bridge_service as bridges
 from app.services.ai import embedding_provider as embeddings
 from app.services.ai import model_catalog
 from app.services.ai import provider as llm
+from app.services.ai.cli_runner_client import parse_max_concurrency
 from app.services.ai.quota import Quota, usage_page
 from app.services.auth_service import (
     add_account,
@@ -375,11 +376,23 @@ async def probe_wechat_bridge(
 async def cli_capabilities(request: Request, _identity: Admin):
     runner = request.app.state.cli_runner
     if not runner.url:
-        return {"enabled": False, "healthy": False, "engines": []}
+        return {"enabled": False, "healthy": False, "max_concurrency": None, "engines": []}
     try:
-        return {"enabled": True, "healthy": True, **await runner.capabilities()}
+        data = await runner.capabilities()
+        return {
+            "enabled": True,
+            "healthy": True,
+            **data,
+            "max_concurrency": parse_max_concurrency(data),
+        }
     except AppError as failure:
-        return {"enabled": True, "healthy": False, "engines": [], "code": failure.code}
+        return {
+            "enabled": True,
+            "healthy": False,
+            "max_concurrency": None,
+            "engines": [],
+            "code": failure.code,
+        }
 
 
 async def cli_update_report(request, path):

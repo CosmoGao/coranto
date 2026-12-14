@@ -38,6 +38,15 @@ def error(code):
     return AppError(status, code, message)
 
 
+def parse_max_concurrency(data: object) -> int | None:
+    if not isinstance(data, dict):
+        return None
+    value = data.get("max_concurrency")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return None
+
+
 class CLIRunnerClient:
     def __init__(self, settings: Settings):
         self.url = settings.coranto_cli_runner_url.rstrip("/")
@@ -45,8 +54,10 @@ class CLIRunnerClient:
         self.timeout = settings.coranto_cli_runner_timeout_seconds
         self.cached = None
         self.expires = 0.0
+        self._cached_at: float | None = None
         self.generation = 0
         self.completed_upgrades = {}
+        self._capabilities_lock = asyncio.Lock()
 
     async def frames(self, path, body=None, *, stream=False, method=None):
         if not self.url:
@@ -160,6 +171,15 @@ class CLIRunnerClient:
     def invalidate_capabilities(self):
         self.generation += 1
         self.expires = 0.0
+        self._cached_at = None
+
+    def _capabilities_fresh(self, ttl: float) -> bool:
+        if self.cached is None or self.expires <= 0.0 or ttl <= 0:
+            return False
+        now = monotonic()
+        if self._cached_at is not None:
+            return (now - self._cached_at) < ttl
+        return now < self.expires
 
     async def upgrade_report(self, path):
         report = await self.request(path)
@@ -176,18 +196,37 @@ class CLIRunnerClient:
                 if self.completed_upgrades.get(engine) != completion:
                     self.completed_upgrades[engine] = completion
                     stale = True
-            if self.expires > monotonic() and cached.get(engine) != row["current_version"]:
+            if (self.expires > monotonic() or self._cached_at is not None) and cached.get(
+                engine
+            ) != row["current_version"]:
                 stale = True
         if stale:
             self.invalidate_capabilities()
         return report
 
-    async def capabilities(self):
-        while monotonic() >= self.expires:
-            generation = self.generation
-            result = await self.request("/v1/capabilities")
-            if generation != self.generation:
-                continue
-            self.cached = result
-            self.expires = monotonic() + 15
-        return self.cached
+    async def capabilities(self, ttl: float = 15):
+        if self._capabilities_fresh(ttl):
+            return self.cached
+        async with self._capabilities_lock:
+            if self._capabilities_fresh(ttl):
+                return self.cached
+            while True:
+                generation = self.generation
+                result = await self.request("/v1/capabilities")
+                if generation != self.generation:
+                    continue
+                now = monotonic()
+                self.cached = result
+                self._cached_at = now
+                self.expires = now + max(ttl, 0.0)
+                return self.cached
+
+    async def runner_max_concurrency(self, *, fallback: int = 2, ttl: float = 60) -> int:
+        if not self.url:
+            return fallback
+        try:
+            data = await self.capabilities(ttl=ttl)
+        except AppError:
+            return fallback
+        parsed = parse_max_concurrency(data)
+        return parsed if parsed is not None else fallback

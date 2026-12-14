@@ -19,6 +19,7 @@ from app.output import AUTH_ERROR, Output, RunnerError, SecretRedactor, clean
 from app.runtime_upgrade import ENGINE_BY_BINARY, resolve_binary
 
 MAX_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_CONCURRENCY = 2
 HOMES = Path("/data/cli-homes")
 STATUSES = {
     "CALLBACK_PORT_NOT_OWNED": 400,
@@ -42,6 +43,17 @@ STATUSES = {
 }
 
 
+def max_concurrency() -> int:
+    raw = os.getenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY")
+    if raw is None:
+        return DEFAULT_MAX_CONCURRENCY
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return DEFAULT_MAX_CONCURRENCY
+    return value if value >= 1 else DEFAULT_MAX_CONCURRENCY
+
+
 class Capacity:
     def __init__(self):
         self.active = defaultdict(list)
@@ -53,7 +65,7 @@ class Capacity:
         keys = [(staged, provider)]
         if staging_id is not None:
             keys.append((True, staging_id))
-        maximum = int(os.getenv("CORANTO_CLI_RUNNER_MAX_CONCURRENCY", "2"))
+        maximum = max_concurrency()
         async with self.condition:
             try:
                 async with asyncio.timeout(2):

@@ -84,7 +84,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         let json: unknown = [];
         if (url.pathname.endsWith("/auth/me")) json = FIXTURE_USER;
         if (url.pathname.endsWith("/system-settings")) json = { auto_enrich_enabled: true };
-        if (url.pathname.endsWith("/capabilities")) json = { enabled: true, healthy: !offline, engines: [] };
+        if (url.pathname.endsWith("/capabilities")) json = { enabled: true, healthy: !offline, max_concurrency: offline ? null : 2, engines: [] };
         if (url.pathname.endsWith("/updates")) {
           if (url.searchParams.get("refresh") === "true") refreshes++;
           json = { enabled: true, healthy: !offline, engines: offline ? [] : rows() };
@@ -107,6 +107,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       });
       await page.goto("/admin?tab=llm-providers");
       const card = page.getByRole("region", { name: "原生 CLI 运行环境" });
+      await expect(card).toContainText("当前 Runner 全局并发上限：2");
+      await expect(card).toContainText("CORANTO_CLI_RUNNER_MAX_CONCURRENCY");
       const row = card.getByRole("group", { name: "OpenAI Codex" });
       await expect(row).toContainText("可升级");
       await expect(card.getByText("已是最新")).toHaveCount(3);
@@ -131,9 +133,11 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
       offline = true;
       await card.getByRole("button", { name: "检查更新" }).click();
       await expect(card.getByText("无法连接 Runner，请重新检测。")).toBeVisible();
+      await expect(card).not.toContainText("当前 Runner 全局并发上限");
       offline = false;
       await card.getByRole("button", { name: "重新检测" }).click();
       await expect(row).toContainText("升级成功");
+      await expect(card).toContainText("当前 Runner 全局并发上限：2");
       expect(refreshes).toBe(2);
     });
   }

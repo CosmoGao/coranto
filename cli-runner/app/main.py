@@ -23,6 +23,7 @@ from app.executor import (
     execute,
     inspect_binary,
     is_authenticated,
+    max_concurrency,
     workspace,
 )
 from app.handoffs import router as handoff_router
@@ -89,7 +90,10 @@ async def capabilities():
             suggested_models=adapter.models,
         )
 
-    return {"engines": await asyncio.gather(*(info(k, v) for k, v in ADAPTER_REGISTRY.items()))}
+    return {
+        "max_concurrency": max_concurrency(),
+        "engines": await asyncio.gather(*(info(k, v) for k, v in ADAPTER_REGISTRY.items())),
+    }
 
 
 @router.get("/providers/{provider_id}/status")

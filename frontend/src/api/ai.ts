@@ -10,9 +10,12 @@ export const CLI_ENGINE_LABELS = {
 } as const;
 export type CLIEngine = typeof CLI_ENGINES[number];
 export type RunnerCapabilities = {
-  enabled: boolean; healthy: boolean;
+  enabled: boolean; healthy: boolean; max_concurrency?: number | null;
   engines: { engine: CLIEngine; installed: boolean; version: string | null }[];
 };
+export function validRunnerConcurrency(value?: number | null): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
 export type LLMProvider = {
   provider_type: "openai_compatible" | "cli_native";
   cli_engine?: CLIEngine | null;

@@ -1,4 +1,44 @@
 .admin-page { display: grid; gap: var(--space-5); min-width: 0; }
+.cli-runtime-header-copy { min-width: 0; max-width: 100%; }
+.cli-runtime-concurrency {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  min-width: 0;
+}
+.cli-runtime-concurrency .badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cli-runtime-concurrency-note {
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.cli-env-var {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.cli-concurrency-field {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.cli-concurrency-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning-on-subtle);
+  overflow-wrap: anywhere;
+}
+.cli-concurrency-notice > svg { margin-top: 0.2em; }
+.cli-concurrency-notice > p { min-width: 0; overflow-wrap: anywhere; }
 .bridge-host-policy { overflow-wrap: anywhere; }
 .oauth-endpoints { padding-block-start: var(--space-3); }
 .oauth-warning { color: var(--color-warning-text); }

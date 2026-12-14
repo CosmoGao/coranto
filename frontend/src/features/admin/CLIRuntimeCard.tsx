@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
-import { CLI_ENGINE_LABELS, type CLIUpdateRow, type CLIUpdates, type CLIUpgrade } from "../../api/ai";
+import {
+  CLI_ENGINE_LABELS, validRunnerConcurrency, type CLIUpdateRow, type CLIUpdates, type CLIUpgrade,
+} from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
@@ -53,7 +55,7 @@ function RuntimeRow({ row, onStart }: { row: CLIUpdateRow; onStart: (job: CLIUpg
   </div>;
 }
 
-export function CLIRuntimeCard({ userId }: { userId: string }) {
+export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; maxConcurrency?: number | null }) {
   const client = useQueryClient();
   const notify = useToast();
   const key = ["admin", "cli-updates", userId] as const;
@@ -100,9 +102,19 @@ export function CLIRuntimeCard({ userId }: { userId: string }) {
     },
   });
   const offline = query.isError || query.data?.healthy === false;
+  const globalConcurrency = !offline && validRunnerConcurrency(maxConcurrency) ? maxConcurrency : null;
   return <Card className="llm-results" role="region" aria-label="原生 CLI 运行环境">
     <div className="page-header">
-      <div><h2>原生 CLI 运行环境</h2><p>升级仅更新运行程序，已有服务可继续使用原账号凭据。</p></div>
+      <div className="cli-runtime-header-copy">
+        <h2>原生 CLI 运行环境</h2>
+        <p>升级仅更新运行程序，已有服务可继续使用原账号凭据。</p>
+        {globalConcurrency !== null && <div className="cli-runtime-concurrency">
+          <Badge tone="info"><span className="number">当前 Runner 全局并发上限：{globalConcurrency}</span></Badge>
+          <span className="cli-runtime-concurrency-note">
+            可通过 <code className="cli-env-var">CORANTO_CLI_RUNNER_MAX_CONCURRENCY</code> 调整
+          </span>
+        </div>}
+      </div>
       <Button variant="secondary" loading={query.isFetching && !query.data?.engines?.some(row => row.upgrade.status === "running")}
         loadingLabel="正在检查…" onClick={() => {
           force.current = true;
