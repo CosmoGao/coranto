@@ -111,9 +111,11 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在同页「原生 CLI 运行环境」点击「检查更新」可查看四款程序的当前版本和官方稳定版。「升级 CLI」会在后台下载、校验并切换程序，随后刷新服务卡片。原账号凭据继续保存在服务专属目录，升级失败可直接重试。
 
-v0.5.2 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+v0.6.0 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
 
-从 v0.5.1 升级到 [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) 无需数据库迁移。保留原密钥和 `cli_homes` 凭据卷，同步升级各服务后，可将临时调低的 `CORANTO_WORKER_MAX_JOBS` 恢复到默认值 `16`。摘要、翻译、手动/定时报告与交互式 CLI 调用均通过统一 Redis 槽位排队调度，等待期间不消耗普通失败重试次数，并可在全局「加工队列」抽屉实时查看并发占用与排队状态。
+从 [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) 起，手动和定时报告、测试连接、采集漂移诊断及 AI 抓取器工作室与摘要、翻译共用 Redis 管理的 CLI 槽位。打开「加工队列」即可查看文章任务的排队状态和 CLI 并发占用。[从 v0.5.2 升级与回退](#从-v052-升级到-v060)
+
+从 v0.5.1 升级到 [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) 无需数据库迁移。保留原密钥和 `cli_homes` 凭据卷，同步升级各服务后，可将临时调低的 `CORANTO_WORKER_MAX_JOBS` 恢复到默认值 `16`。
 
 在「原生 CLI 运行环境」或编辑服务时查看 Runner 全局并发上限。例如，单服务设为 `8`、Runner 上限为 `4` 时，该服务最多同时执行 4 个请求，其他服务也共享这 4 个名额。页面会提示上限，仍可保存 `8`。调高全局上限前，请核对容器内存和进程数余量。
 
@@ -251,6 +253,12 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 ```
 
 启用了 CLI 的部署还须在同一停写窗口停止 Runner，归档 `cli_homes` 并保留其所有权和权限。将凭据卷、逻辑备份和数据卷归档加密存放，并保留它们与原配置的对应关系。
+
+#### 从 v0.5.2 升级到 v0.6.0
+
+1. 按上文校验同一恢复点的备份，保留原应用密钥、Runner 共享密钥和已启用的 `cli_homes` 卷。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换至 [v0.6.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0)。
+2. Backend 启动时自动运行 `alembic upgrade head`。执行 `docker compose exec backend alembic current` 确认已到 `0021_processing_queue_cancel_states`。核对 `/api/v1/version` 返回 `v0.6.0 / 31ef215`，再查看「加工队列」。
+3. **回退前先处理数据库。** 暂停入口，等待在途任务结束，停止应用服务，保持 PostgreSQL 运行。仍使用 v0.6.0 配置执行 `docker compose run --rm --no-deps backend alembic downgrade 0020_independent_embedding_providers`，确认版本后再切回 v0.5.2 镜像与配置。降级会将已取消的向量任务和补跑批次项标为 `skipped`，并清空这些向量任务的 `embedding_model`。要精确恢复升级前状态，请改用同一恢复点的冷备、配置和密钥，另行核对备份后的写入。
 
 #### 从 v0.2.4 升级到 v0.3.0
 

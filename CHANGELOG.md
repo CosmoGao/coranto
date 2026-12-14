@@ -4,18 +4,66 @@
 
 ## 未发布 [Unreleased]
 
-### 全局 AI 加工队列管理与全链路 CLI Runner 槽位调度
+## [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) - 2026-12-14
 
-- **全局「加工队列」入口与右侧管理抽屉**：在任意登录页面的侧栏动作区与移动端顶栏新增「加工队列」触发按钮和实时活跃计数角标（存在失败时提供温和提示，保持既有 6 项主导航不变）；抽屉内统一展示摘要、全文翻译与向量化的排队中（含等待槽位数）、执行中、已失败计数、脱敏的原生 CLI 实时并发槽位占用与最近摘要补跑批次进度，页面刷新或切换路由后持久可见。
-- **队列控制与一键重试全部失败闭环**：新增 `/api/v1/processing-queue/*` 接口（严格执行管理员/普通成员可见性与隐私隔离、个人配额与共享预算归属校验及 API Key `read:articles`/`write:articles` 作用域）；支持单条与勾选批量重试/取消，以及带二次确认和配额拆分的一键重试全部失败（突破阅读器单页 100 篇限制，单次上限 500 项并具每分钟 5 次限频保护）；取消 `pending` 任务立即移出队列、不扣配额、不被定时任务重新拉起且正确结算关联补跑批次，`processing` 任务不可强行中止。
-- **阅读器联动**：阅读器「补跑所选摘要」「生成 AI 摘要」「重试摘要」「全文翻译」「重试全文翻译」提交后提示「已加入加工队列」并提供直达加工队列抽屉的快捷按钮；完整保留既有阅读器快捷键、筛选和批次接口向后兼容。
-- **全链路 CLI Runner 统一槽位调度**：将手动与定时报告生成（预认领非阻塞退避 + 报告内逐次持槽，排队态经 SSE 实时推送并支持取消）以及连通性探针、采集漂移诊断、AI 抓取器工作室等交互式 CLI 调用全面纳入统一 Redis 并发槽位协调体系，消除与文章批量加工互抢 Runner 导致的 `CLI_RUNNER_BUSY` 误败。
+### 全局 AI 加工队列
 
-### 数据库迁移与从 v0.5.2 升级/回退路径
+- **随时查看任务进度。** 从桌面侧栏或移动端顶栏打开「加工队列」，按摘要、全文翻译、向量化查看排队、执行和失败状态。可查看最近的摘要补跑批次，刷新或切换页面后仍可追踪。原生 CLI 模式还显示槽位占用和等待状态。主导航仍为六项。
+- **从阅读器直接进入队列。** 批量补跑摘要、生成或重试摘要、请求或重试全文翻译后，可从「已加入加工队列」提示打开抽屉。原有快捷键和批次接口继续可用。
+- **重试失败任务。** 可逐条、勾选或按任务类型重试。「一键重试全部失败」跨越阅读器分页，确认前列出个人配额与共享预算各自承担的项数。每次最多 500 项，每位用户每分钟最多 5 次。勾选重试或取消每次最多 100 项。
+- **取消尚未执行的任务。** 取消 `pending` 任务不扣配额，关联补跑批次同步更新，定时恢复不会将已取消的向量任务重新入队。已进入 `processing` 的任务继续执行。
+- **权限按文章和费用归属检查。** 管理员可以管理共享任务和自己的私有任务，其他成员的私有文章仍不可见。成员只能查看其可见范围内的任务，操作还需符合计费权限。API Key 查询与预览需要 `read:articles`，重试与取消需要 `write:articles`。[加工队列与阅读器 #60](https://github.com/CosmoGao/coranto/pull/60) · [队列 API](https://github.com/CosmoGao/coranto/blob/v0.6.0/docs/api.md#全局加工队列-api)
 
-- **包含线性数据库迁移 `0021_processing_queue_cancel_states`（基于 `0020_independent_embedding_providers`）**：扩展 `articles.embedding_status` 检查约束允许 `'cancelled'`，并新增 4 个失败状态局部索引加速队列筛选与向量失败原因关联。对已有文章、摘要、翻译、向量、批次与用量数据零破坏。
-- **从 `v0.5.2` 升级**：升级前按[备份说明](./README.md#升级前备份与回退)完成 PostgreSQL、Redis 与已启用 `cli_homes` 备份并保留原密钥；启动新版 Backend 时自动执行 `alembic upgrade head` 升级至 `0021_processing_queue_cancel_states`。
-- **回退至 `v0.5.2`**：暂停写入并等待在途任务结束后，在停止新版 Backend/Worker 前先执行 `docker compose exec backend alembic downgrade 0020_independent_embedding_providers`（将 `articles.embedding_status = 'cancelled'` 与 `enrichment_retry_batch_items.outcome = 'cancelled'` 无损归一化为 `'skipped'`，删除 4 个新增局部索引并恢复原 5 值约束），再切换回 `v0.5.2` 固定镜像与配置重启；若需恢复升级前数据快照，仍可按常规步骤从同一恢复点还原卷备份。
+### CLI Runner 并发调度
+
+- **手动和定时报告与文章加工共享 CLI 槽位。** 报告认领前遇到满载会延后重排，释放 Worker 容量。此阶段最多推迟 120 次或等待 15 分钟，先到的限制生效。生成期间每次调用都按需占用槽位，手动报告通过 SSE 显示排队进度，等待期间可以取消。流式输出开始后不会自动重发。
+- **测试连接、采集漂移诊断、AI 抓取器工作室**也使用相同的 Redis 槽位，减少与批量摘要、翻译争用 Runner 引发的误失败。等待有上限，持续繁忙时仍会报告 `CLI_RUNNER_BUSY`。HTTP 向量化不占用 CLI 槽位。[统一槽位调度 #59](https://github.com/CosmoGao/coranto/pull/59)
+
+### 安装与从 v0.5.2 升级
+
+**本版包含数据库迁移。** `0021_processing_queue_cancel_states` 接续 `0020_independent_embedding_providers`，允许 `articles.embedding_status` 取值 `cancelled`，并为摘要、翻译、向量化和向量任务记录新增四个失败状态局部索引。升级不改写原有业务数据。请为约束检查和索引创建预留维护时间。Compose、Docker 部署配置和环境变量模板未变。
+
+首次部署按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.6.0/README.md#快速启动ghcr-预构建镜像)生成独立的数据库密码和应用密钥，设置 `CORANTO_VERSION=v0.6.0`。使用原生 CLI 时配置 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. 记录 [v0.5.2 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2)和原配置。暂停入口，等待在途任务结束，停止写入及已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.6.0/README.md#升级前备份与回退)加密保存并验证同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、配置及密钥。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。
+2. 沿用原项目、网络、卷和 profile。**保留原 `CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS`、`CORANTO_CLI_RUNNER_TOKEN` 和 `cli_homes` 凭据卷。** 将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换至下方固定镜像，或设置 `CORANTO_VERSION=v0.6.0`。纯 HTTP 部署运行 `docker compose up -d --wait`，使用 CLI 时运行 `docker compose --profile cli up -d --wait`。Portainer 用户更新并重新部署原 Stack。
+3. Backend 启动时自动执行 `alembic upgrade head`。用 `docker compose exec backend alembic current` 确认已到 `0021_processing_queue_cancel_states`。检查 `/api/v1/version` 返回 `v0.6.0 / 31ef215`，确认 `/api/v1/healthz`、`/api/v1/readyz`、Worker、Sandbox 和已启用的 Runner 均正常。登录后查看加工队列和最近批次。
+
+### 回退至 v0.5.2
+
+暂停入口并等待在途任务结束，停止新版应用服务及已启用的 Runner。**切回旧镜像前须先选择以下一种数据库处理方式。**
+
+- **保留升级后的业务写入。** 保持 PostgreSQL 运行，使用 v0.6.0 后端和配置执行 `docker compose run --rm --no-deps backend alembic downgrade 0020_independent_embedding_providers`。降级会删除四个新增索引，恢复旧约束，将已取消的向量任务及摘要补跑批次项从 `cancelled` 改为 `skipped`，并清空对应文章的 `embedding_model`。用 `docker compose run --rm --no-deps backend alembic current` 确认回到 `0020_independent_embedding_providers`。
+- **恢复升级前状态。** 停止数据库与 Redis，保留现有卷，将同一恢复点的 PostgreSQL、Redis 和已启用的 `cli_homes` 冷备恢复至空卷。另行核对备份后的新增写入。
+
+恢复 v0.5.2 固定镜像、原配置和密钥。重启后核对 `v0.5.2 / 6bb52e0`、数据库版本、服务健康状态及已有数据，再恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.6.0`](https://github.com/CosmoGao/coranto/tree/v0.6.0) 指向 [`31ef215cc2fdbda38c26d7abdecf6aa36947872a`](https://github.com/CosmoGao/coranto/commit/31ef215cc2fdbda38c26d7abdecf6aa36947872a)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49276909824) 与 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49280463471) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.6.0`、`0.6` 和 `latest` 指向各自同一个多架构索引。Backend 和 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.6.0@sha256:ef73df870390a93df129b56ffa7a287578693763d90fe543c54bc3d5c02af606`
+- `ghcr.io/cosmogao/coranto-web:v0.6.0@sha256:9c5ef76453cd31e088cad9614919f5cb06edc331662cac45a8a38db6f9ac90c9`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.6.0@sha256:3b2d15765f6e14d3662e65506ab50337666fca2743754119ec475bdc68677411`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.6.0@sha256:b69ff80d657fb7831aec9f487ec880fe3bff7a86105a3b436329e9c7713e28b3`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:3dc9a54e6a16c437cc2bcacad0f5cdd13f8da01fc6e5613a72774135688ce88c` | `sha256:68332de7d6d24e24daa17ca2d91900143dc2b613b8f269ecbb717cb129410a6c` |
+| web | `sha256:76ff3eab157c620e4ac34987793670e35c76bd0954b0707a393d7ff14508dc31` | `sha256:cfb658d2a537542b10dcaf131df75c24f11d48770a90f035429f74b80fcae439` |
+| sandbox | `sha256:266a71621dececdd8b41466eaadace2bef7fe6d4c053f4795b9134af59bea747` | `sha256:a97e6551eafe0551718729738b6d95ef3ef65971eb6b6949806e2b2ad84a7ae6` |
+| cli-runner | `sha256:88d063b4675e51f48e7dc7a51dd3f9004c2037ca9fd01fe995f9d10d3cded706` | `sha256:306127a31eeeee337a7f45f7e40f7d9dca8255508f3e707bbb17fe413ca08fd7` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.6.0`、上述完整提交和许可证 `Apache-2.0` 一致。使用空凭据配置按索引摘要匿名拉取四张 `linux/amd64` 镜像，均成功。
+
+</details>
+
+本版还包含 [v0.5.2 发布文档 #58](https://github.com/CosmoGao/coranto/pull/58)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.5.2...v0.6.0)
 
 ## [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) - 2026-12-14
 

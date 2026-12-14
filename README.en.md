@@ -111,9 +111,11 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.5.2 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.6.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
-Upgrading from v0.5.1 to [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. If you temporarily lowered `CORANTO_WORKER_MAX_JOBS`, you can restore the default of `16` after upgrading all services together. Summary, translation, manual/scheduled report, and interactive CLI calls share unified Redis concurrency slots without consuming failure retries while queued, and live concurrency and queue states are visible in the global Processing Queue drawer.
+Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
+
+Upgrading from v0.5.1 to [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. If you temporarily lowered `CORANTO_WORKER_MAX_JOBS`, you can restore the default of `16` after upgrading all services together.
 
 Check the runner’s global concurrency limit on the native CLI runtime card or in the provider editor. For example, a provider set to `8` can run at most four requests at a time when the runner limit is `4`. All providers share those four slots. You can still save `8` when the warning appears. Check the container’s available memory and process headroom before raising the global limit.
 
@@ -251,6 +253,12 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.5.2 to v0.6.0
+
+1. Verify the backups from the same recovery point as described above. Keep the original application keys, shared runner token and any existing `cli_homes` volume. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.6.0 images](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0).
+2. The backend runs `alembic upgrade head` on startup. Use `docker compose exec backend alembic current` to confirm `0021_processing_queue_cancel_states`. Verify that `/api/v1/version` returns `v0.6.0 / 31ef215`, then open **Processing Queue**.
+3. **Roll back the database first.** Pause traffic, let in-flight jobs finish and stop the application services. Keep PostgreSQL running. With the v0.6.0 configuration still in place, run `docker compose run --rm --no-deps backend alembic downgrade 0020_independent_embedding_providers`. Verify the revision before switching to the v0.5.2 images and configuration. The downgrade marks cancelled embedding jobs and retry batch items as `skipped` and clears `embedding_model` for those jobs. For an exact pre-upgrade restore, use the cold backups, configuration and keys from the same recovery point instead. Reconcile any later writes separately.
 
 #### Upgrade from v0.2.4 to v0.3.0
 
