@@ -16,6 +16,7 @@ import { useToast } from "../../components/ui/Feedback";
 import { Checkbox, Input, Select } from "../../components/ui/Fields";
 import { Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { useOptionalProcessingQueue } from "../queue/ProcessingQueue";
 import { useBasket } from "../reports/Basket";
 import { WechatImportDialog } from "../sources/WechatImportDialog";
 import { ArticleTagEditor, ReaderArticleDetail, type UpdateState } from "./ArticleDetails";
@@ -81,6 +82,7 @@ export function ReaderPage({ user }: { user: User }) {
   const client = useQueryClient();
   const notify = useToast();
   const basket = useBasket();
+  const queue = useOptionalProcessingQueue();
   const desktop = useDesktop();
   const [params, setParams] = useSearchParams();
   const candidate = params.get("article") ?? "";
@@ -204,6 +206,10 @@ export function ReaderPage({ user }: { user: User }) {
     }, { replace: true });
     void client.invalidateQueries({ queryKey: readerLists(user.id) });
     void client.invalidateQueries({ queryKey: readerDetails(user.id) });
+    queue?.invalidateQueue();
+    if (receipt.queued > 0) {
+      notify(`已加入加工队列（排队 ${receipt.queued} 篇）`);
+    }
   }
 
   function updateTags(id: string, next: ArticleTag[]) {

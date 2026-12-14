@@ -685,7 +685,7 @@ async def _start_embedding(ctx, article_id: UUID):
             .options(undefer(Article.embedding))
             .with_for_update(of=Article, key_share=True)
         )
-        if article is None or article.embedding_status in {"completed", "failed"}:
+        if article is None or article.embedding_status in {"completed", "failed", "cancelled"}:
             return None
 
         now = datetime.now(UTC)

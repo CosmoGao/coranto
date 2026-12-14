@@ -4,6 +4,19 @@
 
 ## 未发布 [Unreleased]
 
+### 全局 AI 加工队列管理与全链路 CLI Runner 槽位调度
+
+- **全局「加工队列」入口与右侧管理抽屉**：在任意登录页面的侧栏动作区与移动端顶栏新增「加工队列」触发按钮和实时活跃计数角标（存在失败时提供温和提示，保持既有 6 项主导航不变）；抽屉内统一展示摘要、全文翻译与向量化的排队中（含等待槽位数）、执行中、已失败计数、脱敏的原生 CLI 实时并发槽位占用与最近摘要补跑批次进度，页面刷新或切换路由后持久可见。
+- **队列控制与一键重试全部失败闭环**：新增 `/api/v1/processing-queue/*` 接口（严格执行管理员/普通成员可见性与隐私隔离、个人配额与共享预算归属校验及 API Key `read:articles`/`write:articles` 作用域）；支持单条与勾选批量重试/取消，以及带二次确认和配额拆分的一键重试全部失败（突破阅读器单页 100 篇限制，单次上限 500 项并具每分钟 5 次限频保护）；取消 `pending` 任务立即移出队列、不扣配额、不被定时任务重新拉起且正确结算关联补跑批次，`processing` 任务不可强行中止。
+- **阅读器联动**：阅读器「补跑所选摘要」「生成 AI 摘要」「重试摘要」「全文翻译」「重试全文翻译」提交后提示「已加入加工队列」并提供直达加工队列抽屉的快捷按钮；完整保留既有阅读器快捷键、筛选和批次接口向后兼容。
+- **全链路 CLI Runner 统一槽位调度**：将手动与定时报告生成（预认领非阻塞退避 + 报告内逐次持槽，排队态经 SSE 实时推送并支持取消）以及连通性探针、采集漂移诊断、AI 抓取器工作室等交互式 CLI 调用全面纳入统一 Redis 并发槽位协调体系，消除与文章批量加工互抢 Runner 导致的 `CLI_RUNNER_BUSY` 误败。
+
+### 数据库迁移与从 v0.5.2 升级/回退路径
+
+- **包含线性数据库迁移 `0021_processing_queue_cancel_states`（基于 `0020_independent_embedding_providers`）**：扩展 `articles.embedding_status` 检查约束允许 `'cancelled'`，并新增 4 个失败状态局部索引加速队列筛选与向量失败原因关联。对已有文章、摘要、翻译、向量、批次与用量数据零破坏。
+- **从 `v0.5.2` 升级**：升级前按[备份说明](./README.md#升级前备份与回退)完成 PostgreSQL、Redis 与已启用 `cli_homes` 备份并保留原密钥；启动新版 Backend 时自动执行 `alembic upgrade head` 升级至 `0021_processing_queue_cancel_states`。
+- **回退至 `v0.5.2`**：暂停写入并等待在途任务结束后，在停止新版 Backend/Worker 前先执行 `docker compose exec backend alembic downgrade 0020_independent_embedding_providers`（将 `articles.embedding_status = 'cancelled'` 与 `enrichment_retry_batch_items.outcome = 'cancelled'` 无损归一化为 `'skipped'`，删除 4 个新增局部索引并恢复原 5 值约束），再切换回 `v0.5.2` 固定镜像与配置重启；若需恢复升级前数据快照，仍可按常规步骤从同一恢复点还原卷备份。
+
 ## [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) - 2026-12-14
 
 ### 原生 CLI 批量排队与并发上限

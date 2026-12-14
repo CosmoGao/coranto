@@ -109,8 +109,15 @@
 .theme-control { min-width: 0; }
 .theme-control .field-error { margin-top: var(--space-1); }
 .mobile-header { display: none; }
+.mobile-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+  flex: none;
+}
 .basket-trigger { justify-items: start; text-align: start; }
-.basket-trigger-mobile { margin-inline-start: auto; }
+.basket-trigger-mobile { padding-inline: var(--space-2); }
 .basket-count { font-weight: var(--font-weight-heading); }
 .mobile-navigation-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
 .mobile-navigation-scroll { display: flex; flex-direction: column; overflow: auto; }
@@ -214,6 +221,14 @@
 }
 @media (max-width: 767px), (pointer: coarse) {
   .navigation a { min-height: var(--control-h-touch); }
+  .mobile-header-actions .button:not([data-icon-only]) {
+    min-width: var(--control-h-touch);
+    padding-inline: var(--space-2);
+  }
+}
+@media (max-width: 379px) {
+  .mobile-header { padding-inline: var(--space-3); }
+  .mobile-header .brand span[lang="en"] { display: none; }
 }
 @media (max-width: 1199px), (pointer: coarse) {
   .sidebar-account { min-height: var(--control-h-touch); }

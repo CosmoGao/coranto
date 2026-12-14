@@ -339,3 +339,22 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 向量测试返回 `ok`、`status`、`latency_ms`、可空的 `dimensions` 和 `message`。状态包括 `ok`、`unsupported`、`dimension_mismatch`、`auth_failed`、`rate_limited` 和 `error`。成功时维度为 1536，维度不符时返回实测值。个人配额拦截返回 HTTP 429 和 `QUOTA_EXCEEDED`。
 
 `GET /admin/llm-usage?task_type=embed&model_tier=embedding` 可同时查询新旧用量。明细增加可空的 `embedding_provider_id`，旧记录保留原 `provider_id`，聚合与日配额口径不变。详见[向量服务架构及迁移](architecture-embedding-providers.md)。
+
+## 全局加工队列 API
+
+以下路径相对于 `/api/v1`，全部附带 `Cache-Control: no-store`。只读查询与预览需要 `read:articles`，重试与取消变更需要 `write:articles`（浏览器会话均具备读写权限）。
+
+**可见性与权限隔离**：
+- 管理员可见全站共享文章（`Article.visibility = 'shared'` 且 `Source.visibility = 'shared'` 且未删除，覆盖全部目标语言）及本人私有文章，**绝不暴露**任何其他成员的私有源、私有文章或私有任务。
+- 普通成员严格限定在本人有效订阅的共享源与本人私有源，且摘要/翻译限定在本人偏好语言或本人发起的任务。
+- 所有响应均不返回其他用户的 `user_id`、`requested_by_user_id` 或账号名；仅 `status = "failed"` 返回脱敏 `error_code` / `error_message`，`pending` / `waiting_slot` / `processing` 恒为 `null`。
+
+| 方法与路径 | 权限 Scope | 行为 |
+| --- | --- | --- |
+| `GET /processing-queue/summary` | `read:articles` | 返回可见范围任务计数（`pending`、`waiting_slot`、`processing`、`failed`、`active` 及按类型统计）、`can_write` 与脱敏运行时并发态（原生 CLI 返回实时槽位占用与全局/生效上限；HTTP、未配置或 Runner 不可达时优雅降级） |
+| `GET /processing-queue/items` | `read:articles` | 支持 `task_type`（`enrich`/`translate`/`embed`）、`status`（`all`/`active`/`pending`/`processing`/`failed`）、`page`、`page_size`（`20`/`50`/`100`）；按 `processing` → `pending` FIFO → `failed` 最新优先排序，标注 `queue_state`（`queued`/`waiting_slot`/`waiting_enrichment`/`processing`/`failed`）、`waiting_since`、`defer_count`、`article_accessible`、`billed_scope`、`retry_billed_scope`、`failure_version`、`can_retry`、`can_cancel` 与 `action_hint` |
+| `GET /processing-queue/batches` | `read:articles` | 返回当前用户最近的摘要补跑批次（`limit` 1–20，默认 10），含 `queued`/`remaining`/`succeeded`/`failed`/`skipped`/`cancelled` 汇总与逐篇明细 |
+| `POST /processing-queue/retry` | `write:articles` | 状态码 `202`；单条或勾选批量重试（上限 100 项），含摘要重试时按语言创建 `EnrichmentRetryBatch`，向量化支持重试 `failed` 与 `cancelled` 状态 |
+| `POST /processing-queue/retry-failed/preview` | `read:articles` | 按可选 `task_type` 预估全部有权操作的失败任务，返回 `total_failed`、`eligible`、`capped_limit`（500）、`truncated`、`user_billed`、`shared_billed`、`skipped_permission`、`skipped_unavailable` 与 `by_type` 拆分 |
+| `POST /processing-queue/retry-failed` | `write:articles` | 状态码 `202`；按可选 `task_type` 一键重排全部有权操作的失败任务（单次上限 500 项，超出置 `truncated=true`；按用户限频每分钟 5 次，超限返回 `429 RATE_LIMITED`） |
+| `POST /processing-queue/cancel` | `write:articles` | 状态码 `200`；单条或批量取消 `pending` 任务（上限 100 项）。`processing` 返回 `skipped`（`TASK_PROCESSING`，不强行中止）；取消 `pending` 摘要会先结算关联批次项为 `cancelled`（`TASK_CANCELLED`），取消 `pending` 向量化置 `embedding_status = 'cancelled'` 防止被定时恢复重新入队 |

@@ -140,6 +140,7 @@ async def enrichment_batch_progress(
         succeeded=counts["succeeded"],
         failed=counts["failed"],
         skipped=counts["skipped"],
+        cancelled=counts["cancelled"],
         entries=entries,
     )
 
@@ -147,7 +148,7 @@ async def enrichment_batch_progress(
 async def finish_enrichment_batch_item(
     db: AsyncSession,
     retry_id: UUID | None,
-    outcome: Literal["succeeded", "failed"],
+    outcome: Literal["succeeded", "failed", "cancelled"],
     *,
     reason_code: str | None = None,
     reason_message: str | None = None,
