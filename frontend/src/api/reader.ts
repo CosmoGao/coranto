@@ -59,9 +59,10 @@ type EnrichmentBatchProgress = EnrichmentBatchReceipt & {
   remaining: number;
   succeeded: number;
   failed: number;
+  cancelled?: number;
   entries: {
     position: number;
-    status: "pending" | "processing" | "succeeded" | "failed" | "skipped" | null;
+    status: "pending" | "processing" | "succeeded" | "failed" | "skipped" | "cancelled" | null;
     article_id: string | null;
     title: string | null;
     billed_scope: EnrichmentBilledScope | null;

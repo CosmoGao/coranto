@@ -17,6 +17,7 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - Follow WeChat Official Accounts through WeWe-RSS or RSSHub, or import a single shared article from Sources or Reader. Imported articles are deduplicated, stored in a private subscription, and sent to AI enrichment.
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Filter the reader to failed summaries and select the articles to retry on the current page. The confirmation shows how many articles use the personal quota or shared budget. After submission, you can check each result. An administrator with access to a shared article can retry its summary.
+- A global **Processing Queue** button and right-side drawer in the sidebar and mobile header unify AI summaries, full-text translations, and embeddings across every page. It shows live active counts, sanitized native CLI concurrency slots, and recent retry batches, with single/bulk retry, one-click retry-all-failed (beyond the 100-article page cap, with personal vs. shared quota breakdown), and safe cancellation of pending jobs.
 - Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
 - The report workbench combines filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
 
@@ -112,7 +113,7 @@ In the native CLI runtime card on the same page, check for updates to compare ea
 
 The v0.5.2 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
-Upgrading from v0.5.1 to [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. If you temporarily lowered `CORANTO_WORKER_MAX_JOBS`, you can restore the default of `16` after upgrading all services together. Summary and translation jobs wait for CLI capacity without using up retries for execution failures.
+Upgrading from v0.5.1 to [v0.5.2](https://github.com/CosmoGao/coranto/releases/tag/v0.5.2) requires no database migration. Keep your existing keys and the `cli_homes` credentials volume. If you temporarily lowered `CORANTO_WORKER_MAX_JOBS`, you can restore the default of `16` after upgrading all services together. Summary, translation, manual/scheduled report, and interactive CLI calls share unified Redis concurrency slots without consuming failure retries while queued, and live concurrency and queue states are visible in the global Processing Queue drawer.
 
 Check the runner’s global concurrency limit on the native CLI runtime card or in the provider editor. For example, a provider set to `8` can run at most four requests at a time when the runner limit is `4`. All providers share those four slots. You can still save `8` when the warning appears. Check the container’s available memory and process headroom before raising the global limit.
 

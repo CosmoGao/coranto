@@ -17,6 +17,7 @@ from app.api.v1 import (
     drift,
     health,
     oauth,
+    processing_queue,
     reports,
     schedules,
     scraper_studio,
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "/api/v1/tags",
                 "/api/v1/wall/",
                 "/api/v1/basket",
+                "/api/v1/processing-queue",
                 "/api/v1/report",
                 "/api/v1/notification-channels",
             )
@@ -153,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tags.router,
         wall.router,
         basket.router,
+        processing_queue.router,
         reports.router,
         schedules.router,
     ):

@@ -6,6 +6,11 @@ import brand from "../../../../docs/frontend-standard/project-brand.json";
 import { roleLabels, sessionKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { formatBuildVersion, versionQuery } from "../../api/system";
+import {
+  ProcessingQueueDrawer,
+  ProcessingQueueProvider,
+  ProcessingQueueTrigger,
+} from "../../features/queue/ProcessingQueue";
 import { BasketDrawer, BasketProvider, BasketTrigger } from "../../features/reports/Basket";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Overlay";
@@ -45,7 +50,7 @@ function Navigation({ user, close }: { user: User; close?: () => void }) {
   );
 }
 
-function AccountActions({ user, basket, close }: { user: User; basket?: ReactNode; close?: () => void }) {
+function AccountActions({ user, actions, close }: { user: User; actions?: ReactNode; close?: () => void }) {
   const query = useQueryClient();
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
@@ -60,6 +65,7 @@ function AccountActions({ user, basket, close }: { user: User; basket?: ReactNod
     query.removeQueries({ queryKey: ["wall-layout"] });
     query.removeQueries({ queryKey: ["clusters"] });
     query.removeQueries({ queryKey: ["basket"] });
+    query.removeQueries({ queryKey: ["processing-queue"] });
     query.removeQueries({ queryKey: ["reports"] });
     query.removeQueries({ queryKey: ["report-templates"] });
     query.removeQueries({ queryKey: ["report-schedules"] });
@@ -79,7 +85,7 @@ function AccountActions({ user, basket, close }: { user: User; basket?: ReactNod
   });
   return (
     <div className="account-actions">
-      {basket}
+      {actions}
       <NavLink to="/settings" end className="sidebar-account" onClick={close}>
         <span className="account-icon"><UserRound aria-hidden="true" /></span>
         <div>
@@ -109,12 +115,22 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
   const navigatingFromDrawer = useRef(false);
   const [basketOpen, setBasketOpen] = useState(false);
   const basketOpener = useRef<HTMLButtonElement>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const queueOpener = useRef<HTMLElement | null>(null);
   const main = useRef<HTMLElement>(null);
   const { pathname, hash } = useLocation();
   const previousPath = useRef(pathname);
   const openBasket = (button: HTMLButtonElement) => {
+    setMobileOpen(false);
+    setQueueOpen(false);
     basketOpener.current = button;
     setBasketOpen(true);
+  };
+  const openQueue = (opener?: HTMLElement | null) => {
+    setMobileOpen(false);
+    setBasketOpen(false);
+    queueOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setQueueOpen(true);
   };
   const closeForNavigation = () => {
     navigatingFromDrawer.current = true;
@@ -137,52 +153,79 @@ function Shell({ user, children, fixedForm = false }: ShellProps) {
   }, []);
 
   return (
-    <div className="app-shell">
-      <SkipLink />
-      <aside className="sidebar" aria-label="应用侧栏">
-        <div className="sidebar-brand"><Brand /></div>
-        <Navigation user={user} />
-        <AccountActions user={user} basket={<BasketTrigger onClick={openBasket} />} />
-        <footer className="build-version" data-testid="sidebar-build-version" lang="en">{versionLabel}</footer>
-      </aside>
-      <header className="mobile-header">
-        <Drawer
-          open={mobileOpen}
-          onOpenChange={setMobileOpen}
-          side="left"
-          title="主导航"
-          description="切换页面或管理当前会话。"
-          focusOnClose={() => {
-            if (!navigatingFromDrawer.current) return null;
-            navigatingFromDrawer.current = false;
-            return main.current;
-          }}
-          trigger={<Button variant="ghost" iconOnly aria-label="打开导航"><Menu aria-hidden="true" /></Button>}
-        >
-          <div className="mobile-navigation-body">
-            <div className="mobile-navigation-scroll">
-              <Navigation user={user} close={closeForNavigation} />
-              <AccountActions user={user} close={closeForNavigation} />
+    <ProcessingQueueProvider userId={user.id} open={queueOpen} onOpen={openQueue}>
+      <div className="app-shell">
+        <SkipLink />
+        <aside className="sidebar" aria-label="应用侧栏">
+          <div className="sidebar-brand"><Brand /></div>
+          <Navigation user={user} />
+          <AccountActions
+            user={user}
+            actions={
+              <>
+                <ProcessingQueueTrigger onClick={openQueue} />
+                <BasketTrigger onClick={openBasket} />
+              </>
+            }
+          />
+          <footer className="build-version" data-testid="sidebar-build-version" lang="en">{versionLabel}</footer>
+        </aside>
+        <header className="mobile-header">
+          <Drawer
+            open={mobileOpen}
+            onOpenChange={(next) => {
+              if (next) {
+                setBasketOpen(false);
+                setQueueOpen(false);
+              }
+              setMobileOpen(next);
+            }}
+            side="left"
+            title="主导航"
+            description="切换页面或管理当前会话。"
+            focusOnClose={() => {
+              if (!navigatingFromDrawer.current) return null;
+              navigatingFromDrawer.current = false;
+              return main.current;
+            }}
+            trigger={<Button variant="ghost" iconOnly aria-label="打开导航"><Menu aria-hidden="true" /></Button>}
+          >
+            <div className="mobile-navigation-body">
+              <div className="mobile-navigation-scroll">
+                <Navigation user={user} close={closeForNavigation} />
+                <AccountActions user={user} close={closeForNavigation} />
+              </div>
+              <footer className="build-version" data-testid="mobile-build-version" lang="en">{versionLabel}</footer>
             </div>
-            <footer className="build-version" data-testid="mobile-build-version" lang="en">{versionLabel}</footer>
+          </Drawer>
+          <Brand />
+          <div className="mobile-header-actions">
+            <ProcessingQueueTrigger mobile onClick={openQueue} />
+            <BasketTrigger mobile onClick={openBasket} />
           </div>
-        </Drawer>
-        <Brand />
-        <BasketTrigger mobile onClick={openBasket} />
-      </header>
-      <main id="main-content" className={fixedForm ? "main-scroll fixed-form-main" : "main-scroll"} ref={main} tabIndex={-1}>
-        {fixedForm ? children : <div className="content">{children}</div>}
-      </main>
-      <BasketDrawer open={basketOpen} onOpenChange={setBasketOpen}
-        onNavigate={() => { basketOpener.current = null; setBasketOpen(false); }}
-        focusOnClose={() => {
-          if (basketOpener.current?.getClientRects().length) return basketOpener.current;
-          if (hash === "#report-generator") {
-            return document.getElementById("report-generator-heading") ?? main.current;
-          }
-          return main.current;
-        }} />
-    </div>
+        </header>
+        <main id="main-content" className={fixedForm ? "main-scroll fixed-form-main" : "main-scroll"} ref={main} tabIndex={-1}>
+          {fixedForm ? children : <div className="content">{children}</div>}
+        </main>
+        <BasketDrawer open={basketOpen} onOpenChange={setBasketOpen}
+          onNavigate={() => { basketOpener.current = null; setBasketOpen(false); }}
+          focusOnClose={() => {
+            if (basketOpener.current?.getClientRects().length) return basketOpener.current;
+            if (hash === "#report-generator") {
+              return document.getElementById("report-generator-heading") ?? main.current;
+            }
+            return main.current;
+          }} />
+        <ProcessingQueueDrawer open={queueOpen} onOpenChange={setQueueOpen}
+          onNavigate={() => { queueOpener.current = null; setQueueOpen(false); }}
+          focusOnClose={() => {
+            if (queueOpener.current?.isConnected && queueOpener.current.getClientRects().length) {
+              return queueOpener.current;
+            }
+            return main.current;
+          }} />
+      </div>
+    </ProcessingQueueProvider>
   );
 }
 

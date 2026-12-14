@@ -178,7 +178,9 @@ class EnrichmentBatchReceipt(BaseModel):
 
 class EnrichmentBatchEntry(BaseModel):
     position: int
-    status: Literal["pending", "processing", "succeeded", "failed", "skipped"] | None = None
+    status: (
+        Literal["pending", "processing", "succeeded", "failed", "skipped", "cancelled"] | None
+    ) = None
     article_id: UUID | None = None
     title: str | None = None
     billed_scope: EnrichmentBilledScope | None = None
@@ -191,6 +193,7 @@ class EnrichmentBatchProgress(EnrichmentBatchReceipt):
     remaining: int
     succeeded: int
     failed: int
+    cancelled: int = 0
     entries: list[EnrichmentBatchEntry]
 
 

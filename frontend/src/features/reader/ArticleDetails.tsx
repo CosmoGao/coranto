@@ -11,9 +11,11 @@ import {
 import { formatTime } from "../../api/sources";
 import { ArticleMarkdown, safeArticleLink } from "../../components/ArticleMarkdown";
 import { Button } from "../../components/ui/Button";
+import { useToast } from "../../components/ui/Feedback";
 import { Checkbox } from "../../components/ui/Fields";
 import { Dialog } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { useOptionalProcessingQueue } from "../queue/ProcessingQueue";
 import { BasketAction } from "../reports/Basket";
 
 export type UpdateState = Pick<Partial<ArticleState>, "is_read" | "is_starred">;
@@ -66,6 +68,8 @@ function RelatedCoverage({ user, id, onFollow }: { user: User; id: string; onFol
 
 function ArticleSummary({ article, user }: { article: ArticleDetail; user: User }) {
   const client = useQueryClient();
+  const notify = useToast();
+  const queue = useOptionalProcessingQueue();
   const queryKey = articleKey(user, article.id);
   const submit = useMutation({
     mutationFn: (version?: string) => version ? retryArticleEnrichment(article.id, version) : generateArticleEnrichment(article.id),
@@ -79,6 +83,10 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
           importance_score: enrichment.importance_score,
         }),
       });
+      queue?.invalidateQueue();
+      if (enrichment.status === "pending" || enrichment.status === "processing") {
+        notify("已加入加工队列");
+      }
     },
     onError: () => { void client.invalidateQueries({ queryKey, exact: true }); },
   });
@@ -103,7 +111,15 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
     {enrichment?.status === "failed" && <p className="field-error" role="status">
       {enrichment.retry_id ? "本次重试失败：" : "上次失败："}{enrichment.error_message ?? "摘要加工失败。"}
     </p>}
-    {inQueue && <Skeleton label={enrichment.status === "pending" ? "摘要已排队…" : "正在加工摘要…"} rows={2} />}
+    {inQueue && <>
+      <Skeleton label={enrichment.status === "pending" ? "摘要已排队…" : "正在加工摘要…"} rows={2} />
+      {queue && <div className="reader-actions">
+        <span className="muted">已加入加工队列</span>
+        <Button variant="secondary" size="compact" onClick={(event) => queue.openDrawer(event.currentTarget)}>
+          查看加工队列
+        </Button>
+      </div>}
+    </>}
     {enrichment?.previous_error_message && <p className="muted">上次失败：{enrichment.previous_error_message}</p>}
     {enrichment?.status === "completed" && enrichment.retry_id && <p className="muted" role="status">摘要已更新</p>}
     {failureVersion && <div className="reader-actions">
@@ -130,6 +146,8 @@ export function ReaderArticleDetail({
   onTranslation: (translation: Translation) => void;
   onRelated: (id: string) => void;
 }) {
+  const notify = useToast();
+  const queue = useOptionalProcessingQueue();
   const [mode, setMode] = useState<Mode>("original");
   const [translationBusy, setTranslationBusy] = useState(false);
   const [translationError, setTranslationError] = useState("");
@@ -149,7 +167,12 @@ export function ReaderArticleDetail({
     setTranslationError("");
     setTranslationBusy(true);
     try {
-      onTranslation(await api<Translation>(`/articles/${article.id}/translate`, { method: "POST" }));
+      const next = await api<Translation>(`/articles/${article.id}/translate`, { method: "POST" });
+      onTranslation(next);
+      queue?.invalidateQueue();
+      if (next.status === "pending" || next.status === "processing") {
+        notify("已加入加工队列");
+      }
     } catch (error) {
       setTranslationError(errorMessage(error));
     } finally {
@@ -226,10 +249,15 @@ export function ReaderArticleDetail({
             <Languages aria-hidden="true" />{translation.status === "failed" ? "重试全文翻译" : "全文翻译"}
           </Button>}
         </div>
-        {inQueue && <p className="reader-translation-status" role="status">
-          {translation.status === "pending" ? "全文翻译已排队" : "正在翻译全文"}
-          {translation.completed_parts > 0 ? `，已处理 ${translation.completed_parts} 段` : ""}
-        </p>}
+        {inQueue && <div className="reader-actions">
+          <p className="reader-translation-status" role="status">
+            {translation.status === "pending" ? "全文翻译已排队（已加入加工队列）" : "正在翻译全文"}
+            {translation.completed_parts > 0 ? `，已处理 ${translation.completed_parts} 段` : ""}
+          </p>
+          {queue && <Button variant="secondary" size="compact" onClick={(event) => queue.openDrawer(event.currentTarget)}>
+            查看加工队列
+          </Button>}
+        </div>}
         {targetLanguage && <p className="muted" role="status">原文已是目标语言（{translation.target_lang}）。</p>}
         {translation.status === "failed" && <p className="field-error" role="status">{translation.error_message}</p>}
         <FormError message={translationError} />
