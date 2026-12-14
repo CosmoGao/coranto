@@ -26,6 +26,9 @@ from app.schemas.scraper import (
     StudioSessionView,
     StudioTurn,
 )
+from app.services.ai import cli_slots
+from app.services.ai.cli_runner_client import CLIRunnerClient
+from app.services.ai.cli_slots import acquire_client_cli_slot_waiting
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import STUDIO_TASKS, Quota
 from app.services.ai.scraper_builder import build_spec
@@ -200,6 +203,9 @@ async def generate_or_refine(
     settings: Settings,
     session: ScraperStudioSession,
     data: StudioRefine | None = None,
+    *,
+    runner: CLIRunnerClient | None = None,
+    redis=None,
 ) -> None:
     _require_draft(session)
     if data is None and session.current_spec_json is not None:
@@ -229,24 +235,31 @@ async def generate_or_refine(
         title = previous.get("suggested_title")
     else:
         provider = await default_provider(db)
-        proposal = await build_spec(
-            LLMClient(provider, settings, Quota(sessions, settings)),
-            session.user_id,
-            session.id,
-            context={
-                "entry_url": entry,
-                "user_requirement": session.requirement,
-                "untrusted_page": session.probe_result_json,
-                "previous": {
-                    "spec": session.current_spec_json,
-                    "diagnostics": previous.get("diagnostics"),
-                    "conversation": session.messages_json,
+        client = LLMClient(provider, settings, Quota(sessions, settings), runner=runner)
+        async with acquire_client_cli_slot_waiting(
+            redis,
+            client,
+            backoff_steps=cli_slots.INTERACTIVE_CLI_SLOT_BACKOFF_STEPS,
+            max_wait_seconds=cli_slots.INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS,
+        ):
+            proposal = await build_spec(
+                client,
+                session.user_id,
+                session.id,
+                context={
+                    "entry_url": entry,
+                    "user_requirement": session.requirement,
+                    "untrusted_page": session.probe_result_json,
+                    "previous": {
+                        "spec": session.current_spec_json,
+                        "diagnostics": previous.get("diagnostics"),
+                        "conversation": session.messages_json,
+                    },
                 },
-            },
-            refinement=instruction,
-            tier=session.scraper_tier,
-            validate=validate,
-        )
+                refinement=instruction,
+                tier=session.scraper_tier,
+                validate=validate,
+            )
         spec = proposal.spec
         summary = cleaned_text(proposal.summary, redact)
         title = cleaned_text(proposal.suggested_title, redact)

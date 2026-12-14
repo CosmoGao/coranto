@@ -230,3 +230,29 @@ class CLIRunnerClient:
             return fallback
         parsed = parse_max_concurrency(data)
         return parsed if parsed is not None else fallback
+
+
+def app_cli_runner(state) -> CLIRunnerClient:
+    """获取或同步应用级共享 CLIRunnerClient，保留 capabilities 单飞缓存。"""
+    settings = state.settings
+    expected_url = settings.coranto_cli_runner_url.rstrip("/")
+    expected_token = (
+        settings.coranto_cli_runner_token.get_secret_value()
+        if settings.coranto_cli_runner_token
+        else None
+    )
+    runner = getattr(state, "cli_runner", None)
+    if isinstance(runner, CLIRunnerClient):
+        current_token = runner.token.get_secret_value() if runner.token else None
+        if not expected_url and runner.url:
+            return runner
+        if runner.url == expected_url and current_token == expected_token:
+            return runner
+        runner.url = expected_url
+        runner.token = settings.coranto_cli_runner_token
+        runner.timeout = settings.coranto_cli_runner_timeout_seconds
+        runner.invalidate_capabilities()
+        return runner
+    runner = CLIRunnerClient(settings)
+    state.cli_runner = runner
+    return runner

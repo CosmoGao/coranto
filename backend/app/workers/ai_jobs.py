@@ -22,6 +22,7 @@ from app.services.ai.cli_slots import (
     record_error_attempt,
     record_runner_busy,
     record_slot_busy,
+    resolve_cli_slot_limits,
 )
 from app.services.ai.embedder import (
     EMBED_SKIP_CODES,
@@ -502,9 +503,7 @@ async def _process(
     runner = _cli_runner(ctx)
     lease = None
     if provider is not None and provider.provider_type == "cli_native" and runner.url:
-        provider_max = max(1, int((provider.cli_config_json or {}).get("max_concurrency", 1)))
-        runner_max = await runner.runner_max_concurrency(fallback=2, ttl=60)
-        effective_provider_limit = max(1, min(provider_max, runner_max))
+        runner_max, effective_provider_limit = await resolve_cli_slot_limits(provider, runner)
         acquired, lease = await acquire_cli_slot(
             redis,
             runner_url=runner.url,

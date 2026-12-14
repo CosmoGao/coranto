@@ -7,6 +7,8 @@ from app.core.errors import AppError
 from app.core.ssrf import SafeHttpClient
 from app.schemas.drift import DriftRepairOutput, SpecChange
 from app.schemas.scraper import PreviewSample, SandboxExtractorSpec, ScraperSpec
+from app.services.ai import cli_slots
+from app.services.ai.cli_slots import acquire_client_cli_slot_waiting
 from app.services.ai.provider import LLMClient, json_text
 from app.services.ingest.declarative import check_spec_proposal, invalid_spec, require_spec_tier
 from app.services.ingest.prober import cleaned_text, probe_page
@@ -89,6 +91,7 @@ async def diagnose_scraper(
     *,
     sandbox: SandboxClient,
     shared: bool,
+    redis=None,
 ) -> Diagnosis:
     http = SafeHttpClient()
     target = credentials.get("entry_url") or active.entry_url
@@ -125,31 +128,37 @@ async def diagnose_scraper(
             raise ValueError("修复规范未通过安全校验") from None
         return output.model_copy(update={"proposed_spec": spec})
 
-    output = await client.structured(
-        client.charge("scraper_repair", user_id, source_id=source_id, tier="reasoning"),
-        [
-            {"role": "system", "content": SYSTEM},
-            {
-                "role": "user",
-                "content": json_text(
-                    {
-                        "previous_spec": _clean(active.model_dump(mode="json"), redact),
-                        "recent_runs": runs,
-                        "untrusted_page": {
-                            "detected_kind": probe.result.detected_kind,
-                            "status_code": probe.result.status_code,
-                            "structure": probe.result.structure,
-                            "xhr_structure": probe.result.xhr_structure,
-                        },
-                    }
-                ),
-            },
-        ],
-        DriftRepairOutput,
-        max_tokens=3200,
-        validate=validate,
-        retry_unavailable=True,
-    )
+    async with acquire_client_cli_slot_waiting(
+        redis,
+        client,
+        backoff_steps=cli_slots.INTERACTIVE_CLI_SLOT_BACKOFF_STEPS,
+        max_wait_seconds=cli_slots.INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS,
+    ):
+        output = await client.structured(
+            client.charge("scraper_repair", user_id, source_id=source_id, tier="reasoning"),
+            [
+                {"role": "system", "content": SYSTEM},
+                {
+                    "role": "user",
+                    "content": json_text(
+                        {
+                            "previous_spec": _clean(active.model_dump(mode="json"), redact),
+                            "recent_runs": runs,
+                            "untrusted_page": {
+                                "detected_kind": probe.result.detected_kind,
+                                "status_code": probe.result.status_code,
+                                "structure": probe.result.structure,
+                                "xhr_structure": probe.result.xhr_structure,
+                            },
+                        }
+                    ),
+                },
+            ],
+            DriftRepairOutput,
+            max_tokens=3200,
+            validate=validate,
+            retry_unavailable=True,
+        )
     diagnosis = Diagnosis(
         summary=cleaned_text(output.diagnosis_summary, redact),
         change_summary=cleaned_text(output.change_summary, redact)[:512] or None,

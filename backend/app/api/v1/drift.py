@@ -10,6 +10,7 @@ from app.models.sources import Source, SourceDriftAlert
 from app.schemas.drift import ApplyRepair, DriftAlertView, SourceHealthDetail
 from app.schemas.sources import DriftStatus, Page, WriteModel
 from app.services import drift_service as service
+from app.services.ai.cli_runner_client import app_cli_runner
 from app.services.source_service import commit_conflict, source_rows
 from app.workers.jobs import enqueue_due
 
@@ -57,7 +58,15 @@ async def diagnose(
     source_id: UUID, db: DB, identity: WriteSources, request: Request
 ) -> DriftAlertView:
     state = request.app.state
-    alert = await service.diagnose(db, state.sessions, state.settings, source_id, identity.user)
+    alert = await service.diagnose(
+        db,
+        state.sessions,
+        state.settings,
+        source_id,
+        identity.user,
+        runner=app_cli_runner(state),
+        redis=state.redis,
+    )
     await commit_conflict(db, "告警或生效规范已变更，请重新诊断。")
     return service.alert_view(alert)
 

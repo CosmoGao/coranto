@@ -49,10 +49,11 @@ from app.schemas.wechat import WechatBridgeCreate, WechatBridgePatch, WechatBrid
 from app.services import oauth_provider_service as oauth_providers
 from app.services import oauth_service
 from app.services import wechat_bridge_service as bridges
+from app.services.ai import cli_slots, model_catalog
 from app.services.ai import embedding_provider as embeddings
-from app.services.ai import model_catalog
 from app.services.ai import provider as llm
-from app.services.ai.cli_runner_client import parse_max_concurrency
+from app.services.ai.cli_runner_client import app_cli_runner, parse_max_concurrency
+from app.services.ai.cli_slots import acquire_client_cli_slot_waiting
 from app.services.ai.quota import Quota, usage_page
 from app.services.auth_service import (
     add_account,
@@ -533,10 +534,21 @@ async def probe_llm_provider(
     if not provider.light_model or not provider.reasoning_model:
         raise AppError(422, "VALIDATION_ERROR", "请先完成模型配置并保存。")
     await db.commit()
-    client = llm.LLMClient(provider, state.settings, Quota(state.sessions, state.settings))
-    start = perf_counter()
-    await client.probe(identity.user.id)
-    latency_ms = round((perf_counter() - start) * 1000)
+    client = llm.LLMClient(
+        provider,
+        state.settings,
+        Quota(state.sessions, state.settings),
+        runner=app_cli_runner(state),
+    )
+    async with acquire_client_cli_slot_waiting(
+        state.redis,
+        client,
+        backoff_steps=cli_slots.PROBE_CLI_SLOT_BACKOFF_STEPS,
+        max_wait_seconds=cli_slots.PROBE_CLI_SLOT_MAX_WAIT_SECONDS,
+    ):
+        start = perf_counter()
+        await client.probe(identity.user.id)
+        latency_ms = round((perf_counter() - start) * 1000)
     return LLMProviderTestResult(ok=True, latency_ms=latency_ms)
 
 

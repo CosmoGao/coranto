@@ -21,6 +21,7 @@ from app.models.sources import (
 from app.schemas.drift import ApplyRepair, DriftAlertView, SourceHealthDetail
 from app.schemas.scraper import SCRAPER_TIERS
 from app.schemas.sources import DriftSeverity, DriftSignal, JobRunView, SearchSourceConfig
+from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ai.provider import LLMClient, default_provider
 from app.services.ai.quota import Quota
 from app.services.ai.scraper_repair import Diagnosis, diagnose_scraper, validate_repair
@@ -393,6 +394,9 @@ async def diagnose(
     settings: Settings,
     source_id: UUID,
     user: User,
+    *,
+    runner: CLIRunnerClient | None = None,
+    redis=None,
 ) -> SourceDriftAlert:
     source = await _managed_source(db, source_id, user)
     alert = await active_alert(db, source_id)
@@ -414,7 +418,9 @@ async def diagnose(
     if tier:
         if version is None:
             raise invalid_spec()
-        client = LLMClient(await default_provider(db), settings, Quota(sessions, settings))
+        client = LLMClient(
+            await default_provider(db), settings, Quota(sessions, settings), runner=runner
+        )
         await db.commit()
         diagnosis = await diagnose_scraper(
             client,
@@ -428,6 +434,7 @@ async def diagnose(
             ],
             sandbox=SandboxClient(settings),
             shared=source.visibility == "shared",
+            redis=redis,
         )
     elif source.source_type == WECHAT_BRIDGE and source.config_json.get("mode") == "provider":
         diagnosis = Diagnosis("请核对 Feed ID 或 RSSHub 路由，并让管理员在系统管理中测试桥接服务。")

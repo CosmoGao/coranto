@@ -19,6 +19,7 @@ from app.schemas.scraper import (
 )
 from app.schemas.sources import SourceView
 from app.services import scraper_studio_service as studio
+from app.services.ai.cli_runner_client import app_cli_runner
 from app.services.source_service import commit_conflict, source_view
 from app.services.system_settings_service import global_auto_enrich
 from app.workers.jobs import enqueue_due
@@ -69,8 +70,15 @@ async def _generate_or_refine(
 ) -> StudioSessionView:
     await _limit_studio(request, identity.user.id)
     session = await studio.require_session(db, identity.user.id, session_id, lock=True)
+    state = request.app.state
     await studio.generate_or_refine(
-        db, request.app.state.sessions, request.app.state.settings, session, data
+        db,
+        state.sessions,
+        state.settings,
+        session,
+        data,
+        runner=app_cli_runner(state),
+        redis=state.redis,
     )
     await db.commit()
     return studio.session_view(session)

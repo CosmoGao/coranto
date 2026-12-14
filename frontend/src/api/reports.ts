@@ -77,7 +77,7 @@ export type CreateReport = {
 export type ReportAttempt = Pick<Report, "id" | "generation_attempt">;
 export type ReportCreated = Pick<Report, "id" | "status" | "generation_attempt" | "synthesis_strategy" | "citations">;
 export type Progress = {
-  stage: "map" | "reduce";
+  stage: "queue" | "direct" | "map" | "reduce";
   message: string;
   completed_batches?: number;
   total_batches?: number;

@@ -32,6 +32,7 @@ from app.schemas.reader import ArticleFilter, ArticleSearchQuery, ArticleSort, F
 from app.schemas.reports import ArticleIDs, ReportCreate
 from app.schemas.sources import Health, SourceType
 from app.services import article_service, clustering_service, report_service, tag_service
+from app.services.ai.cli_runner_client import app_cli_runner
 from app.services.ai.language import locale_key
 from app.services.ai.quota import Quota
 from app.services.ai.translator import get_translation
@@ -254,7 +255,9 @@ async def _generate(ctx: CallContext, args: GenerateArgs):
         await report_service.enqueue_report_generation(ctx.state.redis, created.id)
         return {"report_id": str(created.id), "status": created.status}
     # 创建和认领先在同一事务内完成，避免 Worker 抢占同步成稿。
-    claimed = await report_service.claim_report(ctx.db, ctx.user, created.id, settings, quota)
+    claimed = await report_service.claim_report(
+        ctx.db, ctx.user, created.id, settings, quota, runner=app_cli_runner(ctx.state)
+    )
     if claimed is not None:
         report, generation = claimed
         if generation:

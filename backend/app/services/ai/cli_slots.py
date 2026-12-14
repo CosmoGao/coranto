@@ -4,13 +4,15 @@ import logging
 import math
 import random
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from anyio import CancelScope
 from redis.exceptions import RedisError
+
+from app.services.ai.cli_runner_client import error as cli_runner_error
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,16 @@ CLI_SLOT_KEY_EXPIRE_BUFFER = 60
 CLI_SLOT_BACKOFF_STEPS: tuple[float, ...] = (3, 5, 8, 12, 15, 20)
 CLI_SLOT_MAX_DEFERRALS = 400
 CLI_SLOT_MAX_WAIT_SECONDS: float = 7200
+
+REPORT_CLI_SLOT_DEFER_STEPS: tuple[float, ...] = (2.0, 3.0, 5.0, 5.0, 8.0)
+REPORT_CLI_SLOT_MAX_DEFERRALS = 120
+REPORT_CLI_SLOT_MAX_WAIT_SECONDS: float = 900.0
+
+PROBE_CLI_SLOT_BACKOFF_STEPS: tuple[float, ...] = (0.5, 1.0, 1.5)
+PROBE_CLI_SLOT_MAX_WAIT_SECONDS: float = 8.0
+
+INTERACTIVE_CLI_SLOT_BACKOFF_STEPS: tuple[float, ...] = (1.0, 2.0, 3.0)
+INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS: float = 25.0
 
 CLI_RUNNER_BUSY_BACKOFF_STEPS: tuple[float, ...] = (5, 10, 15, 20, 30)
 CLI_RUNNER_BUSY_MAX_DEFERRALS = 12
@@ -113,12 +125,17 @@ def _now() -> float:
     return time.time()
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 def _key_ttl(lease_ttl: float) -> int:
     return max(1, math.ceil(lease_ttl) + CLI_SLOT_KEY_EXPIRE_BUFFER)
 
 
-def _state_ttl() -> int:
-    return max(60, math.ceil(CLI_SLOT_MAX_WAIT_SECONDS) + JOB_STATE_EXTRA_TTL)
+def _state_ttl(max_wait_seconds: float | None = None) -> int:
+    wait = CLI_SLOT_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds
+    return max(60, math.ceil(wait) + JOB_STATE_EXTRA_TTL)
 
 
 def _jittered_delay(steps: tuple[float, ...], count: int) -> float:
@@ -142,6 +159,28 @@ def cli_slot_keys(runner_url: str, provider_id: UUID) -> tuple[str, str]:
 
 def job_state_key(job_id: str) -> str:
     return f"coranto:ai:job_state:{job_id}"
+
+
+async def resolve_cli_slot_limits(provider, runner, *, ttl: float = 60) -> tuple[int, int]:
+    """计算当前原生 CLI 服务的全局并发上限与单服务生效上限。"""
+    provider_max = max(1, int((provider.cli_config_json or {}).get("max_concurrency", 1)))
+    runner_max = await runner.runner_max_concurrency(fallback=2, ttl=ttl)
+    effective_provider_limit = max(1, min(provider_max, runner_max))
+    return runner_max, effective_provider_limit
+
+
+async def inspect_cli_slots(redis, *, runner_url: str, provider_id: UUID) -> tuple[int, int] | None:
+    """纯只读查询全局与单服务当前有效租约数，不产生任何写副作用。"""
+    if redis is None or not runner_url:
+        return None
+    global_key, provider_key = cli_slot_keys(runner_url, provider_id)
+    min_score = f"({_now()}"
+    try:
+        global_active = int(await redis.zcount(global_key, min_score, "+inf"))
+        provider_active = int(await redis.zcount(provider_key, min_score, "+inf"))
+    except RedisError:
+        return None
+    return max(0, global_active), max(0, provider_active)
 
 
 async def acquire_cli_slot(
@@ -216,9 +255,14 @@ async def release_cli_slot(redis, lease: CLISlotLease) -> int:
     return int(removed)
 
 
-async def _safe_release_cli_slot(redis, lease: CLISlotLease) -> None:
+async def safe_release_cli_slot(redis, lease: CLISlotLease | None) -> None:
+    if lease is None or redis is None:
+        return
     with suppress(RedisError):
         await release_cli_slot(redis, lease)
+
+
+_safe_release_cli_slot = safe_release_cli_slot
 
 
 @asynccontextmanager
@@ -260,7 +304,116 @@ async def hold_cli_slot(
             renewer.cancel()
             with suppress(asyncio.CancelledError):
                 await renewer
-            await asyncio.shield(_safe_release_cli_slot(redis, lease))
+            await asyncio.shield(safe_release_cli_slot(redis, lease))
+
+
+@asynccontextmanager
+async def acquire_cli_slot_waiting(
+    redis,
+    *,
+    provider_type: str = "cli_native",
+    runner_url: str | None = None,
+    provider_id: UUID | None = None,
+    global_limit: int = 1,
+    provider_limit: int = 1,
+    backoff_steps: tuple[float, ...] = INTERACTIVE_CLI_SLOT_BACKOFF_STEPS,
+    max_wait_seconds: float = INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS,
+    initial_lease: CLISlotLease | None = None,
+    on_wait: Callable[[int, float], Awaitable[None]] | None = None,
+    lease_ttl: float | None = None,
+    renew_interval: float | None = None,
+) -> AsyncIterator[CLISlotLease | None]:
+    """可取消的等待式 CLI 槽位上下文管理器，支持复用预认领租约并在退出时释放。"""
+    if initial_lease is not None:
+        async with hold_cli_slot(redis, initial_lease, renew_interval=renew_interval):
+            yield initial_lease
+        return
+    if provider_type != "cli_native" or not runner_url or redis is None or provider_id is None:
+        yield None
+        return
+
+    started = _monotonic()
+    attempt = 0
+    notified = False
+    lease: CLISlotLease | None = None
+    while True:
+        acquired, lease = await acquire_cli_slot(
+            redis,
+            runner_url=runner_url,
+            provider_id=provider_id,
+            global_limit=global_limit,
+            provider_limit=provider_limit,
+            lease_ttl=lease_ttl,
+        )
+        if acquired:
+            break
+        attempt += 1
+        elapsed = max(0.0, _monotonic() - started)
+        if elapsed >= max_wait_seconds:
+            raise cli_runner_error("CLI_RUNNER_BUSY")
+        if on_wait is not None and not notified:
+            notified = True
+            await on_wait(attempt, elapsed)
+        remaining = max_wait_seconds - max(0.0, _monotonic() - started)
+        if remaining <= 0:
+            raise cli_runner_error("CLI_RUNNER_BUSY")
+        delay = min(_jittered_delay(backoff_steps, attempt), remaining)
+        await asyncio.sleep(delay if delay > 0 else 0)
+
+    async with hold_cli_slot(redis, lease, renew_interval=renew_interval):
+        yield lease
+
+
+@asynccontextmanager
+async def acquire_client_cli_slot_waiting(
+    redis,
+    client,
+    *,
+    backoff_steps: tuple[float, ...] = INTERACTIVE_CLI_SLOT_BACKOFF_STEPS,
+    max_wait_seconds: float = INTERACTIVE_CLI_SLOT_MAX_WAIT_SECONDS,
+    initial_lease: CLISlotLease | None = None,
+    on_wait: Callable[[int, float], Awaitable[None]] | None = None,
+    slot_limits: tuple[int, int] | None = None,
+    lease_ttl: float | None = None,
+    renew_interval: float | None = None,
+) -> AsyncIterator[CLISlotLease | None]:
+    """按 LLMClient 的模型服务类型决定是否申请等待式 CLI 槽位，HTTP 服务零开销直通。"""
+    if initial_lease is not None:
+        async with acquire_cli_slot_waiting(
+            redis,
+            initial_lease=initial_lease,
+            renew_interval=renew_interval,
+        ) as lease:
+            yield lease
+        return
+    provider = getattr(client, "provider", None)
+    runner = getattr(client, "runner", None)
+    if (
+        redis is None
+        or provider is None
+        or provider.provider_type != "cli_native"
+        or runner is None
+        or not runner.url
+    ):
+        yield None
+        return
+    global_limit, provider_limit = (
+        slot_limits if slot_limits is not None else await resolve_cli_slot_limits(provider, runner)
+    )
+    async with acquire_cli_slot_waiting(
+        redis,
+        provider_type=provider.provider_type,
+        runner_url=runner.url,
+        provider_id=provider.id,
+        global_limit=global_limit,
+        provider_limit=provider_limit,
+        backoff_steps=backoff_steps,
+        max_wait_seconds=max_wait_seconds,
+        on_wait=on_wait,
+        lease_ttl=lease_ttl,
+        renew_interval=renew_interval,
+    ) as lease:
+        yield lease
 
 
 def _decode_str(value: bytes | str) -> str:
@@ -310,24 +463,39 @@ async def load_job_state(redis, job_id: str) -> AIJobState:
     return _decode_job_state(raw)
 
 
-async def _write_job_state(redis, job_id: str, fields: dict[str, str]) -> None:
+async def _write_job_state(
+    redis,
+    job_id: str,
+    fields: dict[str, str],
+    *,
+    max_wait_seconds: float | None = None,
+) -> None:
     if redis is None:
         return
     key = job_state_key(job_id)
     await redis.hset(key, mapping=fields)
-    await redis.expire(key, _state_ttl())
+    await redis.expire(key, _state_ttl(max_wait_seconds))
 
 
 async def record_slot_busy(
-    redis, job_id: str, *, arq_try: int = 1
+    redis,
+    job_id: str,
+    *,
+    arq_try: int = 1,
+    backoff_steps: tuple[float, ...] | None = None,
+    max_deferrals: int | None = None,
+    max_wait_seconds: float | None = None,
 ) -> tuple[float | None, AIJobState]:
+    steps = CLI_SLOT_BACKOFF_STEPS if backoff_steps is None else backoff_steps
+    limit = CLI_SLOT_MAX_DEFERRALS if max_deferrals is None else max_deferrals
+    wait_limit = CLI_SLOT_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds
     now = _now()
     if redis is None:
         fallback_count = max(1, arq_try)
         updated = AIJobState(slot_busy_count=fallback_count, slot_busy_first_at=now)
-        if fallback_count > CLI_SLOT_MAX_DEFERRALS:
+        if fallback_count > limit:
             return None, updated
-        return _jittered_delay(CLI_SLOT_BACKOFF_STEPS, fallback_count), updated
+        return _jittered_delay(steps, fallback_count), updated
     try:
         state = _decode_job_state(await redis.hgetall(job_state_key(job_id)))
         next_count = state.slot_busy_count + 1
@@ -340,7 +508,7 @@ async def record_slot_busy(
             runner_busy_first_at=state.runner_busy_first_at,
             error_count=state.error_count,
         )
-        if next_count > CLI_SLOT_MAX_DEFERRALS or elapsed >= CLI_SLOT_MAX_WAIT_SECONDS:
+        if next_count > limit or elapsed >= wait_limit:
             return None, updated
         await _write_job_state(
             redis,
@@ -349,14 +517,29 @@ async def record_slot_busy(
                 "slot_busy_count": str(next_count),
                 "slot_busy_first_at": f"{first_at:.6f}",
             },
+            max_wait_seconds=wait_limit,
         )
-        return _jittered_delay(CLI_SLOT_BACKOFF_STEPS, next_count), updated
+        return _jittered_delay(steps, next_count), updated
     except RedisError:
         fallback_count = max(1, arq_try)
         updated = AIJobState(slot_busy_count=fallback_count, slot_busy_first_at=now)
-        if fallback_count > CLI_SLOT_MAX_DEFERRALS:
+        if fallback_count > limit:
             return None, updated
-        return _jittered_delay(CLI_SLOT_BACKOFF_STEPS, fallback_count), updated
+        return _jittered_delay(steps, fallback_count), updated
+
+
+async def record_report_slot_busy(
+    redis, job_id: str, *, arq_try: int = 1
+) -> tuple[float | None, AIJobState]:
+    """按报告预认领退避参数记录 CLI 槽位等待态。"""
+    return await record_slot_busy(
+        redis,
+        job_id,
+        arq_try=arq_try,
+        backoff_steps=REPORT_CLI_SLOT_DEFER_STEPS,
+        max_deferrals=REPORT_CLI_SLOT_MAX_DEFERRALS,
+        max_wait_seconds=REPORT_CLI_SLOT_MAX_WAIT_SECONDS,
+    )
 
 
 async def record_runner_busy(

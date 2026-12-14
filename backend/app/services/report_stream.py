@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.reports import Report
 from app.schemas.reports import CitationView
+from app.services.ai.cli_slots import CLISlotLease, safe_release_cli_slot
 from app.services.ai.provider import json_text
 from app.services.report_service import (
+    CLI_REPORT_GENERATION_TIMEOUT,
     FINAL_STATES,
-    GENERATION_TIMEOUT,
     Generation,
     generate_report,
     report_query,
@@ -24,8 +25,13 @@ from app.services.report_service import (
 
 HEARTBEAT_SECONDS = 10
 POLL_SECONDS = 0.35
-PREVIEW_TTL_SECONDS = GENERATION_TIMEOUT + 60
+PREVIEW_TTL_SECONDS = CLI_REPORT_GENERATION_TIMEOUT + 60
 MAX_PREVIEW_CHARS = 64 * 1024
+PROGRESS_STAGE_ORDER = {"queue": 0, "direct": 1, "map": 2, "reduce": 3}
+
+
+def _ordered_progress(progress: dict) -> dict:
+    return dict(sorted(progress.items(), key=lambda item: PROGRESS_STAGE_ORDER.get(item[0], 99)))
 
 
 def preview_key(report_id: UUID, attempt: int) -> str:
@@ -43,8 +49,36 @@ async def signal_cancel(redis: Redis, report_id: UUID, attempt: int) -> None:
         await redis.set(cancel_key(report_id, attempt), "1", ex=PREVIEW_TTL_SECONDS)
 
 
+async def write_report_progress(
+    redis: Redis | None, report_id: UUID, attempt: int, payload: dict
+) -> None:
+    """在预认领等待阶段将排队进度写入预览缓存，供 SSE 在 pending 期即时推送。"""
+    if redis is None:
+        return
+    key = preview_key(report_id, attempt)
+    with suppress(RedisError):
+        existing = await _get_preview(redis, key)
+        progress = dict(existing.get("progress") or {})
+        progress[payload["stage"]] = payload
+        await redis.set(
+            key,
+            json_text(
+                {
+                    "markdown": existing.get("markdown", ""),
+                    "progress": _ordered_progress(progress),
+                }
+            ),
+            ex=PREVIEW_TTL_SECONDS,
+        )
+
+
 async def run_report_generation(
-    sessions: async_sessionmaker[AsyncSession], redis: Redis, report: Report, generation: Generation
+    sessions: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    report: Report,
+    generation: Generation,
+    *,
+    initial_lease: CLISlotLease | None = None,
 ) -> Report | None:
     report_id, user_id, attempt = report.id, report.user_id, report.generation_attempt
     key = preview_key(report_id, attempt)
@@ -61,7 +95,9 @@ async def run_report_generation(
             return
         with suppress(RedisError):
             await redis.set(
-                key, json_text({"markdown": markdown, "progress": progress}), ex=PREVIEW_TTL_SECONDS
+                key,
+                json_text({"markdown": markdown, "progress": _ordered_progress(progress)}),
+                ex=PREVIEW_TTL_SECONDS,
             )
 
     async def still_running() -> bool:
@@ -81,7 +117,16 @@ async def run_report_generation(
     settled = False
     try:
         if await still_running():
-            producer = asyncio.create_task(generate_report(sessions, report, generation, emit))
+            producer = asyncio.create_task(
+                generate_report(
+                    sessions,
+                    report,
+                    generation,
+                    emit,
+                    redis=redis,
+                    initial_lease=initial_lease,
+                )
+            )
             while True:
                 done, _ = await asyncio.wait({producer}, timeout=POLL_SECONDS)
                 if done:
@@ -96,6 +141,8 @@ async def run_report_generation(
                 if producer is not None:
                     producer.cancel()
                     await asyncio.gather(producer, return_exceptions=True)
+                if initial_lease is not None:
+                    await safe_release_cli_slot(redis, initial_lease)
                 async with sessions() as db:
                     final = await settle_report(db, user_id, report_id, attempt)
     return final
@@ -174,7 +221,7 @@ async def report_events(
                 markdown = report.content_markdown
             else:
                 preview = await _get_preview(redis, key)
-                for stage, update in preview.get("progress", {}).items():
+                for stage, update in _ordered_progress(preview.get("progress", {})).items():
                     if update != progress.get(stage):
                         progress[stage] = update
                         yield _event("progress", update)
