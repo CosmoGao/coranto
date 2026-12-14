@@ -531,10 +531,15 @@ class LLMClient:
         provider: LLMProvider,
         settings: Settings,
         quota: Quota,
+        runner: CLIRunnerClient | None = None,
     ) -> None:
         self.provider = provider
         self.settings = settings
-        self.runner = CLIRunnerClient(settings) if provider.provider_type == "cli_native" else None
+        self.runner = (
+            (runner if runner is not None else CLIRunnerClient(settings))
+            if provider.provider_type == "cli_native"
+            else None
+        )
         self.quota = quota
         self.http = SafeHttpClient.for_provider(settings)
         self.http.max_redirects = 0
@@ -576,6 +581,14 @@ class LLMClient:
         if not self.runner:
             return maximum
         return min(maximum, (self.provider.cli_config_json or {}).get("max_concurrency", 1))
+
+    async def effective_concurrency(self, maximum: int) -> int:
+        if not self.runner:
+            return maximum
+        limit = self.concurrency(maximum)
+        if self.runner.url:
+            limit = min(limit, await self.runner.runner_max_concurrency(fallback=2))
+        return max(1, limit)
 
     def _cli_timeout(self):
         return (self.provider.cli_config_json or {}).get("timeout_seconds", 180)
@@ -685,13 +698,19 @@ class LLMClient:
         started = perf_counter()
         status: UsageStatus = "error"
         tokens = Tokens()
+        release_only = False
         try:
             if self.runner:
                 schema = body.get("response_format", {}).get("json_schema", {}).get("schema")
-                data = await self.runner.request(
-                    f"/v1/providers/{self.provider.id}/execute",
-                    self._cli_payload(charge, body["messages"], schema),
-                )
+                try:
+                    data = await self.runner.request(
+                        f"/v1/providers/{self.provider.id}/execute",
+                        self._cli_payload(charge, body["messages"], schema),
+                    )
+                except AppError as failure:
+                    if failure.code == "CLI_RUNNER_BUSY":
+                        release_only = True
+                    raise
                 content = data.get("content")
                 if data.get("structured_output") is not None:
                     structured = data["structured_output"]
@@ -744,9 +763,12 @@ class LLMClient:
             status = "ok"
             return result
         finally:
-            await self.quota.finish(
-                charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
-            )
+            if release_only:
+                await self.quota.release(charge, reservation)
+            else:
+                await self.quota.finish(
+                    charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
+                )
 
     async def structured[T: BaseModel](
         self,
@@ -845,25 +867,40 @@ class LLMClient:
             status: UsageStatus = "error"
             output_bytes = 0
             usage = None
+            release_only = False
             try:
                 path = f"/v1/providers/{self.provider.id}/stream"
-                async with aclosing(self.runner.frames(path, payload, stream=True)) as frames:
-                    async for frame in frames:
-                        if frame.get("type") == "done" and output_bytes:
-                            usage = _usage(frame.get("usage"))
-                            status = "ok"
-                            return
-                        if frame.get("type") != "delta" or not isinstance(frame.get("text"), str):
-                            break
-                        output_bytes += len(frame["text"].encode())
-                        yield frame["text"]
+                try:
+                    async with aclosing(self.runner.frames(path, payload, stream=True)) as frames:
+                        async for frame in frames:
+                            if frame.get("type") == "done" and output_bytes:
+                                usage = _usage(frame.get("usage"))
+                                status = "ok"
+                                return
+                            if frame.get("type") != "delta" or not isinstance(
+                                frame.get("text"), str
+                            ):
+                                break
+                            output_bytes += len(frame["text"].encode())
+                            yield frame["text"]
+                except AppError as failure:
+                    if failure.code == "CLI_RUNNER_BUSY" and output_bytes == 0:
+                        release_only = True
+                    raise
                 raise self._format_error(charge, 200, "stream_end")
             finally:
-                count = (output_bytes + 1) // 2
-                tokens = usage or Tokens(prompt_estimate, count, prompt_estimate + count)
-                await self.quota.finish(
-                    charge, reservation, status, tokens, round((perf_counter() - started) * 1000)
-                )
+                if release_only:
+                    await self.quota.release(charge, reservation)
+                else:
+                    count = (output_bytes + 1) // 2
+                    tokens = usage or Tokens(prompt_estimate, count, prompt_estimate + count)
+                    await self.quota.finish(
+                        charge,
+                        reservation,
+                        status,
+                        tokens,
+                        round((perf_counter() - started) * 1000),
+                    )
         options = (
             {"max_completion_tokens": limit, "stream_options": {"include_usage": True}},
             {"max_completion_tokens": limit},

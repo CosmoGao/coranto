@@ -151,7 +151,10 @@ Before rollout, use a real subscription for each CLI to verify browser sign-in, 
 | `CORANTO_SANDBOX_TOKEN` | Optional internal token. Backend, Worker, and sandbox use the same value. |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | Concurrent render slots, default `2`. |
 | `CORANTO_SANDBOX_TIMEOUT_SECONDS` | Backend-to-sandbox call timeout, default `30` seconds. |
-| `CORANTO_WORKER_MAX_JOBS`, `CORANTO_BASKET_LIMIT` | Worker concurrency and per-user basket capacity. Defaults to `16` and `200`. |
+| `CORANTO_CLI_RUNNER_URL`, `CORANTO_CLI_RUNNER_TOKEN` | Optional native CLI runner URL (`http://cli-runner:8095` when using the `cli` profile) and shared high-entropy internal token used by backend, worker, and runner. |
+| `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` | Global concurrency cap for the native CLI runner. Defaults to `2` and must be a positive integer (blank or invalid values fall back to `2`). The active value is shown in the Admin **Native CLI runtime** card. Before raising this cap, check container headroom against the `cli-runner` defaults in `docker-compose.yml` (`mem_limit: 2048m`, `pids_limit: 512`, `cpus: 2.0`) so concurrent CLI subprocesses do not hit memory or PID limits. |
+| `CORANTO_CLI_RUNNER_TIMEOUT_SECONDS`, `CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS` | Default per-call timeout on the backend and runner sides for native CLI invocations, both `180` seconds (`30–600` supported). |
+| `CORANTO_WORKER_MAX_JOBS`, `CORANTO_BASKET_LIMIT` | Worker concurrency and per-user basket capacity. Defaults to `16` and `200`. Keep `CORANTO_WORKER_MAX_JOBS` at `16` even with native CLI enabled: the worker gates CLI jobs through non-blocking Redis slots so fetching, embeddings, and deliveries are not starved during CLI batches. |
 | `CORANTO_ENV`, `TZ` | Default to `production` and `Asia/Shanghai`. Daily token quotas still use UTC days. |
 
 ## HTTPS Reverse Proxy with Zoraxy or Nginx

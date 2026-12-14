@@ -83,9 +83,18 @@ Grok 1.0.106 通过 `--prompt-file` 启动单轮推理。适配器设置 `GROK_S
 
 `0019` 为 `llm_providers` 增加了原生 CLI 接入。`cli_native` 通过 `cli_engine` 和 `cli_config_json` 保存引擎、并发、超时与 UTC 日调用上限，`base_url` 可为空字符串。`0020` 将所有向量配置迁至[独立向量模型服务](architecture-embedding-providers.md)。CLI 配置、凭据交接和对话测试独立于向量服务。即使没有默认对话服务，免摘要文章向量化、定时补算和语义检索也能使用全局默认向量服务。
 
-runner 使用全局并发信号量（默认 2）和每配置上限（1–8，默认 1），排队超时报告 CLI_RUNNER_BUSY。每次调用超时默认 180 秒，可配置 30–600 秒。报告 Map 的并发取应用上限与 CLI 上限的较小值，Worker 总超时须覆盖所允许的调用、回收与记账时间。两档模型的 thinking/effort 映射由对应适配器完成。
+runner 使用全局并发信号量（环境变量 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY`，默认 `2`，空值、非整数或 `<= 0` 自动回退为 `2`）和每配置上限（1–8，默认 `1`），并通过 `GET /v1/capabilities` 返回当前生效的 `max_concurrency` 字段；排队等待 2 秒超时返回 `CLI_RUNNER_BUSY`（HTTP 503）。后端 `CLIRunnerClient.capabilities()` 使用单飞锁（`asyncio.Lock`）合并并发查询并提供 `runner_max_concurrency()`，管理接口 `GET /api/v1/admin/cli-runner/capabilities` 透传该上限并在未启用、离线或旧版响应下优雅返回 `null`。每次调用超时默认 180 秒，可配置 30–600 秒。Worker 总超时须覆盖所允许的调用、回收与记账时间。两档模型的 thinking/effort 映射由对应适配器完成。
 
-调模型前按现有 Quota.reserve 预留预算，另按 Provider 加锁，按 UTC 日统计已用和在途调用，阻止并发超发。超出每日次数返回 429 PROVIDER_CALL_LIMIT_EXCEEDED。结束或中断时结算预留，LLMUsageLog 记录个人/共享归属、Provider、模型/档位、任务类型、耗时、状态及 token。认证状态和连通性探针分别展示。
+Worker 侧通过 `cli_slots.py` 实现 Redis 分布式 CLI 并发门控与双轨有界退避，使 `CORANTO_WORKER_MAX_JOBS` 可安全保持默认 `16` 且不饿死 RSS 抓取、HTTP 向量化与定时报告等非 CLI 任务：
+
+- **分布式槽位租约**：按 Runner URL 摘要隔离命名空间（`coranto:cli:slots:global:{scope}` 与 `coranto:cli:slots:provider:{scope}:{provider_id}`），由原子 Lua 脚本维护租约 ZSET（120 秒 TTL、30 秒后台心跳续约）。获取前先按时间戳回收过期租约防进程异常泄漏；续约仅在 `ZSCORE` 存在时刷新以防已释放或已过期租约复活；退出、异常或取消时在屏蔽取消作用域内立即释放。Redis 短暂异常时安全放行，由 Runner 信号量兜底限流。
+- **非阻塞排队与双轨退避**：CLI 加工任务先经无锁短事务预检，再尝试获取 `min(provider_max, runner_max)` 对应的 Redis 槽位。槽位满时不阻塞协程，立即通过 `arq.Retry(defer=...)` 释放 Worker 槽位，文章保持 `pending`、不写 `JobRun` 且不触发配额预留。Redis HASH `coranto:ai:job_state:{job_id}` 独立记录两类繁忙计数与真实错误计数：
+  - Worker 槽位排队（健康消化大批量任务）：抖动退避 `3/5/8/12/15/20` 秒（`0.85–1.15` 抖动），上限 `400` 次 / `7200` 秒；
+  - Runner 显式返回 `CLI_RUNNER_BUSY`（与探针、报告或凭据交接竞争）：在同一事务将记录恢复为 `pending`（保留 `retry_id`、不提前结束补跑批次）并删除该次未实际执行的瞬时 `running` `JobRun`（避免垃圾 `failed` `job_runs` 与后续误判 `INTERRUPTED`），抖动退避 `5/10/15/20/30` 秒，上限 `12` 次 / `600` 秒；任一轨道达上限后写入单条终态 `failed` `JobRun` 与失败记录并收敛批次，不陷入死循环。
+  - 真实错误尝试次数按 `max(error_count + 1, arq_try - busy_total)` 独立计算，繁忙排队不消耗 `ENRICH_RETRIES`（共 4 次）或 `TRANSLATE_RETRIES`（共 3 次），`CLI_AUTH_REQUIRED`、`CLI_RUNNER_TIMEOUT`、`QUOTA_EXCEEDED`、`PROVIDER_CALL_LIMIT_EXCEEDED`、`INVALID_MODEL_OUTPUT` 仍在首次尝试即落终态失败。
+- **翻译、报告与交互探针协同**：全文翻译在原生 CLI 模式下单篇内采用 `concurrency = 1`，保证 1 个 Worker CLI 槽位严格对应 1 次 Runner 推理，多篇仍按有效并发上限并行并保留逐批落盘的断点续翻能力；报告生成的 `_map_batches` 使用 `effective_concurrency()` 钳制并发至 Runner 全局上限，并为 Map 结构化调用与首片输出前的 `stream_text` 提供约 60 秒有界 `CLI_RUNNER_BUSY` 退避（受外层 `GENERATION_TIMEOUT = 360` 秒与取消信号约束，已产出文本片段后不再重发）；管理页探针、登录/注销等交互请求继续保持快速失败。
+
+调模型前按现有 `Quota.reserve` 预留预算，另按 Provider 加锁，按 UTC 日统计已用和在途调用，阻止并发超发。超出每日次数返回 429 `PROVIDER_CALL_LIMIT_EXCEEDED`。当原生 CLI 调用收到 `CLI_RUNNER_BUSY` 且尚未产生任何实际输出（流式 `output_bytes == 0`）时，后端调用 `Quota.release()`，按与 `reserve()` 一致的事务锁序删除 `LLMQuotaReservation` 与尚未执行的 `status="running"` `LLMUsageLog`，避免产生垃圾 `error` 日志、触发 12 分钟 `running` 误杀或误扣 `daily_call_limit`。其余成功、失败或流式已输出后的中断仍按 `Quota.finish()` 结算，在 `LLMUsageLog` 中记录个人/共享归属、Provider、模型/档位、任务类型、耗时、状态及 token。认证状态和连通性探针分别展示。
 
 CLI 推理优先采用厂商通过 `usage` 返回的 Token 计数。缺少可用的 `usage` 时，后端根据请求输入和已收到的输出估算用量。两种来源共用 `prompt_tokens`（输入）、`completion_tokens`（输出）和 `total_tokens`（总量）三个字段。审计日志只保存最终计数，因此管理员通过用量 API 或管理页查看单条历史记录时，无法判断该条用量来自厂商实报还是本地估算。
 

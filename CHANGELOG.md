@@ -4,6 +4,22 @@
 
 ## 未发布 [Unreleased]
 
+### 原生 CLI 批量并发排队、有界退避与记账修复
+
+- 修复原生 CLI 批量加工（摘要补跑与并发全文翻译）在 `CORANTO_WORKER_MAX_JOBS` 高于 Runner 全局并发上限时因 `CLI_RUNNER_BUSY` 快速耗尽普通重试而大面积永久失败的问题。Worker 新增基于 Redis Lua 租约的分布式 CLI 并发门控（支持租约心跳续期、取消即时释放与过期回收），槽位已满时非阻塞延后重排并立即归还 Worker 槽位，保障 RSS 抓取、HTTP 向量化、定时报告等非 CLI 任务不被饿死。
+- 将「健康排队等待」与「Runner 显式繁忙（`CLI_RUNNER_BUSY`）」「真实执行错误」彻底解耦：双轨有界退避避免持久繁忙时无限重排并正常收敛批次进度，排队/退避期间不写入海量垃圾 `failed` `job_runs`、不误判 `INTERRUPTED`；`CLI_EXECUTION_FAILED` 等真实瞬时错误继续严格执行既定重试次数，鉴权/超时/配额/输出格式错误仍在首次即落终态失败。
+- 新增 `Quota.release()`，在原生 CLI 遇 `CLI_RUNNER_BUSY` 且尚未产生任何输出（含管理页「测试连接」、批量加工及报告首片前）时回滚预留并清除未执行的 `running` 用量记录，彻底消除误导性 `error` 用量日志、12 分钟 `running` 误杀与 `daily_call_limit` 误扣。
+- 全文翻译在原生 CLI 模式下单篇内按 1 路顺序执行（多篇仍按有效并发上限并行且保留断点续翻），报告分层提炼（Map）并发受 Runner 全局上限约束，并为 Map 与首片前流式综合增加短窗口有界 `CLI_RUNNER_BUSY` 退避。
+- `coranto-cli-runner` 对 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` 做稳健正整数解析并在 `/v1/capabilities` 与管理接口透出当前生效的全局并发上限；管理页「原生 CLI 运行环境」与原生 CLI 编辑抽屉展示全局上限，单服务并发高于全局上限时给出温和非阻断提示，保留既定 `1–8` 配置兼容。[全局并发上限透出 #56](https://github.com/CosmoGao/coranto/pull/56)
+
+### 从 v0.5.1 升级与回退
+
+**本版本无数据库迁移。** Alembic 仍沿用 `0020_independent_embedding_providers`，`docker-compose.yml` 服务与网络结构不变。
+
+1. 升级前按[备份说明](./README.md#升级前备份与回退)完成 PostgreSQL、Redis、`cli_homes` 凭据卷及配置密钥的同点备份，保留原 `CORANTO_SECRET_KEY`、`CORANTO_SECRET_KEY_PREVIOUS` 与 `CORANTO_CLI_RUNNER_TOKEN`。
+2. 同步更新 `backend`（与 `worker` 共用）、`web`、`sandbox` 及启用的 `cli-runner` 镜像后重新启动（启用 CLI 使用 `docker compose --profile cli up -d --wait`）。此前为临时止血调低过 `CORANTO_WORKER_MAX_JOBS` 的部署，升级后可安全恢复至默认 `16`；如需调高 `CORANTO_CLI_RUNNER_MAX_CONCURRENCY`，请结合 `cli-runner` 容器默认 `mem_limit: 2048m`、`pids_limit: 512` 与 `cpus: 2.0` 评估资源余量。
+3. 回退到 `v0.5.1` 无需数据库降级：停止新版服务（含启用的 Runner），保留数据卷并核对新增写入，切回 `v0.5.1` 固定镜像与原配置重启即可；若数据受损，从升级前同一恢复点还原 PostgreSQL、Redis 与 `cli_homes`。
+
 ## [v0.5.1](https://github.com/CosmoGao/coranto/releases/tag/v0.5.1) - 2026-12-13
 
 ### CodeBuddy 连接测试与文章加工修复

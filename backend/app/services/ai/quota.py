@@ -269,6 +269,31 @@ class Quota:
                 await self._record(db, charge, status, tokens, latency_ms)
             await db.commit()
 
+    async def release(self, charge: Charge, reservation: UUID | None) -> None:
+        if reservation is None:
+            return
+        async with self.sessions() as db:
+            await self._lock(db, charge)
+            if charge.cli_native and charge.provider_id is not None:
+                await db.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended(f"cli:{charge.provider_id}", 0)
+                        )
+                    )
+                )
+            await db.execute(
+                delete(LLMQuotaReservation).where(LLMQuotaReservation.id == reservation)
+            )
+            if charge.cli_native:
+                await db.execute(
+                    delete(LLMUsageLog).where(
+                        LLMUsageLog.id == reservation,
+                        LLMUsageLog.status == "running",
+                    )
+                )
+            await db.commit()
+
 
 def _usage_columns():
     return (
