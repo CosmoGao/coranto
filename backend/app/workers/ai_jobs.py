@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from uuid import UUID
 
 from arq import Retry
@@ -11,6 +12,17 @@ from app.core.errors import AppError
 from app.models.providers import LLMQuotaReservation, LLMUsageLog
 from app.models.reader import ArticleEnrichment, ArticleTranslation
 from app.models.sources import Article, JobRun, Source
+from app.services.ai.cli_runner_client import CLIRunnerClient
+from app.services.ai.cli_runner_client import error as cli_runner_error
+from app.services.ai.cli_slots import (
+    acquire_cli_slot,
+    clear_job_state,
+    hold_cli_slot,
+    load_job_state,
+    record_error_attempt,
+    record_runner_busy,
+    record_slot_busy,
+)
 from app.services.ai.embedder import (
     EMBED_SKIP_CODES,
     blocking_enrichments,
@@ -181,11 +193,147 @@ async def recover_ai_queue_cron(ctx) -> None:
     await enqueue_embeddings(ctx["redis"], embeds)
 
 
-async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: UUID | None):
+def _job_id(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: UUID | None) -> str:
+    key = ai_job_id(kind, article_id, target_lang, retry_id)
+    return key if kind == "enrich" else ctx.get("job_id", key)
+
+
+def _cli_runner(ctx) -> CLIRunnerClient:
+    settings = ctx["settings"]
+    expected_url = settings.coranto_cli_runner_url.rstrip("/")
+    expected_token = (
+        settings.coranto_cli_runner_token.get_secret_value()
+        if settings.coranto_cli_runner_token
+        else None
+    )
+    runner = ctx.get("cli_runner")
+    current_token = runner.token.get_secret_value() if runner and runner.token else None
+    if (
+        isinstance(runner, CLIRunnerClient)
+        and runner.url == expected_url
+        and current_token == expected_token
+    ):
+        return runner
+    runner = CLIRunnerClient(settings)
+    ctx["cli_runner"] = runner
+    return runner
+
+
+async def _preflight(
+    ctx, kind: str, article_id: UUID, target_lang: str, retry_id: UUID | None, job_id: str
+):
+    model = MODELS[kind]
+    query = select(model).where(model.article_id == article_id, model.target_lang == target_lang)
+    if model is ArticleEnrichment:
+        query = query.where(model.retry_id == retry_id)
+    async with ctx["sessions"]() as db:
+        row = await db.scalar(query)
+        if row is None or row.status not in {"pending", "processing"}:
+            return "terminal", None
+        now = datetime.now(UTC)
+        if row.status == "processing":
+            if row.updated_at > now - timedelta(seconds=HTTP_TIMEOUTS[kind] + 15):
+                return "active", None
+            if await db.scalar(
+                select(JobRun.id)
+                .where(
+                    JobRun.idempotency_key == job_id,
+                    JobRun.status == "running",
+                    JobRun.cli_deadline > now,
+                )
+                .limit(1)
+            ):
+                return "active", None
+        provider = await db.scalar(default_provider_query())
+        return "ready", provider
+
+
+async def _fail_busy_exhausted(
+    ctx,
+    kind: str,
+    article_id: UUID,
+    target_lang: str,
+    retry_id: UUID | None,
+    job_id: str,
+    *,
+    attempt: int = 1,
+) -> None:
+    model = MODELS[kind]
+    query = select(model).where(model.article_id == article_id, model.target_lang == target_lang)
+    if model is ArticleEnrichment:
+        query = query.where(model.retry_id == retry_id)
+    busy = cli_runner_error("CLI_RUNNER_BUSY")
+    async with ctx["sessions"]() as db:
+        snapshot = (
+            await db.execute(
+                select(Article)
+                .join(Source, Source.id == Article.source_id)
+                .where(Article.id == article_id, Source.deleted_at.is_(None))
+                .with_for_update(of=Source, read=True)
+            )
+        ).one_or_none()
+        article = snapshot[0] if snapshot is not None else None
+        row = await db.scalar(query.with_for_update())
+        if row is None or row.status not in {"pending", "processing"}:
+            return
+        now = datetime.now(UTC)
+        if row.status == "processing":
+            if row.updated_at > now - timedelta(seconds=HTTP_TIMEOUTS[kind] + 15):
+                return
+            if await db.scalar(
+                select(JobRun.id)
+                .where(
+                    JobRun.idempotency_key == job_id,
+                    JobRun.status == "running",
+                    JobRun.cli_deadline > now,
+                )
+                .limit(1)
+            ):
+                return
+        row.status = "failed"
+        row.error_code = busy.code
+        row.error_message = busy.message
+        row.updated_at = now
+        if isinstance(row, ArticleEnrichment):
+            await finish_enrichment_batch_item(
+                db, retry_id, "failed", reason_code=busy.code, reason_message=busy.message
+            )
+        user_id = (
+            row.requested_by_user_id
+            if isinstance(row, ArticleTranslation) or row.trigger_mode == "manual"
+            else (article.owner_user_id if article is not None else None)
+        )
+        db.add(
+            JobRun(
+                job_type=f"{kind}_article",
+                idempotency_key=job_id,
+                article_id=article_id,
+                source_id=article.source_id if article is not None else None,
+                user_id=user_id,
+                status="failed",
+                attempt=max(1, attempt),
+                error_code=busy.code,
+                error_summary=busy.message,
+                started_at=now,
+                finished_at=now,
+                duration_ms=0,
+            )
+        )
+        await db.commit()
+
+
+async def _claim(
+    ctx,
+    kind: str,
+    article_id: UUID,
+    target_lang: str,
+    retry_id: UUID | None,
+    *,
+    attempt: int | None = None,
+):
     model = MODELS[kind]
     job_type = f"{kind}_article"
-    key = ai_job_id(kind, article_id, target_lang, retry_id)
-    job_id = key if model is ArticleEnrichment else ctx.get("job_id", key)
+    job_id = _job_id(ctx, kind, article_id, target_lang, retry_id)
     query = select(model).where(model.article_id == article_id, model.target_lang == target_lang)
     if model is ArticleEnrichment:
         query = query.where(model.retry_id == retry_id)
@@ -202,12 +350,12 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
         article, mode = snapshot or (None, None)
         row = await db.scalar(query.with_for_update())
         if row is None or row.status not in {"pending", "processing"}:
-            return None
+            return None, True
         now = datetime.now(UTC)
         if row.status == "processing" and row.updated_at > now - timedelta(
             seconds=HTTP_TIMEOUTS[kind] + 15
         ):
-            return None
+            return None, False
 
         if row.status == "processing" and await db.scalar(
             select(JobRun.id)
@@ -218,7 +366,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             )
             .limit(1)
         ):
-            return None
+            return None, False
         await db.execute(
             update(JobRun)
             .where(JobRun.idempotency_key == job_id, JobRun.status == "running")
@@ -233,7 +381,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             if not effective_auto_enrich(await global_auto_enrich(db), mode):
                 await db.delete(row)
                 await db.commit()
-                return None
+                return None, True
         allowed = article is not None
         if allowed and isinstance(row, ArticleTranslation):
             allowed = await translation_allowed(db, row)
@@ -275,7 +423,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
                 db, retry_id, "failed", reason_code=row.error_code, reason_message=row.error_message
             )
             await db.commit()
-            return None
+            return None, True
         provider = await db.scalar(default_provider_query())
         if provider is None:
             if isinstance(row, ArticleTranslation) or retry_id is not None:
@@ -292,7 +440,7 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
             else:
                 row.status = "pending"
             await db.commit()
-            return None
+            return None, True
         row.status = "processing"
         row.updated_at = now
         if retry_id is None:
@@ -300,7 +448,8 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
         cli_deadline = None
         if provider.cli_engine:
             timeout = max(
-                CLI_TIMEOUTS[kind], provider.cli_config_json.get("timeout_seconds", 180) + 60
+                CLI_TIMEOUTS[kind],
+                (provider.cli_config_json or {}).get("timeout_seconds", 180) + 60,
             )
             cli_deadline = now + timedelta(seconds=timeout + 15)
         run = JobRun(
@@ -315,45 +464,138 @@ async def _start(ctx, kind: str, article_id: UUID, target_lang: str, retry_id: U
                 else article.owner_user_id
             ),
             status="running",
-            attempt=ctx.get("job_try", 1),
+            attempt=ctx.get("job_try", 1) if attempt is None else attempt,
             started_at=now,
         )
         db.add(run)
         await db.commit()
-        return row, run, article, provider
+        return (row, run, article, provider), False
+
+
+async def _start(
+    ctx,
+    kind: str,
+    article_id: UUID,
+    target_lang: str,
+    retry_id: UUID | None,
+    *,
+    attempt: int | None = None,
+):
+    started, _ = await _claim(ctx, kind, article_id, target_lang, retry_id, attempt=attempt)
+    return started
 
 
 async def _process(
     ctx, kind: str, article_id: str, target_lang: str, retry_id: UUID | None = None
 ) -> None:
-    started = await _start(ctx, kind, UUID(article_id), target_lang, retry_id)
-    if started is None:
+    article_uuid = UUID(article_id)
+    job_id = _job_id(ctx, kind, article_uuid, target_lang, retry_id)
+    redis = ctx.get("redis")
+
+    status, provider = await _preflight(ctx, kind, article_uuid, target_lang, retry_id, job_id)
+    if status == "terminal":
+        await clear_job_state(redis, job_id)
         return
-    row, run, article, provider = started
+    if status == "active":
+        return
+
+    runner = _cli_runner(ctx)
+    lease = None
+    if provider is not None and provider.provider_type == "cli_native" and runner.url:
+        provider_max = max(1, int((provider.cli_config_json or {}).get("max_concurrency", 1)))
+        runner_max = await runner.runner_max_concurrency(fallback=2, ttl=60)
+        effective_provider_limit = max(1, min(provider_max, runner_max))
+        acquired, lease = await acquire_cli_slot(
+            redis,
+            runner_url=runner.url,
+            provider_id=provider.id,
+            global_limit=runner_max,
+            provider_limit=effective_provider_limit,
+        )
+        if not acquired:
+            delay, slot_state = await record_slot_busy(redis, job_id, arq_try=ctx.get("job_try", 1))
+            if delay is not None:
+                logger.info(
+                    "CLI 并发槽位已满，延后重排",
+                    extra={
+                        "kind": kind,
+                        "article_id": str(article_uuid),
+                        "provider_id": str(provider.id),
+                        "slot_busy_count": slot_state.slot_busy_count,
+                        "defer_seconds": round(delay, 3),
+                        "global_limit": runner_max,
+                        "provider_limit": effective_provider_limit,
+                    },
+                )
+                raise Retry(defer=delay)
+            await _fail_busy_exhausted(
+                ctx,
+                kind,
+                article_uuid,
+                target_lang,
+                retry_id,
+                job_id,
+                attempt=slot_state.error_attempt(ctx.get("job_try", 1)),
+            )
+            await clear_job_state(redis, job_id)
+            return
+
+    started = None
+    should_clear = False
     quota = Quota(ctx["sessions"], ctx["settings"])
     error = None
-    retry = None
     applied = True
-    try:
-        timeout = (
-            (run.cli_deadline - run.started_at).total_seconds() - 15
-            if run.cli_deadline
-            else HTTP_TIMEOUTS[kind]
+    async with hold_cli_slot(redis, lease):
+        state = await load_job_state(redis, job_id)
+        error_attempt = state.error_attempt(ctx.get("job_try", 1))
+        started, should_clear = await _claim(
+            ctx, kind, article_uuid, target_lang, retry_id, attempt=error_attempt
         )
-        async with asyncio.timeout(timeout - 5):
-            client = LLMClient(provider, ctx["settings"], quota)
-            if kind == "enrich":
-                applied = await enrich(quota, article, row, client, ctx["redis"])
-            else:
-                await translate(quota, article, row, client)
-    except AppError as failure:
-        error = failure
-    except TimeoutError:
-        error = AppError(502, "AI_TIMEOUT", "模型任务超时，可稍后重试。")
-    except Exception as failure:
-        # 异常对象可能包含响应、用户正文或凭据。
-        logger.error("模型任务执行失败", extra={"exception_type": type(failure).__name__})
-        error = AppError(502, "AI_FAILED", "模型任务未完成，请重试。")
+        if started is not None:
+            row, run, article, active_provider = started
+            try:
+                timeout = (
+                    (run.cli_deadline - run.started_at).total_seconds() - 15
+                    if run.cli_deadline
+                    else HTTP_TIMEOUTS[kind]
+                )
+                async with asyncio.timeout(timeout - 5):
+                    client = LLMClient(
+                        active_provider,
+                        ctx["settings"],
+                        quota,
+                        runner=runner if active_provider.provider_type == "cli_native" else None,
+                    )
+                    if kind == "enrich":
+                        applied = await enrich(quota, article, row, client, ctx["redis"])
+                    else:
+                        await translate(quota, article, row, client)
+            except AppError as failure:
+                error = failure
+            except TimeoutError:
+                error = AppError(502, "AI_TIMEOUT", "模型任务超时，可稍后重试。")
+            except Exception as failure:
+                # 异常对象可能包含响应、用户正文或凭据。
+                logger.error("模型任务执行失败", extra={"exception_type": type(failure).__name__})
+                error = AppError(502, "AI_FAILED", "模型任务未完成，请重试。")
+
+    if started is None:
+        if should_clear:
+            await clear_job_state(redis, job_id)
+        return
+
+    row, run, _, active_provider = started
+    retry: float | None = None
+    clear_state = False
+    record_error: int | None = None
+    busy_retry: float | None = None
+    busy_state = None
+    if error is not None and error.code == "CLI_RUNNER_BUSY" and applied:
+        if runner._cached_at is not None and (monotonic() - runner._cached_at) >= 15:
+            runner.invalidate_capabilities()
+        busy_retry, busy_state = await record_runner_busy(
+            redis, job_id, arq_try=ctx.get("job_try", 1)
+        )
 
     async with ctx["sessions"]() as db:
         record = None
@@ -364,7 +606,7 @@ async def _process(
                 else await db.get(ArticleTranslation, row.id)
             )
         log = await db.get(JobRun, run.id, with_for_update=True)
-        if log.status != "running":
+        if log is None or log.status != "running":
             return
         now = datetime.now(UTC)
         log.finished_at = now
@@ -374,15 +616,30 @@ async def _process(
             log.error_code = "INTERRUPTED"
         elif error is None:
             log.status = "succeeded"
+            clear_state = True
+        elif error.code == "CLI_RUNNER_BUSY" and busy_retry is not None:
+            if record is None or record.status == "completed":
+                log.status = "skipped"
+                log.error_code = "INTERRUPTED"
+                clear_state = True
+            else:
+                record.status = "pending"
+                record.updated_at = now
+                await db.delete(log)
+                retry = busy_retry
         else:
             log.status = "failed"
             log.error_code, log.error_summary = error.code, error.message
             if (
-                error.status in {502, 503}
+                error.code != "CLI_RUNNER_BUSY"
+                and error.status in {502, 503}
                 and error.code != "INVALID_MODEL_OUTPUT"
                 and run.attempt <= len(RETRIES[kind])
             ):
                 retry = RETRIES[kind][run.attempt - 1]
+                record_error = run.attempt
+            else:
+                clear_state = True
             if record is not None and record.status != "completed":
                 record.status = "pending" if retry is not None else "failed"
                 if retry is None:
@@ -391,6 +648,22 @@ async def _process(
                         db, retry_id, "failed", reason_code=error.code, reason_message=error.message
                     )
         await db.commit()
+
+    if error is not None and error.code == "CLI_RUNNER_BUSY" and retry is not None:
+        logger.info(
+            "CLI Runner 繁忙，退避后重试",
+            extra={
+                "kind": kind,
+                "article_id": str(article_uuid),
+                "provider_id": str(active_provider.id),
+                "runner_busy_count": busy_state.runner_busy_count if busy_state else 0,
+                "defer_seconds": round(retry, 3),
+            },
+        )
+    if record_error is not None:
+        await record_error_attempt(redis, job_id, record_error)
+    elif clear_state:
+        await clear_job_state(redis, job_id)
     if retry is not None:
         raise Retry(defer=retry)
 

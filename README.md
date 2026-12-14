@@ -151,7 +151,10 @@ v0.5.1 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Gr
 | `CORANTO_SANDBOX_TOKEN` | 可选内部令牌，由后端、Worker 和沙箱共用同一值。 |
 | `CORANTO_SANDBOX_MAX_CONCURRENCY` | 同时渲染的请求数，默认 `2`。 |
 | `CORANTO_SANDBOX_TIMEOUT_SECONDS` | 后端调用沙箱的超时，默认 `30` 秒。 |
-| `CORANTO_WORKER_MAX_JOBS`、`CORANTO_BASKET_LIMIT` | Worker 最大并发任务数和每用户选材篮上限，默认 `16`、`200`。 |
+| `CORANTO_CLI_RUNNER_URL`、`CORANTO_CLI_RUNNER_TOKEN` | 可选原生 CLI Runner 地址（启用 `cli` profile 时设为 `http://cli-runner:8095`）及后端、Worker、Runner 共用的高强度内部令牌。 |
+| `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` | 原生 CLI Runner 全局并发上限，默认 `2`，须为正整数（留空或非法值回退为 `2`）。管理页「原生 CLI 运行环境」会展示当前生效值；调高并发时须结合 `docker-compose.yml` 中 `cli-runner` 默认的 `mem_limit: 2048m`、`pids_limit: 512` 与 `cpus: 2.0` 评估容器内存与进程上限，避免并发拉起多个 CLI 子进程触及容器限额。 |
+| `CORANTO_CLI_RUNNER_TIMEOUT_SECONDS`、`CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS` | 后端与 Runner 侧原生 CLI 单次调用默认超时，均为 `180` 秒（可配置范围 `30–600` 秒）。 |
+| `CORANTO_WORKER_MAX_JOBS`、`CORANTO_BASKET_LIMIT` | Worker 最大并发任务数和每用户选材篮上限，默认 `16`、`200`。启用原生 CLI 时无需调低 `CORANTO_WORKER_MAX_JOBS`：Worker 会按 Runner 全局上限通过 Redis 槽位非阻塞排队消化 CLI 任务，保留剩余并发处理抓取、向量化与推送等非 CLI 任务。 |
 | `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
 
 ## Zoraxy / Nginx HTTPS 反向代理

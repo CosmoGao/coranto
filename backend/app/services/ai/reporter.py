@@ -11,11 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.errors import AppError
 from app.schemas.reports import Strategy
 from app.services.ai.provider import LLMClient, json_text
+from app.services.ai.quota import Charge
 
 DIRECT_LIMIT = 15
 ARTICLE_TOKENS = 2500
 MAP_BATCH_SIZE = 9
 MAP_CONCURRENCY = 4
+REPORT_CLI_BUSY_BACKOFF_STEPS: tuple[float, ...] = (2, 4, 6, 8, 10, 10, 10, 10)
 PROMPT_MARGIN = 64
 PLACEHOLDER = re.compile(r"{{\s*(date_range|article_count|extra_requirements|language)\s*}}")
 CITATION = re.compile(r"(?<!\\)\[([0-9]+(?:\s*[-–—,，、]\s*[0-9]+)*)\](?!\()")
@@ -289,6 +291,37 @@ def _reduce(plan: ReportPlan, summaries: list[MapSummary], articles: list[Materi
     return prompts()
 
 
+async def _structured_with_cli_busy_retry[T: BaseModel](
+    llm: LLMClient,
+    charge: Charge,
+    messages: Messages,
+    schema: type[T],
+    *,
+    max_tokens: int,
+    validate: Callable[[T], T] | None = None,
+) -> T:
+    attempt = 0
+    while True:
+        try:
+            return await llm.structured(
+                charge,
+                messages,
+                schema,
+                max_tokens=max_tokens,
+                validate=validate,
+            )
+        except AppError as failure:
+            if (
+                llm.runner is None
+                or failure.code != "CLI_RUNNER_BUSY"
+                or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
+            ):
+                raise
+            delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
+            attempt += 1
+            await asyncio.sleep(delay)
+
+
 async def _map_batches(
     llm: LLMClient,
     user_id: UUID,
@@ -297,7 +330,7 @@ async def _map_batches(
     batches: list[MapBatch],
     emit: Emit,
 ) -> list[MapSummary]:
-    slots = asyncio.Semaphore(llm.concurrency(MAP_CONCURRENCY))
+    slots = asyncio.Semaphore(await llm.effective_concurrency(MAP_CONCURRENCY))
     charge = llm.charge("report_map", user_id, report_id=report_id, report_attempt=report_attempt)
     completed = 0
 
@@ -315,7 +348,8 @@ async def _map_batches(
 
         nonlocal completed
         async with slots:
-            summary = await llm.structured(
+            summary = await _structured_with_cli_busy_retry(
+                llm,
                 charge,
                 batch.messages,
                 MapSummary,
@@ -393,10 +427,28 @@ async def synthesize(
     charge = llm.charge(
         task, user_id, tier="reasoning", report_id=report_id, report_attempt=report_attempt
     )
-    fragments = []
-    async for text in llm.stream_text(
-        charge, messages, prompt_estimate=message_tokens(messages), max_tokens=plan.output_tokens
-    ):
-        fragments.append(text)
-        await emit("delta", {"text": text})
+    fragments: list[str] = []
+    attempt = 0
+    while True:
+        try:
+            async for text in llm.stream_text(
+                charge,
+                messages,
+                prompt_estimate=message_tokens(messages),
+                max_tokens=plan.output_tokens,
+            ):
+                fragments.append(text)
+                await emit("delta", {"text": text})
+            break
+        except AppError as failure:
+            if (
+                llm.runner is None
+                or failure.code != "CLI_RUNNER_BUSY"
+                or fragments
+                or attempt >= len(REPORT_CLI_BUSY_BACKOFF_STEPS)
+            ):
+                raise
+            delay = REPORT_CLI_BUSY_BACKOFF_STEPS[attempt]
+            attempt += 1
+            await asyncio.sleep(delay)
     return validate_citations("".join(fragments), len(articles))

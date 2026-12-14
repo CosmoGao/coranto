@@ -194,7 +194,8 @@ async def translate(
             )
 
     batches = list(batches_for([block for block in blocks if block.index not in parts], limit))
-    concurrency = client.concurrency(MAX_PARALLEL)
+    # 原生 CLI 由 Worker 槽位控制多篇并发，单篇内按 1 路顺序执行避免自相踩踏。
+    concurrency = 1 if client.runner is not None else client.concurrency(MAX_PARALLEL)
     for offset in range(0, len(batches), concurrency):
         results = await asyncio.gather(
             *(

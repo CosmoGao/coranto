@@ -4,6 +4,8 @@ from uuid import UUID
 from arq.connections import ArqRedis
 from redis.exceptions import RedisError
 
+from app.services.ai.cli_slots import CLI_RUNNER_BUSY_MAX_DEFERRALS, CLI_SLOT_MAX_DEFERRALS
+
 AIQueueItem = tuple[UUID, str] | tuple[UUID, str, UUID | None]
 ENRICH_TIMEOUT = 240
 TRANSLATE_TIMEOUT = 240
@@ -12,6 +14,10 @@ EMBED_TIMEOUT = 145
 ENRICH_RETRIES = (15, 60, 180)
 TRANSLATE_RETRIES = (30, 120)
 EMBED_RETRIES = (30, 120)
+ENRICH_MAX_TRIES = CLI_SLOT_MAX_DEFERRALS + CLI_RUNNER_BUSY_MAX_DEFERRALS + len(ENRICH_RETRIES) + 2
+TRANSLATE_MAX_TRIES = (
+    CLI_SLOT_MAX_DEFERRALS + CLI_RUNNER_BUSY_MAX_DEFERRALS + len(TRANSLATE_RETRIES) + 2
+)
 
 
 def ai_job_id(kind: str, article_id: UUID, language: str, retry_id: UUID | None = None) -> str:

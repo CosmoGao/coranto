@@ -6,12 +6,13 @@ from app.core.config import get_settings
 from app.core.db import make_engine
 from app.core.logging import configure_logging
 from app.services.ai.cli_handoff import recover_cli_handoffs_cron
+from app.services.ai.cli_runner_client import CLIRunnerClient
 from app.services.ai.queue import (
     EMBED_RETRIES,
     EMBED_TIMEOUT,
-    ENRICH_RETRIES,
+    ENRICH_MAX_TRIES,
     MAX_CLI_JOB_TIMEOUT,
-    TRANSLATE_RETRIES,
+    TRANSLATE_MAX_TRIES,
 )
 from app.workers.ai_jobs import embed_article_job, recover_ai_queue_cron
 from app.workers.jobs import (
@@ -42,6 +43,7 @@ async def startup(ctx):
     ctx["settings"] = get_settings()
     ctx["engine"] = make_engine(ctx["settings"])
     ctx["sessions"] = async_sessionmaker(ctx["engine"], expire_on_commit=False)
+    ctx["cli_runner"] = CLIRunnerClient(ctx["settings"])
 
 
 async def shutdown(ctx):
@@ -68,7 +70,7 @@ class WorkerSettings:
         func(
             enrich_article_job,
             timeout=MAX_CLI_JOB_TIMEOUT,
-            max_tries=len(ENRICH_RETRIES) + 1,
+            max_tries=ENRICH_MAX_TRIES,
             keep_result=0,
         ),
         func(
@@ -80,7 +82,7 @@ class WorkerSettings:
         func(
             translate_article_job,
             timeout=MAX_CLI_JOB_TIMEOUT,
-            max_tries=len(TRANSLATE_RETRIES) + 1,
+            max_tries=TRANSLATE_MAX_TRIES,
             keep_result=0,
         ),
     ]
