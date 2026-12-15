@@ -33,7 +33,7 @@
 }
 .studio-notice-content { min-width: 0; display: grid; justify-items: start; gap: var(--space-2); }
 .studio-panel > .badge { justify-self: start; }
-.studio-render-plan ol { margin-block: var(--space-2); padding-inline-start: var(--space-5); }
+.studio-render-plan ol { list-style: decimal; margin-block: var(--space-2); padding-inline-start: var(--space-5); }
 .studio-notice > svg { flex: none; margin-top: var(--space-1); }
 .studio-turns, .studio-samples, .studio-version-list, .studio-feeds {
   list-style: none;
@@ -43,7 +43,7 @@
   margin: 0;
   padding: 0;
 }
-.studio-warnings { margin-block: 0; padding-inline-start: var(--space-5); color: var(--color-warning-text); }
+.studio-warnings { list-style: disc; margin-block: 0; padding-inline-start: var(--space-5); color: var(--color-warning-text); }
 .studio-success { color: var(--color-success-text); }
 .studio-turns > li, .studio-samples > li, .studio-version {
   min-width: 0;

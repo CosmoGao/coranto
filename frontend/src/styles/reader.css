@@ -295,6 +295,7 @@
 .reader-unread-label {
   color: var(--color-selected-fg);
   font-weight: var(--font-weight-label);
+  white-space: nowrap;
 }
 .reader-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-start: 2px; }
 .reader-chips .badge { max-width: 100%; }

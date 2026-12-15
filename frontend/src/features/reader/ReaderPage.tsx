@@ -315,7 +315,7 @@ export function ReaderPage({ user }: { user: User }) {
     sourceError={sourceError} tagsError={tags.error} change={changeFilters}
     retrySources={() => { void sources.refetch(); void groups.refetch(); }} retryTags={() => void tags.refetch()} />;
   const articlePanel = <>
-    {selectedArticle && detail.isPending && <div className="reader-detail-status"><Skeleton label="正在加载文章详情…" /></div>}
+    {selectedArticle && detail.isPending && <div className="reader-detail-status"><Skeleton label="正在加载文章详情…" variant="article" /></div>}
     {detail.isError && <div className="reader-detail-status"><EmptyState icon={CircleAlert} title="无法加载文章详情" description={errorMessage(detail.error)}
       action={<Button variant="secondary" onClick={() => void detail.refetch()}>重试详情</Button>} /></div>}
     {stateChange.error && stateChange.variables?.id === selectedArticle && (
@@ -409,7 +409,7 @@ export function ReaderPage({ user }: { user: User }) {
         </form>
         {summaryBatchId && <SummaryRetryResult userId={user.id} id={summaryBatchId}
           receipt={retryReceipt?.batch_id === summaryBatchId ? retryReceipt : null} />}
-        {articles.isPending && <Skeleton label="正在加载文章…" />}
+        {articles.isPending && <Skeleton label="正在加载文章…" variant="list" />}
         {articles.isError && <EmptyState icon={CircleAlert} title="无法加载文章" description={errorMessage(articles.error)}
           action={<Button variant="secondary" onClick={() => void articles.refetch()}>重试</Button>} />}
         {articles.data && <div className="reader-results" aria-busy={articles.isFetching}>

@@ -36,7 +36,7 @@ function Overview({ user, widget, refreshSeconds }: {
   const label = wallWidgetTitle(widget);
   return <section className="wall-panel" aria-labelledby={heading}>
     <h2 id={heading}>{label}</h2>
-    <WallQueryContent label={label} query={query}>{(metrics) => <dl className="wall-metrics">
+    <WallQueryContent label={label} query={query} skeletonVariant="cards" skeletonRows={4}>{(metrics) => <dl className="wall-metrics">
       {METRICS.map(({ key, label, recent }) => {
         const alert = key === "unhealthy_sources_count" && metrics[key] > 0;
         return <Card key={key} className="wall-metric" data-alert={alert ? "true" : undefined}>
@@ -99,7 +99,7 @@ function Columns({ user, widget, refreshSeconds, open }: {
         </Button>
       </div>
     </div>
-    <WallQueryContent label={label} query={query}>{({ columns }) => columns.length
+    <WallQueryContent label={label} query={query} skeletonVariant="cards" skeletonRows={3}>{({ columns }) => columns.length
       ? <div className="wall-columns">
         {columns.map((column) => <Column key={group + column.id} column={column} open={open} />)}
       </div>
@@ -189,7 +189,7 @@ export function WallPage({ user }: { user: User }) {
       </div>
     </header>}
     <div className="wall-content">
-      <WallQueryContent label="大屏布局" query={layout}>{({ widgets }) => <div className="wall-bands">
+      <WallQueryContent label="大屏布局" query={layout} skeletonVariant="cards" skeletonRows={3}>{({ widgets }) => <div className="wall-bands">
         {groupWallBands(widgets).map((band) => {
           switch (band.kind) {
             case "full":

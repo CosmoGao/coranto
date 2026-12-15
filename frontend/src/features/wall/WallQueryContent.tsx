@@ -2,9 +2,11 @@ import { CircleAlert, RotateCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { ApiError, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
-import { Skeleton } from "../../components/ui/Surfaces";
+import { Skeleton, type SkeletonVariant } from "../../components/ui/Surfaces";
 
-export function WallQueryContent<T>({ label, query, children }: {
+export function WallQueryContent<T>({
+  label, query, skeletonVariant = "list", skeletonRows = 2, children,
+}: {
   label: string;
   query: {
     data: T | undefined;
@@ -14,12 +16,16 @@ export function WallQueryContent<T>({ label, query, children }: {
     fetchStatus: "fetching" | "paused" | "idle";
     refetch: (options: { cancelRefetch: boolean }) => Promise<unknown>;
   };
+  skeletonVariant?: SkeletonVariant;
+  skeletonRows?: number;
   children: (data: T) => ReactNode;
 }) {
   const offline = query.fetchStatus === "paused";
   const denied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
   const data = denied ? undefined : query.data;
-  if (query.isPending && !offline) return <Skeleton label={"正在加载" + label + "…"} rows={2} />;
+  if (query.isPending && !offline) {
+    return <Skeleton label={"正在加载" + label + "…"} rows={skeletonRows} variant={skeletonVariant} />;
+  }
 
   return <>
     {offline && <p className="muted" role="status">
