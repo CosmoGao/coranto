@@ -1,7 +1,7 @@
 import * as Popover from "@radix-ui/react-popover";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ChevronDown, Inbox, Search } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { ChevronDown, Inbox, Search, SlidersHorizontal } from "lucide-react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { errorMessage } from "../../api/client";
@@ -15,6 +15,7 @@ import { ReportPagination, ReportReadError } from "./ReportControls";
 
 const DATES = [
   { value: "all", label: "不限日期" },
+  { value: "24h", label: "近 24 小时" },
   { value: "today", label: "今天" },
   { value: "week", label: "最近 7 天" },
   { value: "month", label: "最近 30 天" },
@@ -55,12 +56,22 @@ const DEFAULTS = {
   basket: "all",
 };
 
+type FilterDraft = typeof DEFAULTS;
+
 function BoolSelection(value: string) {
   return value === "any" || value === "all" ? undefined : value === "true";
 }
 
 function selectDate(preset: string, start: string, end: string) {
   if (preset === "all") return {};
+  if (preset === "24h") {
+    const now = new Date();
+    const first = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    return {
+      date_from: first.toISOString(),
+      date_to: now.toISOString(),
+    };
+  }
   const first = preset === "custom" && start ? new Date(start + "T00:00:00") : new Date();
   const last = preset === "custom" && end ? new Date(end + "T00:00:00") : new Date();
   if (preset === "week") first.setDate(first.getDate() - 6);
@@ -71,6 +82,39 @@ function selectDate(preset: string, start: string, end: string) {
     date_from: preset !== "custom" || start ? first.toISOString() : undefined,
     date_to: preset !== "custom" || end ? last.toISOString().replace(/\.999Z$/, ".999999Z") : undefined,
   };
+}
+
+function toArticleFilters(state: FilterDraft): ArticleFilters {
+  return {
+    q: state.q.trim() || undefined,
+    source_id: state.sources.length ? state.sources : undefined,
+    tag_ids: state.tags.length ? state.tags : undefined,
+    tag_mode: state.tags.length ? state.mode : undefined,
+    exclude_tag_ids: state.exclude.length ? state.exclude : undefined,
+    date_field: state.preset === "all" ? undefined : state.dateField,
+    ...selectDate(state.preset, state.start, state.end),
+    is_read: BoolSelection(state.read),
+    is_starred: BoolSelection(state.starred),
+    min_importance: state.minimum === "all" ? undefined : Number(state.minimum),
+    in_basket: BoolSelection(state.basket),
+  };
+}
+
+export function countAdvancedFilters(filters: ArticleFilters): number {
+  let count = 0;
+  if (Array.isArray(filters.source_id) ? filters.source_id.length > 0 : Boolean(filters.source_id)) count += 1;
+  const hasTags = Array.isArray(filters.tag_ids) ? filters.tag_ids.length > 0 : Boolean(filters.tag_ids);
+  if (hasTags) count += 1;
+  if (hasTags && filters.tag_mode === "and") count += 1;
+  if (filters.exclude_tag_ids && filters.exclude_tag_ids.length > 0) count += 1;
+  const hasDate = Boolean(filters.date_from || filters.date_to);
+  if (hasDate) count += 1;
+  if (hasDate && filters.date_field && filters.date_field !== "published_at") count += 1;
+  if (filters.is_read !== undefined && filters.is_read !== "") count += 1;
+  if (filters.is_starred !== undefined && filters.is_starred !== "") count += 1;
+  if (filters.min_importance !== undefined) count += 1;
+  if (filters.in_basket !== undefined) count += 1;
+  return count;
 }
 
 export function MultiSelect({ label, options, selected, change, loading, error, retry }: {
@@ -110,11 +154,15 @@ export function ArticleSelection({ user, filters, setFilters }: {
 }) {
   const basket = useBasket();
   const [draft, setDraft] = useState(DEFAULTS);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [dateError, setDateError] = useState("");
   const [checked, setChecked] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [sort, setSort] = useState<ArticleSort>("published_desc");
+  const searchId = useId();
+  const advancedPanelId = useId();
+  const endDateRef = useRef<HTMLInputElement>(null);
   const tags = useQuery(tagQuery(user.id));
   const sources = useQuery(readerSourcesQuery(user.id));
   const results = useQuery({ ...listQuery(user, filters, sort, page, size), placeholderData: keepPreviousData });
@@ -128,35 +176,33 @@ export function ArticleSelection({ user, filters, setFilters }: {
   const selectedIds = eligible.filter((id) => checked.includes(id));
   const changing = results.isPlaceholderData || basket.change.isPending;
   const filtered = Object.values(filters).some((value) => value !== undefined && value !== "");
+  const activeAdvancedCount = countAdvancedFilters(filters);
 
-  function setField<K extends keyof typeof DEFAULTS>(name: K, value: (typeof DEFAULTS)[K]) {
+  function setField<K extends keyof FilterDraft>(name: K, value: FilterDraft[K]) {
     setDraft((current) => ({ ...current, [name]: value }));
   }
   function pageTo(value: number) {
     setPage(value);
     setChecked([]);
   }
-  function apply(event: FormEvent) {
-    event.preventDefault();
-    if (draft.preset === "custom" && draft.start && draft.end && draft.start > draft.end) {
+  function applyDraft(nextDraft: FilterDraft) {
+    if (nextDraft.preset === "custom" && nextDraft.start && nextDraft.end && nextDraft.start > nextDraft.end) {
+      setAdvancedOpen(true);
       setDateError("开始日期须早于或等于结束日期。");
+      requestAnimationFrame(() => endDateRef.current?.focus());
       return;
     }
     setDateError("");
-    setFilters({
-      q: draft.q.trim() || undefined,
-      source_id: draft.sources.length ? draft.sources : undefined,
-      tag_ids: draft.tags.length ? draft.tags : undefined,
-      tag_mode: draft.tags.length ? draft.mode : undefined,
-      exclude_tag_ids: draft.exclude.length ? draft.exclude : undefined,
-      date_field: draft.preset === "all" ? undefined : draft.dateField,
-      ...selectDate(draft.preset, draft.start, draft.end),
-      is_read: BoolSelection(draft.read),
-      is_starred: BoolSelection(draft.starred),
-      min_importance: draft.minimum === "all" ? undefined : Number(draft.minimum),
-      in_basket: BoolSelection(draft.basket),
-    });
+    setDraft(nextDraft);
+    setFilters(toArticleFilters(nextDraft));
     pageTo(1);
+  }
+  function apply(event: FormEvent) {
+    event.preventDefault();
+    applyDraft(draft);
+  }
+  function toggleQuick(patch: Partial<FilterDraft>) {
+    applyDraft({ ...draft, ...patch });
   }
   function reset() {
     setDraft(DEFAULTS);
@@ -169,42 +215,79 @@ export function ArticleSelection({ user, filters, setFilters }: {
   return <Card className="report-block" aria-labelledby="report-selection-title">
     <h2 id="report-selection-title">筛选文章</h2>
     <form className="report-filters" role="search" aria-label="报告文章筛选" onSubmit={apply}>
-      <div className="report-filter-grid">
-        <div className="report-filter-wide"><Field label="关键词">{(field) =>
-          <Input {...field} value={draft.q} maxLength={255} onChange={(event) => setField("q", event.target.value)}
-            placeholder="搜索标题、译文、摘要或正文" />
-        }</Field></div>
-        <MultiSelect label="信息源" options={sourceChoices} selected={draft.sources} change={(value) => setField("sources", value)}
-          loading={sources.isPending} error={sources.error} retry={() => void sources.refetch()} />
-        <MultiSelect label="包含标签" options={tagChoices} selected={draft.tags} change={(value) => setField("tags", value)}
-          loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()} />
-        <Field label="标签组合方式">{(field) => <Select {...field} value={draft.mode}
-          options={[{ value: "or", label: "满足任一标签（OR）" }, { value: "and", label: "满足全部标签（AND）" }]}
-          onValueChange={(value) => setField("mode", value as typeof draft.mode)} />}</Field>
-        <MultiSelect label="排除标签" options={tagChoices} selected={draft.exclude} change={(value) => setField("exclude", value)}
-          loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()} />
-        <Field label="日期范围">{(field) => <Select {...field} value={draft.preset} options={DATES}
-          onValueChange={(value) => { setField("preset", value); setDateError(""); }} />}</Field>
-        <Field label="日期字段">{(field) => <Select {...field} value={draft.dateField} options={DATE_FIELDS}
-          onValueChange={(value) => setField("dateField", value as typeof draft.dateField)} />}</Field>
-        {draft.preset === "custom" && <>
-          <Field label="开始日期">{(field) => <Input {...field} type="date" value={draft.start} max="9999-12-31"
-            onChange={(event) => { setField("start", event.target.value); setDateError(""); }} />}</Field>
-          <Field label="结束日期" error={dateError}>{(field) => <Input {...field} type="date" value={draft.end} max="9999-12-31"
-            onChange={(event) => { setField("end", event.target.value); setDateError(""); }} />}</Field>
-        </>}
-        <Field label="阅读状态">{(field) => <Select {...field} value={draft.read} options={STATES}
-          onValueChange={(value) => setField("read", value)} />}</Field>
-        <Field label="收藏状态">{(field) => <Select {...field} value={draft.starred} options={STARRED}
-          onValueChange={(value) => setField("starred", value)} />}</Field>
-        <Field label="最低重要度">{(field) => <Select {...field} value={draft.minimum} options={IMPORTANCE}
-          onValueChange={(value) => setField("minimum", value)} />}</Field>
-        <Field label="选材状态">{(field) => <Select {...field} value={draft.basket} options={BASKET_FILTERS}
-          onValueChange={(value) => setField("basket", value)} />}</Field>
+      <div className="report-search-row">
+        <label htmlFor={searchId} className="visually-hidden">关键词</label>
+        <Input id={searchId} value={draft.q} maxLength={255} onChange={(event) => setField("q", event.target.value)}
+          placeholder="搜索标题、译文、摘要或正文" />
+        <Button type="submit" variant="secondary"><Search aria-hidden="true" />搜索</Button>
       </div>
-      <div className="report-actions">
-        <Button type="submit" variant="secondary"><Search aria-hidden="true" />应用筛选</Button>
-        <Button variant="ghost" onClick={reset}>重置筛选</Button>
+      <div className="report-quick-filters" role="group" aria-label="快捷筛选">
+        <Button type="button" variant="secondary" size="compact" className="report-filter-chip"
+          aria-pressed={draft.preset === "24h"}
+          onClick={() => toggleQuick({ preset: draft.preset === "24h" ? "all" : "24h" })}>
+          近 24 小时
+        </Button>
+        <Button type="button" variant="secondary" size="compact" className="report-filter-chip"
+          aria-pressed={draft.preset === "week"}
+          onClick={() => toggleQuick({ preset: draft.preset === "week" ? "all" : "week" })}>
+          最近 7 天
+        </Button>
+        <Button type="button" variant="secondary" size="compact" className="report-filter-chip"
+          aria-pressed={draft.minimum === "4"}
+          onClick={() => toggleQuick({ minimum: draft.minimum === "4" ? "all" : "4" })}>
+          高重要度 ≥4
+        </Button>
+        <Button type="button" variant="secondary" size="compact" className="report-filter-chip"
+          aria-pressed={draft.read === "false"}
+          onClick={() => toggleQuick({ read: draft.read === "false" ? "any" : "false" })}>
+          仅未读
+        </Button>
+        <Button type="button" variant="secondary" size="compact" className="report-advanced-toggle"
+          data-has-filters={activeAdvancedCount > 0 || undefined}
+          aria-expanded={advancedOpen} aria-controls={advancedPanelId}
+          onClick={() => setAdvancedOpen((open) => !open)}>
+          <SlidersHorizontal aria-hidden="true" />
+          {activeAdvancedCount > 0 ? <>高级筛选 <span className="number">({activeAdvancedCount})</span></> : "高级筛选"}
+          <ChevronDown aria-hidden="true" className={`report-chevron${advancedOpen ? " report-chevron-open" : ""}`} />
+        </Button>
+        {filtered && !advancedOpen && <Button type="button" variant="ghost" size="compact" onClick={reset}>重置筛选</Button>}
+      </div>
+      <div id={advancedPanelId} className="report-advanced-panel" hidden={!advancedOpen}>
+        {advancedOpen && <>
+          <div className="report-filter-grid">
+            <MultiSelect label="信息源" options={sourceChoices} selected={draft.sources} change={(value) => setField("sources", value)}
+              loading={sources.isPending} error={sources.error} retry={() => void sources.refetch()} />
+            <MultiSelect label="包含标签" options={tagChoices} selected={draft.tags} change={(value) => setField("tags", value)}
+              loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()} />
+            <Field label="标签组合方式">{(field) => <Select {...field} value={draft.mode}
+              options={[{ value: "or", label: "满足任一标签（OR）" }, { value: "and", label: "满足全部标签（AND）" }]}
+              onValueChange={(value) => setField("mode", value as typeof draft.mode)} />}</Field>
+            <MultiSelect label="排除标签" options={tagChoices} selected={draft.exclude} change={(value) => setField("exclude", value)}
+              loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()} />
+            <Field label="日期范围">{(field) => <Select {...field} value={draft.preset} options={DATES}
+              onValueChange={(value) => { setField("preset", value); setDateError(""); }} />}</Field>
+            <Field label="日期字段">{(field) => <Select {...field} value={draft.dateField} options={DATE_FIELDS}
+              onValueChange={(value) => setField("dateField", value as typeof draft.dateField)} />}</Field>
+            {draft.preset === "custom" && <>
+              <Field label="开始日期">{(field) => <Input {...field} type="date" value={draft.start} max="9999-12-31"
+                onChange={(event) => { setField("start", event.target.value); setDateError(""); }} />}</Field>
+              <Field label="结束日期" error={dateError}>{(field) => <Input {...field} ref={endDateRef} type="date" value={draft.end} max="9999-12-31"
+                onChange={(event) => { setField("end", event.target.value); setDateError(""); }} />}</Field>
+            </>}
+            <Field label="阅读状态">{(field) => <Select {...field} value={draft.read} options={STATES}
+              onValueChange={(value) => setField("read", value)} />}</Field>
+            <Field label="收藏状态">{(field) => <Select {...field} value={draft.starred} options={STARRED}
+              onValueChange={(value) => setField("starred", value)} />}</Field>
+            <Field label="最低重要度">{(field) => <Select {...field} value={draft.minimum} options={IMPORTANCE}
+              onValueChange={(value) => setField("minimum", value)} />}</Field>
+            <Field label="选材状态">{(field) => <Select {...field} value={draft.basket} options={BASKET_FILTERS}
+              onValueChange={(value) => setField("basket", value)} />}</Field>
+          </div>
+          <div className="report-actions">
+            <Button type="submit" variant="secondary"><Search aria-hidden="true" />应用筛选</Button>
+            <Button type="button" variant="ghost" onClick={reset}>重置筛选</Button>
+          </div>
+        </>}
       </div>
     </form>
     <div className="report-toolbar">
@@ -234,12 +317,12 @@ export function ArticleSelection({ user, filters, setFilters }: {
               checked={included || checked.includes(article.id)} disabled={changing || included || !basket.query.data}
               onCheckedChange={(include) => setChecked((previous) => include
                 ? [...previous, article.id] : previous.filter((id) => id !== article.id))} />
-            <div>
-              <Link to={"/reader?article=" + article.id}>{title}</Link>
-              <p className="muted">{article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}</p>
-              {article.one_liner && <p>{article.one_liner}</p>}
-              {(included || article.tags.length > 0) && <div className="report-actions">
-                {included && <Badge>已加入选材篮</Badge>}
+            <div className="report-result-body">
+              <Link className="report-result-title" to={"/reader?article=" + article.id}>{title}</Link>
+              <p className="muted report-result-meta">{article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}</p>
+              {article.one_liner && <p className="report-result-summary">{article.one_liner}</p>}
+              {(included || article.tags.length > 0) && <div className="report-actions report-result-badges">
+                {included && <Badge tone="info">已加入选材篮</Badge>}
                 {article.tags.map((tag) => <Badge key={tag.id}>{tag.name}</Badge>)}
               </div>}
             </div>

@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { chromium, expect, test, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { FIXTURE_SOURCE, FIXTURE_USER, SOURCE_ID, TIME } from "./fixtures/drift";
 
 const LOGIN = "fixture-reports";
 const PASSWORD = "fixture-reports-password";
@@ -13,10 +14,6 @@ const MODES = ["light", "dark"] as const;
 const modelControls = process.env.CORANTO_REPORT_MODEL_URL;
 
 test.use({ actionTimeout: 10_000, navigationTimeout: 20_000 });
-
-test.beforeEach(() => {
-  test.skip(process.env.CORANTO_REPORT_FIXTURES !== "1", "需独立验收实例与报告模拟模型");
-});
 
 async function login(page: Page, destination: string, account = LOGIN) {
   await page.goto(destination);
@@ -155,6 +152,11 @@ async function zoomChecks(page: Page, base: string, reportPath: string, info: Te
   }
 }
 
+test.describe("完整报告后端验收", () => {
+  test.beforeEach(() => {
+    test.skip(process.env.CORANTO_REPORT_FIXTURES !== "1", "需独立验收实例与报告模拟模型");
+  });
+
 test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用核验与下载", async ({ page, baseURL }, info) => {
   await login(page, "/reader");
   await expect(page.getByRole("heading", { name: "阅读器", exact: true })).toBeVisible();
@@ -196,6 +198,16 @@ test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用�
   await page.reload();
   await expect(basketButton(page)).toHaveAccessibleName("报告选材篮 2 篇");
 
+  const advancedToggle = page.getByRole("button", { name: /^高级筛选/ });
+  await expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+  const initialFirst = results(page).getByRole("listitem").first();
+  await expect(initialFirst).toBeVisible();
+  const initialBox = await initialFirst.boundingBox();
+  expect(initialBox).not.toBeNull();
+  expect(initialBox!.y).toBeLessThan(900);
+
+  await advancedToggle.click();
+  await expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("textbox", { name: "关键词" }).fill(THIRD);
   await labelOptions(page, "信息源", ["海岸观测台"]);
   await labelOptions(page, "包含标签", ["观测", "数据公开"]);
@@ -206,6 +218,9 @@ test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用�
   await page.getByRole("textbox", { name: "关键词" }).press("Enter");
   await expect(results(page).getByRole("link", { name: THIRD, exact: true })).toBeVisible();
   await expect(results(page).getByRole("listitem")).toHaveCount(1);
+  await advancedToggle.click();
+  await expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(advancedToggle).toHaveText(/高级筛选\s*\(6\)/);
   const selection = results(page).getByRole("checkbox", { name: "选择 " + THIRD });
   await selection.focus();
   await page.keyboard.press("Space");
@@ -231,7 +246,29 @@ test("阅读器和大屏跨筛选选材，浏览器流式生成、键盘引用�
   await output.getByRole("link", { name: "查看报告详情" }).click();
   await expect(page.getByRole("heading", { name: TITLE, exact: true })).toBeVisible();
   const reportPath = new URL(page.url()).pathname;
+  const detailsToggle = page.getByRole("button", { name: "生成详情", exact: true });
+  await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#report-generation-details")).toBeHidden();
+  const readingBox = await page.locator(".report-reading").boundingBox();
+  const referencesBox = await page.locator(".report-references-card").boundingBox();
+  expect(readingBox).not.toBeNull();
+  expect(referencesBox).not.toBeNull();
+  expect(readingBox!.y).toBeLessThan(referencesBox!.y);
+  await detailsToggle.click();
+  await expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#report-generation-details")).toBeVisible();
+  await detailsToggle.click();
+  await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+
   const citation = page.getByRole("button", { name: "查看引用 [1]", exact: true });
+  const citationMetrics = await citation.evaluate((el) => ({
+    width: el.getBoundingClientRect().width,
+    fontSize: getComputedStyle(el).fontSize,
+    verticalAlign: getComputedStyle(el).verticalAlign,
+  }));
+  expect(citationMetrics.fontSize).toBe("11px");
+  expect(citationMetrics.verticalAlign).toBe("super");
+  expect(citationMetrics.width).toBeLessThan(32);
   await citation.focus();
   await page.keyboard.press("Enter");
   const popover = page.getByRole("dialog", { name: "引用 [1]", exact: true });
@@ -317,7 +354,7 @@ test("个人模板复制、编辑、删除，空态、加载和筛选失败重�
   await setTheme(page, "dark");
   await screenshot(page, info, "workbench-dark-empty");
   await page.getByRole("textbox", { name: "关键词" }).fill("虚构未命中文章");
-  await page.getByRole("button", { name: "应用筛选", exact: true }).click();
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(page.getByRole("heading", { name: "没有匹配的文章" })).toBeVisible();
 
   let release!: () => void;
@@ -538,3 +575,554 @@ for (const ending of ["失败", "取消"] as const) {
     });
   }
 }
+});
+
+test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍验收", () => {
+  const REPORT_COMPLETED_ID = "019abc90-0000-7000-8000-000000000001";
+  const REPORT_FAILED_ID = "019abc90-0000-7000-8000-000000000002";
+  const REPORT_SHORT_ID = "019abc90-0000-7000-8000-000000000003";
+  const REPORT_STREAMING_ID = "019abc90-0000-7000-8000-000000000004";
+  const ART_1 = "019abc80-0000-7000-8000-000000000001";
+  const ART_2 = "019abc80-0000-7000-8000-000000000002";
+  const ART_3 = "019abc80-0000-7000-8000-000000000003";
+  const TAG_OBS = "019abc70-0000-7000-8000-000000000001";
+  const TAG_DATA = "019abc70-0000-7000-8000-000000000002";
+
+  async function mockReportsEditorial(page: Page) {
+    const articles = [
+      {
+        id: ART_1,
+        source_id: SOURCE_ID,
+        source_title: FIXTURE_SOURCE.title,
+        title: "North Harbor Tide Telemetry Released",
+        title_translated: FIRST,
+        one_liner: "观测台公开了近 24 小时潮位与航道调度原始记录，可供港湾评估交叉核验。",
+        importance_score: 5,
+        published_at: TIME,
+        fetched_at: TIME,
+        tags: [{ id: TAG_OBS, name: "观测", origin: "ai" }, { id: TAG_DATA, name: "数据公开", origin: "manual" }],
+        state: { is_read: false, is_starred: true, read_at: null, starred_at: TIME, note: null },
+      },
+      {
+        id: ART_2,
+        source_id: SOURCE_ID,
+        source_title: FIXTURE_SOURCE.title,
+        title: SECOND,
+        title_translated: null,
+        one_liner: "城西干线夜间班次加密至每 15 分钟一班，覆盖港口港区夜班通勤。",
+        importance_score: 4,
+        published_at: TIME,
+        fetched_at: TIME,
+        tags: [{ id: TAG_OBS, name: "观测", origin: "manual" }],
+        state: { is_read: false, is_starred: false, read_at: null, starred_at: null, note: null },
+      },
+      {
+        id: ART_3,
+        source_id: SOURCE_ID,
+        source_title: FIXTURE_SOURCE.title,
+        title: THIRD,
+        title_translated: null,
+        one_liner: "常规周度抽检样本已完成复核，关键指标与上月持平。",
+        importance_score: 2,
+        published_at: TIME,
+        fetched_at: TIME,
+        tags: [{ id: TAG_DATA, name: "数据公开", origin: "ai" }],
+        state: { is_read: true, is_starred: false, read_at: TIME, starred_at: null, note: null },
+      },
+    ];
+
+    let basketIds = [ART_1, ART_2];
+    const basketPayload = () => ({
+      limit: 100,
+      items: basketIds
+        .map((id) => articles.find((item) => item.id === id))
+        .filter((item): item is (typeof articles)[number] => Boolean(item))
+        .map((article, index) => ({ id: "basket-" + index + "-" + article.id, article, added_at: TIME })),
+    });
+
+    const completedReport = {
+      id: REPORT_COMPLETED_ID,
+      title: TITLE,
+      template_id: "tpl-daily",
+      template_name: "每日情报早报",
+      template_snapshot: {
+        name: "每日情报早报",
+        description: "聚焦关键趋势与可核验引用。",
+        system_prompt: "system",
+        user_prompt_template: "user",
+        output_structure_hint: "## 核心进展\n### 分项核验",
+        default_language: "zh-CN",
+        model_tier: "reasoning",
+      },
+      status: "completed",
+      generation_attempt: 1,
+      synthesis_strategy: "direct",
+      article_count: 3,
+      created_at: TIME,
+      completed_at: TIME,
+      trigger_mode: "scheduled",
+      extra_instructions: "聚焦港湾潮位与夜班交通联动影响。",
+      filter_snapshot: {},
+      content_markdown: [
+        "## 核心进展",
+        "",
+        "北岸观测台今日公开的潮位遥测数据证实低潮窗口较预测提前 18 分钟[1]，同期城西交通夜班加密计划已在港区外围生效[2]。",
+        "",
+        "### 联动风险核验",
+        "",
+        "综合历史样本回溯可见，高重要度监测指标未出现连续偏移[3]，后续可按既有调度表持续跟踪。",
+      ].join("\n"),
+      citations: {
+        "1": {
+          article_id: ART_1,
+          title: "North Harbor Tide Telemetry Released",
+          title_translated: FIRST,
+          source_name: FIXTURE_SOURCE.title,
+          original_url: "https://observatory.example.test/tide",
+          published_at: TIME,
+          one_liner: "观测台公开了近 24 小时潮位与航道调度原始记录。",
+          key_points: ["低潮窗口提前 18 分钟"],
+        },
+        "2": {
+          article_id: ART_2,
+          title: SECOND,
+          title_translated: null,
+          source_name: FIXTURE_SOURCE.title,
+          original_url: "https://observatory.example.test/transit",
+          published_at: TIME,
+          one_liner: "城西干线夜间班次加密覆盖港区夜班通勤。",
+          key_points: [],
+        },
+        "3": {
+          article_id: null,
+          title: "历史海湾快照样本归档",
+          title_translated: null,
+          source_name: FIXTURE_SOURCE.title,
+          original_url: "https://observatory.example.test/snapshot",
+          published_at: TIME,
+          one_liner: "原始条目已清理，当前保留生成时的选材快照。",
+          key_points: ["连续三周基线稳定", "未触发次级告警"],
+        },
+      },
+      model_used: "gpt-5-editorial",
+      prompt_tokens: 4820,
+      completion_tokens: 1290,
+      invalid_citations_stripped: 1,
+      error_code: null,
+      error_message: null,
+    };
+
+    const failedReport = {
+      ...completedReport,
+      id: REPORT_FAILED_ID,
+      title: "失败诊断演练报告",
+      status: "failed",
+      content_markdown: "",
+      invalid_citations_stripped: 0,
+      error_code: "LLM_TIMEOUT",
+      error_message: "上游综合模型响应超时，可核对生成详情后重试。",
+    };
+
+    const shortReport = {
+      ...completedReport,
+      id: REPORT_SHORT_ID,
+      title: "简短报告测试",
+      article_count: 1,
+      content_markdown: "## 简讯\n\n短句测试[1]。",
+      citations: { "1": completedReport.citations["1"] },
+      invalid_citations_stripped: 0,
+    };
+
+    const streamingReport = {
+      ...completedReport,
+      id: REPORT_STREAMING_ID,
+      title: "流式生成中报告",
+      status: "streaming",
+      synthesis_strategy: "map_reduce",
+      article_count: 1,
+      content_markdown: "",
+      citations: { "1": completedReport.citations["1"] },
+      invalid_citations_stripped: 0,
+    };
+
+    await page.route("**/api/v1/**", async (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname.replace(/^\/api\/v1/, "");
+      const method = route.request().method();
+
+      if (path === "/auth/me") return route.fulfill({ json: FIXTURE_USER });
+      if (path === "/auth/setup-status") return route.fulfill({ json: { initialized: true } });
+      if (path === "/version") return route.fulfill({ json: { version: "0.7.0", commit: "editorial" } });
+      if (path === "/processing-queue/summary") {
+        return route.fulfill({
+          json: {
+            active_count: 0, pending_count: 0, processing_count: 0, waiting_slot_count: 0,
+            waiting_cooldown_count: 0, failed_count: 0, oldest_waiting_seconds: null,
+            by_task_type: { enrich: { active: 0, failed: 0 }, translate: { active: 0, failed: 0 }, embed: { active: 0, failed: 0 } },
+          },
+        });
+      }
+      if (path === "/tags") {
+        return route.fulfill({
+          json: [
+            { id: TAG_OBS, parent_id: null, name: "观测", slug: "obs", color_token: null, sort_order: 1, article_count: 2 },
+            { id: TAG_DATA, parent_id: null, name: "数据公开", slug: "data", color_token: null, sort_order: 2, article_count: 2 },
+          ],
+        });
+      }
+      if (path === "/sources") {
+        return route.fulfill({ json: { items: [FIXTURE_SOURCE], total: 1, page: 1, page_size: 100, has_next: false } });
+      }
+      if (path === "/basket" && method === "GET") return route.fulfill({ json: basketPayload() });
+      if (path.startsWith("/basket/items/") && method === "DELETE") {
+        const removeId = path.slice("/basket/items/".length);
+        basketIds = basketIds.filter((id) => id !== removeId);
+        return route.fulfill({ json: basketPayload() });
+      }
+      if (path === "/basket/items/batch" && method === "POST") {
+        const body = route.request().postDataJSON() as { article_ids?: string[] };
+        for (const id of body.article_ids ?? []) {
+          if (!basketIds.includes(id)) basketIds.push(id);
+        }
+        return route.fulfill({ json: basketPayload() });
+      }
+      if (path === "/articles") {
+        const q = url.searchParams.get("q")?.trim();
+        const isRead = url.searchParams.get("is_read");
+        const minImportance = url.searchParams.get("min_importance");
+        const filteredItems = articles.filter((item) => {
+          if (q && ![item.title, item.title_translated ?? "", item.one_liner ?? ""].some((text) => text.includes(q))) return false;
+          if (isRead === "false" && item.state.is_read) return false;
+          if (isRead === "true" && !item.state.is_read) return false;
+          if (minImportance && (item.importance_score ?? 0) < Number(minImportance)) return false;
+          return true;
+        });
+        return route.fulfill({
+          json: { items: filteredItems, total: filteredItems.length, page: 1, page_size: 20, has_next: false },
+        });
+      }
+      if (path === "/report-templates") {
+        return route.fulfill({
+          json: [{
+            id: "tpl-daily",
+            is_system: true,
+            slug: "daily-brief",
+            visibility: "system",
+            owner_user_id: null,
+            owner_display_name: null,
+            can_edit: false,
+            forked_from_id: null,
+            ...completedReport.template_snapshot,
+          }],
+        });
+      }
+      if (path === "/reports") {
+        return route.fulfill({
+          json: { items: [completedReport, failedReport], total: 2, page: 1, page_size: 20, has_next: false },
+        });
+      }
+      if (path === "/reports/" + REPORT_COMPLETED_ID) return route.fulfill({ json: completedReport });
+      if (path === "/reports/" + REPORT_FAILED_ID) return route.fulfill({ json: failedReport });
+      if (path === "/reports/" + REPORT_SHORT_ID) return route.fulfill({ json: shortReport });
+      if (path === "/reports/" + REPORT_STREAMING_ID) return route.fulfill({ json: streamingReport });
+      if (path === `/reports/${REPORT_STREAMING_ID}/stream`) {
+        const meta = JSON.stringify({
+          report_id: REPORT_STREAMING_ID,
+          generation_attempt: 1,
+          status: "streaming",
+          article_count: 1,
+          synthesis_strategy: "map_reduce",
+          citations: streamingReport.citations,
+        });
+        const delta = JSON.stringify({ text: "## 实时生成段\n\n短句流式输出[1]。" });
+        return route.fulfill({
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+          },
+          body: `event: meta\ndata: ${meta}\n\nevent: delta\ndata: ${delta}\n\n`,
+        });
+      }
+      if (path === `/reports/${REPORT_SHORT_ID}/deliveries`) {
+        return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20, has_next: false } });
+      }
+      if (path === `/reports/${REPORT_COMPLETED_ID}/deliveries`) {
+        return route.fulfill({
+          json: {
+            items: [{
+              id: "del-1",
+              report_id: REPORT_COMPLETED_ID,
+              channel_id: "ch-1",
+              channel_name_snapshot: "港湾值班邮件",
+              channel_type: "email_smtp",
+              status: "succeeded",
+              attempt: 1,
+              max_attempts: 3,
+              error_summary: null,
+              next_retry_at: null,
+              sent_at: TIME,
+              created_at: TIME,
+            }],
+            total: 1, page: 1, page_size: 20, has_next: false,
+          },
+        });
+      }
+      if (path === "/report-schedules") return route.fulfill({ json: [] });
+      if (path === "/notification-channels") return route.fulfill({ json: [] });
+      return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "未模拟路径：" + path } } });
+    });
+  }
+
+  test("工作台统一 Tabs、分层筛选计数、选材摘要条与报告详情出版物排版", async ({ page }, info) => {
+    await mockReportsEditorial(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/reports");
+
+    // 1. 统一 Tabs 原语 + 手动键盘导航 + ?tab= 同步
+    await expect(page.locator(".tabs-list")).toBeVisible();
+    await expect(page.locator(".tabs-trigger")).toHaveCount(5);
+    await tab(page, "筛选与生成").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(tab(page, "提示词模板")).toBeFocused();
+    await expect(tab(page, "筛选与生成")).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/tab=templates/);
+    await tab(page, "筛选与生成").click();
+    await expect(page).toHaveURL(/\/reports$/);
+
+    // 2. 1440x900 默认收起高级筛选，左栏首屏立即可见文章列表
+    const advancedToggle = page.getByRole("button", { name: /^高级筛选/ });
+    await expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+    const firstRow = results(page).getByRole("listitem").first();
+    await expect(firstRow).toBeVisible();
+    const firstBox = await firstRow.boundingBox();
+    expect(firstBox).not.toBeNull();
+    expect(firstBox!.y + firstBox!.height).toBeLessThan(900);
+
+    // 选中态保留 4 层清晰层次（非全文染蓝）+ 左侧 3px 指示条
+    const selectedStyle = await firstRow.evaluate((row) => {
+      const style = getComputedStyle(row);
+      const before = getComputedStyle(row, "::before");
+      const title = getComputedStyle(row.querySelector("a")!);
+      const meta = getComputedStyle(row.querySelector(".muted")!);
+      return {
+        bg: style.backgroundColor,
+        beforeWidth: before.width,
+        titleColor: title.color,
+        metaColor: meta.color,
+      };
+    });
+    expect(selectedStyle.beforeWidth).toBe("3px");
+    expect(selectedStyle.titleColor).not.toBe(selectedStyle.metaColor);
+
+    // 3. 快捷筛选具备 group 语义，芯片即时生效 + 计数徽标 + 轻量重置
+    await expect(page.getByRole("group", { name: "快捷筛选", exact: true })).toBeVisible();
+    const highImp = page.getByRole("button", { name: "高重要度 ≥4", exact: true });
+    const unread = page.getByRole("button", { name: "仅未读", exact: true });
+    await highImp.click();
+    await expect(highImp).toHaveAttribute("aria-pressed", "true");
+    await expect(results(page).getByRole("listitem")).toHaveCount(2);
+    await unread.click();
+    await expect(unread).toHaveAttribute("aria-pressed", "true");
+    await expect(advancedToggle).toHaveText(/高级筛选\s*\(2\)/);
+    await expect(page.getByRole("button", { name: "重置筛选", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "重置筛选", exact: true }).click();
+    await expect(advancedToggle).toHaveText("高级筛选");
+    await expect(results(page).getByRole("listitem")).toHaveCount(3);
+
+    // 4. 展开高级筛选：完整 10 项高级控件 + 自定义日期顺序校验保持展开并聚焦结束日期
+    await advancedToggle.click();
+    await expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
+    await choose(page, "日期范围", "自定义日期");
+    await page.getByLabel("开始日期").fill("2026-12-12");
+    await page.getByLabel("结束日期").fill("2026-12-05");
+    await page.getByRole("button", { name: "应用筛选", exact: true }).click();
+    await expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByLabel("结束日期")).toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByText("开始日期须早于或等于结束日期。")).toBeVisible();
+    await expect(page.getByLabel("结束日期")).toBeFocused();
+    await page.getByRole("button", { name: "重置筛选", exact: true }).click();
+    await advancedToggle.click();
+    await expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+
+    // 5. 右侧选材摘要条替代原生 <details>，展开支持查看与移出
+    await expect(page.locator("#report-generator details")).toHaveCount(0);
+    await expect(page.locator(".report-basket-bar")).toContainText("选材篮 · 2 篇");
+    const basketToggle = page.getByRole("button", { name: "查看选材", exact: true });
+    await expect(basketToggle).toHaveAttribute("aria-expanded", "false");
+    await basketToggle.click();
+    await expect(page.getByRole("button", { name: "收起", exact: true })).toHaveAttribute("aria-expanded", "true");
+    await page.getByRole("button", { name: "移出选材篮 " + SECOND, exact: true }).click();
+    await expect(page.locator(".report-basket-bar")).toContainText("选材篮 · 1 篇");
+    await page.getByRole("button", { name: "收起", exact: true }).click();
+
+    // 6. 报告详情：居中出版物版心、正文置顶、单行副标、折叠生成详情、紧凑上标引用
+    await page.goto("/reports/" + REPORT_COMPLETED_ID);
+    await expect(page.getByRole("heading", { name: TITLE, exact: true })).toBeVisible();
+    await expect(page.locator(".report-byline")).toContainText("已完成");
+    await expect(page.locator(".report-byline")).toContainText("定时简报");
+    await expect(page.locator(".report-byline")).toContainText("每日情报早报");
+    await expect(page.locator(".report-byline")).toContainText("3 篇素材");
+
+    const detailsToggle = page.getByRole("button", { name: "生成详情", exact: true });
+    await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("#report-generation-details")).toBeHidden();
+
+    const detailGeometry = await page.evaluate(() => {
+      const pub = document.querySelector(".report-publication")!;
+      const body = document.querySelector(".report-reading .article-markdown")!;
+      const readingCard = document.querySelector(".report-reading")!;
+      const refsCard = document.querySelector(".report-references-card")!;
+      const deliveriesHeading = Array.from(document.querySelectorAll("h2")).find((node) => node.textContent === "推送历史")!;
+      const probe = document.createElement("span");
+      probe.textContent = "0";
+      probe.style.visibility = "hidden";
+      probe.style.position = "absolute";
+      body.appendChild(probe);
+      const chPx = probe.getBoundingClientRect().width;
+      probe.remove();
+      const pubRect = pub.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      return {
+        pubWidth: pubRect.width,
+        bodyWidth: bodyRect.width,
+        bodyCh: bodyRect.width / chPx,
+        readingTop: readingCard.getBoundingClientRect().top,
+        refsTop: refsCard.getBoundingClientRect().top,
+        deliveriesTop: deliveriesHeading.getBoundingClientRect().top,
+        bodyVisibleAboveFold: readingCard.getBoundingClientRect().top < 400,
+      };
+    });
+    expect(detailGeometry.readingTop).toBeLessThan(detailGeometry.refsTop);
+    expect(detailGeometry.refsTop).toBeLessThan(detailGeometry.deliveriesTop);
+    expect(detailGeometry.bodyVisibleAboveFold).toBe(true);
+    expect(detailGeometry.bodyCh).toBeGreaterThanOrEqual(68);
+    expect(detailGeometry.bodyCh).toBeLessThanOrEqual(72);
+
+    // 展开与收起「生成详情」
+    await detailsToggle.click();
+    await expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#report-generation-details")).toBeVisible();
+    await expect(page.locator("#report-generation-details")).toContainText("gpt-5-editorial");
+    await expect(page.locator("#report-generation-details")).toContainText("4,820 / 1,290");
+    await detailsToggle.click();
+    await expect(page.locator("#report-generation-details")).toBeHidden();
+
+    // 行内引用 [1] 紧凑上标微胶囊与键盘/弹窗回焦
+    const citation = page.getByRole("button", { name: "查看引用 [1]", exact: true });
+    const citationMetrics = await citation.evaluate((el) => ({
+      width: el.getBoundingClientRect().width,
+      height: el.getBoundingClientRect().height,
+      fontSize: getComputedStyle(el).fontSize,
+      verticalAlign: getComputedStyle(el).verticalAlign,
+    }));
+    expect(citationMetrics.fontSize).toBe("11px");
+    expect(citationMetrics.verticalAlign).toBe("super");
+    expect(citationMetrics.width).toBeLessThan(32);
+    expect(citationMetrics.height).toBeLessThan(20);
+    await citation.focus();
+    await page.keyboard.press("Enter");
+    const popover = page.getByRole("dialog", { name: "引用 [1]", exact: true });
+    await expect(popover.getByRole("link", { name: "跳转站内原文" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(citation).toBeFocused();
+
+    // 失败报告异常提示直接在报头下展示，不藏在「生成详情」内
+    await page.goto("/reports/" + REPORT_FAILED_ID);
+    await expect(page.getByRole("button", { name: "生成详情", exact: true })).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByText("上游综合模型响应超时，可核对生成详情后重试。")).toBeVisible();
+
+    // 6b. 短报告与流式预览正文宽度稳定落在 68ch–72ch，不塌缩居中漂移
+    const measureReadingLayout = async () => page.evaluate(() => {
+      const card = document.querySelector(".report-reading")!;
+      const body = document.querySelector(".report-reading .article-markdown")!;
+      const cardStyle = getComputedStyle(card);
+      const cardRect = card.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const innerLeft = cardRect.left + parseFloat(cardStyle.borderLeftWidth) + parseFloat(cardStyle.paddingLeft);
+      const probe = document.createElement("span");
+      probe.textContent = "0";
+      probe.style.visibility = "hidden";
+      probe.style.position = "absolute";
+      body.appendChild(probe);
+      const chPx = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        bodyCh: bodyRect.width / chPx,
+        leftOffset: bodyRect.left - innerLeft,
+      };
+    });
+
+    await page.goto("/reports/" + REPORT_SHORT_ID);
+    await expect(page.getByRole("heading", { name: "简短报告测试", exact: true })).toBeVisible();
+    const shortLayout = await measureReadingLayout();
+    expect(shortLayout.bodyCh).toBeGreaterThanOrEqual(68);
+    expect(shortLayout.bodyCh).toBeLessThanOrEqual(72);
+    expect(shortLayout.leftOffset).toBeLessThan(16);
+    await screenshot(page, info, "mock-short-report-light-1440");
+
+    await page.goto("/reports/" + REPORT_STREAMING_ID);
+    await expect(page.getByRole("heading", { name: "流式生成中报告", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "实时生成段", exact: true })).toBeVisible();
+    const streamingLayout = await measureReadingLayout();
+    expect(streamingLayout.bodyCh).toBeGreaterThanOrEqual(68);
+    expect(streamingLayout.bodyCh).toBeLessThanOrEqual(72);
+    expect(streamingLayout.leftOffset).toBeLessThan(16);
+    await screenshot(page, info, "mock-streaming-report-light-1440");
+
+    // 7. 五档视口 × 浅/深双主题布局、axe-core 零违规与截图留档
+    for (const [width, height] of VIEWPORTS) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/reports");
+      await expect(results(page)).toBeVisible();
+      await layout(page, false);
+      for (const mode of MODES) {
+        await setTheme(page, mode);
+        await axe(page);
+        if (width === 1440 || width === 390 || width === 320) {
+          await screenshot(page, info, `mock-workbench-${mode}-${width}`);
+        }
+      }
+      await page.goto("/reports/" + REPORT_COMPLETED_ID);
+      await expect(page.getByRole("heading", { name: TITLE, exact: true })).toBeVisible();
+      await layout(page, false);
+      if (width <= 767) {
+        const touchBox = await page.getByRole("button", { name: "查看引用 [1]", exact: true }).evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const after = getComputedStyle(el, "::after");
+          const top = parseFloat(after.top);
+          const bottom = parseFloat(after.bottom);
+          const left = parseFloat(after.left);
+          const right = parseFloat(after.right);
+          return {
+            visualWidth: rect.width,
+            visualHeight: rect.height,
+            hitWidth: rect.width - left - right,
+            hitHeight: rect.height - top - bottom,
+          };
+        });
+        expect(touchBox.visualWidth).toBeLessThan(32);
+        expect(touchBox.visualHeight).toBeLessThan(20);
+        expect(touchBox.hitWidth).toBeGreaterThanOrEqual(44);
+        expect(touchBox.hitHeight).toBeGreaterThanOrEqual(44);
+      }
+      for (const mode of MODES) {
+        await setTheme(page, mode);
+        await axe(page);
+        if (width === 1440 || width === 390 || width === 320) {
+          await screenshot(page, info, `mock-detail-${mode}-${width}`);
+        }
+      }
+    }
+
+    // forced-colors 高对比检查
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.goto("/reports");
+    await expect(results(page).getByRole("listitem").first()).toBeVisible();
+    await page.emulateMedia({ forcedColors: "none" });
+  });
+});
