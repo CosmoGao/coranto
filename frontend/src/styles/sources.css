@@ -254,13 +254,6 @@
 .article-preview summary:hover { background: var(--color-surface-hover); }
 .article-preview summary:active { background: var(--color-surface-active); }
 .article-preview p { padding: var(--space-2) var(--space-3) var(--space-3); }
-.admin-sections { display: grid; gap: var(--space-4); }
-.admin-tabs { display: flex; gap: var(--space-2); flex-wrap: wrap; border-bottom: 1px solid var(--color-border); }
-.admin-tabs [aria-selected="true"] {
-  color: var(--color-selected-fg);
-  background: var(--color-selected-bg);
-  font-weight: var(--font-weight-heading);
-}
 @media (max-width: 1150px) {
   .source-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .source-filters > :first-child { grid-column: 1 / -1; }

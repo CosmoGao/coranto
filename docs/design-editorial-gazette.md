@@ -85,7 +85,7 @@ python3 frontend/scripts/validate-brand-overrides.py
 
 - **规范基线校验（`validate.py`）**：对比度 `166/166` 通过；结构与一致性 `272/272` 通过；基线目录 `git diff` 零变更。
 - **项目覆盖校验（`validate-brand-overrides.py`）**：
-  - 结构与资产断言：`179/179` 通过（覆盖 `base.css` `@import` 顺序、`brand-overrides.css` 与 `project-brand.json` 1:1 匹配、4 份 SVG `viewBox`/无脚本/无外链、5 份 PNG 精确尺寸、`site.webmanifest` 及 `index.html` 与 `docker/nginx.conf` 内联脚本 CSP SHA-256 一致性）。
+  - 结构与资产断言：`183/183` 通过（覆盖 `base.css` `@import` 顺序、`brand-overrides.css` 与 `project-brand.json` 1:1 匹配、4 份 SVG `viewBox`/无脚本/无外链、5 份 PNG 精确尺寸、`site.webmanifest`、`index.html` 与 `docker/nginx.conf` 内联脚本 CSP SHA-256 一致性，以及 `location = /site.webmanifest` 显式声明 `application/manifest+json` 且不破坏 `server` 级 `add_header` 继承）。
   - WCAG 2.1 AA 对比度实算：`372/372` 通过。
   - 最小文字组合：`dark` `text-muted / surface-active` = **`4.6684:1`**（门槛 `≥4.5:1`）。
   - 最小 UI / 边界 / 焦点 / 图表组合：`light` `control-border / surface-active` = **`3.0799:1`**（门槛 `≥3.0:1`）。
@@ -147,4 +147,56 @@ docker run --rm coranto-web nginx -t
 | 浅色 / 深色 | `320×720` | `100%` | `/reader`、`/reports`、`/reports/:id`、`/wall` 及 `/sources`、`/tags`、`/settings`、`/admin`、`/login`（深色抽查） | 通过：`axe-core` 0 违规、320px 窄屏零横向溢出 |
 | 浅色 / 深色 | 桌面 `200%` / `400%` | 原生缩放 | 独立自包含 Mock 套件内**未验证** | 原生浏览器缩放由专项全栈用例（`frontend/tests/reader.browser.spec.ts`、`frontend/tests/wall.browser.spec.ts`）覆盖；本离线套件仅以 `320×720` 模拟等效窄屏重排 |
 
-> **二期范围说明**：未改次级页（`/sources`、`/tags`、`/settings`、`/admin`、`/login` 及抽屉交互）在一期仅完成 Editorial Gazette 新色板适配与零视觉/无障碍回归抽查；其深度排版统一、动效/骨架屏收口与冗余依赖清理归属后续二期迭代。
+## 6. 二期（`v0.7.1`）全站收口、工程底座规范与 `CHECKLIST.md` 终检证据矩阵
+
+Editorial Gazette 二期在保持 64 项浅/深语义令牌、4 项已批准覆盖条款、`docs/frontend-standard/` 只读基线及零后端/零数据库迁移的前提下，完成全站其余页面与核心抽屉的视觉与交互收口、公共底座升级及全站 10 条主路由终检。
+
+### 6.1 二期新增与升级工程底座规范
+
+| 能力模块 | 实现路径 | 关键约束与规范细节 |
+| --- | --- | --- |
+| **无 Tailwind 最小可审计 Reset** | `frontend/src/styles/base.css`、`frontend/package.json`、`frontend/vite.config.ts` | 彻底移除零使用的 `tailwindcss` 与 `@tailwindcss/vite`，保留 `@import "../../../docs/frontend-standard/tokens.css";` → `@import "./brand-overrides.css";` 顺序；以最小化显式规则覆盖 `box-sizing: border-box`、`h1–h6`/`p`/`dl`/`dd`/`fieldset`/`ul`/`ol` 边距与列表重置、表单控件字体继承、媒体块级防溢出、`table`/`hr`/`[hidden]` 保护及 `:focus-visible` 焦点环。三套旧 Tab 样式（`.source-tabs`、`.admin-tabs` / `.admin-sections`、`.settings-tabs`）在全仓彻底归零。 |
+| **公共 `ActionMenu` 操作菜单原语** | `frontend/src/components/ui/ActionMenu.tsx`、`frontend/src/styles/components.css` | 零新增外部 npm 依赖，基于 `@radix-ui/react-popover` 封装标准 WAI-ARIA `role="menu"` / `role="menuitem"` 操作菜单；支持 `ArrowDown` / `ArrowUp` / `Home` / `End` 循环移焦、禁选项跳过、`Enter` / `Space` 激活、`Escape` / `Tab` 退出、`<button>` 与 `<Link>` 双态、`tone="danger"` 与分隔线、Portal 碰撞防裁切（`collisionPadding={8}`）以及菜单触发二级弹窗/抽屉关闭后回焦至触发按钮；窄屏与粗指针设备菜单项保持 `≥44px` 触控高度。 |
+| **统一 120–180ms 微过渡动效** | `frontend/src/styles/components.css` | 复用 `--duration-fast`（`120ms`）与 `--duration-normal`（`180ms`），为全部 `Dialog`（`coranto-dialog-in` + `coranto-fade-in`）、`Drawer`（左/右 `coranto-drawer-in-*`）、`Popover` / `Select` / `ActionMenu` / `Tooltip`（`coranto-popover-in*`）提供一致克制的进场微过渡，并归并移除孤立的 `wall-slide-in` 动画；显式声明 `@media (prefers-reduced-motion: reduce)` 下所有弹层与骨架屏 `animation: none` 且交互控件 `transition-duration: 0ms`，零位移零闪烁。 |
+| **4 变体形态化骨架屏** | `frontend/src/components/ui/Surfaces.tsx`、`frontend/src/styles/components.css` | `Skeleton` 扩展为 `variant?: "list" \| "article" \| "cards" \| "table"`（默认 `"list"` 向后兼容），保留 `role="status"`、`aria-busy="true"` 与文字进度标签；非 reduced-motion 下仅使用既有中性表面令牌呈现柔和 `coranto-skeleton-pulse` 呼吸提示，reduced-motion 下保持静止，`forced-colors: active` 下以 `1px solid GrayText` 保持可见轮廓。 |
+| **二期页面与抽屉收口及结转修复** | `sources/`、`scraper/`、`admin/`、`tags/`、`settings/`、`queue/`、`reports/Basket.tsx`、`auth/AuthPage.tsx`、`docker/nginx.conf` | `/sources` 页顶收拢为唯一主按钮 + `AI 抓取器工作室` + `更多操作` 菜单，行内操作收拢为高频直达 + `⋯` 菜单，「最近采集」不折行；`/admin` 唯一 `<h1>系统管理</h1>` 置于 6 Tab 上方且 6 子面板标题统一降级为 `<h2>`；加工队列单条 4 枚徽标收口为 1 枚状态徽标 + 点分隔元信息（胶囊减少 75%）并对齐 `selected-surface` 选中态；选材篮清空二次确认初始聚焦「保留选材」；`/login` 与 `/setup` 融入朱砂印徽与副标及向下弹出紧凑主题控件；修复 `390px` 极长来源名 `.reader-unread-label` 防折行与 Nginx `/site.webmanifest` 返回 `Content-Type: application/manifest+json`。 |
+
+### 6.2 二期自动化与容器门禁复现命令
+
+```bash
+python3 docs/frontend-standard/validate.py
+git diff --exit-code -- docs/frontend-standard/
+python3 frontend/scripts/validate-brand-overrides.py
+cd frontend && npm ci && npm run typecheck && npm run lint && npm run test && npm run build
+CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test \
+  cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts \
+  embedding-providers.browser.spec.ts editorial-phase1.browser.spec.ts editorial-phase2.browser.spec.ts
+docker build -f frontend/Dockerfile -t coranto-web .
+docker run --rm coranto-web nginx -t
+```
+
+### 6.3 二期 `CHECKLIST.md` 分项核对结论
+
+| 核对维度 | 结论 | 二期验收证据与范围边界 |
+| --- | --- | --- |
+| 开工前与品牌基线 | 通过 | `docs/frontend-standard/` 只读基线零变更；全仓零 `tailwindcss` / `@tailwindcss/vite` 残留；三套旧 Tab 样式彻底归零；延续已批准的 Editorial Gazette 品牌印徽与 64 项浅/深语义令牌 |
+| 令牌、对比度与排版 | 通过 | `validate.py` `166/166` 对比度 + `272/272` 结构全绿；`validate-brand-overrides.py` `183/183` 结构资产与 Nginx Manifest 断言 + `372/372` 对比度全绿；零外部 CDN 请求；`/admin`、`/sources`、`/tags`、`/settings` 整页单 `<h1>` 且标题层级连续无跳级 |
+| 控件状态与破坏性语义（浅/深） | 通过 | `/sources`、`/admin`（4 个配置面板 + CLI 注销凭据）、`/tags`、`/settings`（API Key 吊销 / 外部账号解绑）、加工队列（取消排队）与选材篮（清空）全部破坏性轻量按钮采用 `danger-ghost` 或危险菜单项 `data-tone="danger"`；「最近采集」单元格 `white-space: nowrap` 且文本 Range 单行；`390×844` 极长来源名下 `.reader-unread-label` 单行不折行 |
+| 布局与滚动断言 | 通过 | 全站 10 条主路由与 `/login`、`/setup` 在五档视口及 `200%` / `400%` 缩放下均维持 `html`/`body` `overflow-y: hidden`、零文档/主内容横向溢出与固定壳滚屏零偏移；`/login` 在 `max-height: 430px` 与 4 项 OAuth 外部按钮列表下可滚动可达无裁切 |
+| 页面与数据状态 | 通过 | `editorial-phase2.browser.spec.ts` 以同数据中英文模拟夹具覆盖全站 10 条主路由（含 `/sources/new`、`/sources/:id/edit`、`/sources/studio`、`/admin` 6 Tab、`/settings` 3 Tab）与 2 大核心抽屉（含等待槽位/失败任务与清空二次确认），深色零漏白、零控制台/运行期报错；验证 `table` 与 `article` 形态化骨架屏加载态 |
+| 动效、键盘与无障碍 | 通过（自动化） / 人工读屏未验证 | `reducedMotion: "no-preference"` 下验证 Dialog / Drawer / Popover / Select / ActionMenu 动效时长位于 `120ms–180ms`；`reducedMotion: "reduce"` 下验证所有弹层与骨架屏 `animationName === "none"` 零动画；验证 `ActionMenu` 全键盘路径与关弹窗回焦、`/admin` `ArrowRight` 自动激活 Tab、选材篮确认框初始聚焦「保留选材」；全站路由与抽屉浅/深双主题 `axe-core` WCAG 2.1 AA 0 违规、`forced-colors: active` 系统轮廓可见；**真人读屏（NVDA / VoiceOver）语音听测：未验证** |
+| 容器打包与静态直出 | 通过（CI `docker-check` 门禁） | 由 `validate-brand-overrides.py`（`183/183`）静态核验 `docker/nginx.conf` `location = /site.webmanifest` 块配置，并由 CI `docker-check` 执行 `docker build -f frontend/Dockerfile -t coranto-web .`、`nginx -t` 及容器 HTTP 实测 `/site.webmanifest` 返回 `200`、`Content-Type: application/manifest+json`，同时保留 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy` 与内联脚本 SHA-256 CSP |
+
+### 6.4 二期全站 10 路由 + 2 抽屉五档视口与 200%/400% 缩放证据矩阵（`editorial-phase2.browser.spec.ts`）
+
+| 主题 | 视口（CSS px） | 缩放 / DPR | 实测路由与状态 | 结论与证据 |
+| --- | --- | --- | --- | --- |
+| 浅色 / 深色 | `1440×900` | `100%` (`1x`) | `/login`（多 OAuth）、`/setup`、`/reader`、`/wall`、`/reports`、`/reports/:id`、`/sources`（含团队共享源包与详情抽屉）、`/sources/new`、`/sources/:id/edit`、`/sources/studio`、`/tags`、`/settings`（全 3 Tab）、`/admin`（全 6 Tab）、`ProcessingQueueDrawer`（含选中态）、`BasketDrawer`（含清空确认态） | 通过：`axe-core` 0 违规、深色零漏白、零横向溢出、标题层级无跳级、同数据浅/深对比截图归档至 Playwright 产物目录 |
+| 浅色 / 深色 | `1024×768` | `100%` (`1x`) | 全站 10 条认证主路由 + `/login`、`/setup` | 通过：固定顶栏与内容滚动零偏移、零横向溢出 |
+| 浅色 / 深色 | `768×1024` | `100%` (`1x`) | 全站 10 条认证主路由 + `/login`、`/setup` | 通过：二期主路由 `axe-core` 0 违规、深色零漏白、折叠断点无溢出 |
+| 浅色 / 深色 | `390×844` | `100%` (`1x`) | 全站 10 条认证主路由（含 `/reader` 极长来源名 `.reader-unread-label` 单行实测）+ `/login`（含 `max-height: 430px` 小高测试）、`/setup` | 通过：二期主路由与公开页 `axe-core` 0 违规、单列布局与触控热区达标、浅/深对比截图归档 |
+| 浅色 / 深色 | `320×720` | `100%` (`1x`) | 全站 10 条认证主路由 + `/login`、`/setup` | 通过：二期主路由与公开页 `axe-core` 0 违规、320px 窄屏零横向溢出、浅/深对比截图归档 |
+| 浅色 / 深色 | `640×450` | `200%` 等效（`deviceScaleFactor: 2`） | 全站 10 条认证主路由 + `/login`、`/setup` + `ProcessingQueueDrawer`、`BasketDrawer` | 通过：零页面级与抽屉横向溢出、关键标题与主按钮零裁切、`axe-core` 0 违规、浅/深对比截图归档（离线 CI 等效视口；原生桌面缩放交互待真机复核） |
+| 浅色 / 深色 | `320×720` | `400%` 等效（`deviceScaleFactor: 4`） | 全站 10 条认证主路由 + `/login`、`/setup` + `ProcessingQueueDrawer`、`BasketDrawer` | 通过：零页面级与抽屉横向溢出、关键标题与主按钮零裁切、`axe-core` 0 违规、浅/深对比截图归档（离线 CI 等效视口；原生桌面缩放交互待真机复核） |
+
+> **未验证项声明**：① 真人读屏（NVDA / VoiceOver）语音播报听测：**未验证**；② 实机物理触控屏（iOS Safari / Android Chrome）手势与系统软键盘遮挡实测：**未验证**；③ 离线浏览器套件采用 `deviceScaleFactor: 2`（`640×450`）与 `deviceScaleFactor: 4`（`320×720`）在 CI Headless 环境下验证 `200%` / `400%` 重排边界，桌面原生浏览器窗口缩放快捷键体验由测试审查在独立验收阶段复核。
