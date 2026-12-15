@@ -112,7 +112,7 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.7.1 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.8.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
 Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
 
@@ -254,6 +254,15 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.7.1 to v0.8.0
+
+**No database migration is required.** The shared daily quota saved in **Admin → Users & Daily Quotas** takes precedence over the environment variable. The backend and worker apply changes without a restart. If no override exists or you restore the default, the environment value applies. A value of `0` still pauses shared processing.
+
+1. Check that the backend and worker use the same `CORANTO_SHARED_DAILY_TOKEN_QUOTA`. The new startup check enforces an upper bound. Use an integer from `0` through `9007199254740991`.
+2. Verify backups from the same recovery point and keep your application keys, shared runner token and all volumes, including `cli_homes` if enabled. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.8.0 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0). If using tags, set `CORANTO_VERSION=v0.8.0`. Recreate the application containers with the existing Compose project and profiles.
+3. Verify that `/api/v1/version` returns `v0.8.0 / 98cb379` and `docker compose exec backend alembic current` still reports `0021_processing_queue_cancel_states`. Check service health. Sign in as an administrator, verify the quota source and daily limit on the quota card, then check usage on the audit page.
+4. **To roll back to v0.7.1**, pause traffic, let in-flight jobs finish and stop the new application services. The older version reads the shared limit only from the environment. To keep shared processing paused, set `CORANTO_SHARED_DAILY_TOKEN_QUOTA` to `0` on both the backend and worker before starting the older version. Restore the [previous image pins](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1) and corresponding configuration, then recreate the containers with the same keys and volumes. No database downgrade is required. Check for `v0.7.1 / 05f036e` and healthy services before resuming traffic. Any saved override will apply again on the next upgrade.
 
 #### Upgrade from v0.7.0 to v0.7.1
 

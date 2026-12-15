@@ -4,11 +4,60 @@
 
 ## 未发布 [Unreleased]
 
-### 新增与改进
+## [v0.8.0](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0) - 2026-12-15
 
-- **共享加工日配额可视化配置与免重启生效。** 在「系统管理 → 用户与日配额」新增「共享加工日配额」卡片，实时展示今日 UTC 共享加工已用 Token、生效模式/来源、环境变量回退值与最近更新元信息；支持「按日限额（正整数）」「不限」「暂停共享加工（0）」三种显式模式（按日限额实时禁止输入 `0`，切至暂停与恢复默认均提供防误触确认弹窗）及「恢复环境变量默认」。在「Token 用量审计」筛选「共享加工」时新增只读配额提示条并支持一键跳转聚焦调整。
-- **管理端接口与多进程动态生效。** 新增 `GET/PUT/DELETE /api/v1/admin/shared-quota`（管理员会话权限、Origin CSRF 保护与 `Cache-Control: no-store`），保持 `GET/PATCH /api/v1/admin/system-settings` 100% 向后兼容；`backend` 与 `worker` 实时读取配置无需重启生效，并区分暂停（限额为 `0`）与预算耗尽的 `429 QUOTA_EXCEEDED` 提示文案。
-- **零数据库迁移。** 复用已有 `system_settings` 表存储 `shared_daily_token_quota`，不新增 Alembic 迁移，数据库版本维持 `0021_processing_queue_cancel_states`。
+### 共享加工日配额
+
+- 管理员现在可以在「系统管理 → 用户与日配额」查看当日已用 Token、上限、配置来源、环境变量默认值和最近修改人。用量在 UTC 00:00（北京时间 08:00）重置。在「Token 用量审计」筛选「共享加工」即可查看当前配额并跳转调整。[共享加工日配额 #74](https://github.com/CosmoGao/coranto/pull/74)
+- 选择「按日限额」时填写正整数。选择「不限」时仍记录用量，原生 CLI 的每日调用次数限制继续生效。「暂停共享加工（0）」会阻止新的共享调用，在途任务可正常结算。切换选项后须点击保存，暂停和恢复环境变量默认值均需二次确认。
+- 暂停和预算耗尽都会返回 `429 QUOTA_EXCEEDED`，错误提示会说明具体原因。
+- 新增 [`GET/PUT/DELETE /api/v1/admin/shared-quota`](https://github.com/CosmoGao/coranto/blob/v0.8.0/docs/api.md#共享加工日配额)，仅限管理员浏览器会话，写入时校验 Origin，响应带有 `Cache-Control: no-store`。原有 `GET/PATCH /api/v1/admin/system-settings` 保持兼容。保存或恢复默认后，Backend 和 Worker 在下一次配额检查时就会使用新设置，无需重启。
+
+### 安装与从 v0.7.1 升级
+
+**无需数据库迁移。** 数据库版本维持 `0021_processing_queue_cancel_states`。新版兼容既有 `CORANTO_SHARED_DAILY_TOKEN_QUOTA` 环境变量。页面配置保存在已有的 `system_settings` 表中（键名 `shared_daily_token_quota`），优先于环境变量。未设置或恢复默认时沿用环境变量的值。默认值为 `2000000`，正数表示日限额，`0` 表示暂停。
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.8.0/README.md#快速启动ghcr-预构建镜像)生成独立的应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.8.0`。如需原生 CLI，请配置 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. **升级前核对环境变量。** Backend 和 Worker 的 `CORANTO_SHARED_DAILY_TOKEN_QUOTA` 应一致。新版对该变量增加了上限校验，须为 `0` 至 `9007199254740991` 的整数。超出范围会导致启动失败。
+2. 记录 [v0.7.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1)和原配置。暂停入口，等待在途任务结束并停写，停止已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.8.0/README.md#升级前备份与回退)加密保存并校验同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、配置与密钥。启用 CLI 时还须完整备份 `cli_homes`，保留属主和权限。
+3. 保留原 Compose 项目、网络、卷、`CORANTO_SECRET_KEY`、仍在用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 及已启用的 Runner 一起切至下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.8.0`。运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。Portainer 用户更新并重新部署原 Stack。
+4. Backend 启动时照常执行 `alembic upgrade head`。用 `docker compose exec backend alembic current` 核对版本仍为 `0021_processing_queue_cancel_states`。确认 `/api/v1/version` 返回 `v0.8.0 / 98cb379`，检查 `/api/v1/healthz`、`/api/v1/readyz` 和各服务健康状态。以管理员身份查看配额卡片，核对生效来源、上限和审计页用量。
+
+### 回退至 v0.7.1
+
+暂停入口，等在途任务结束，停止新版应用服务和已启用的 Runner。**v0.7.1 只从环境变量读取共享日限额。** 若要在回退后延续页面设置的暂停状态，须在启动旧版前将 Backend 和 Worker 的 `CORANTO_SHARED_DAILY_TOKEN_QUOTA` 都设为 `0`。保留的页面配置会在再次升级时重新生效。
+
+直接切回 v0.7.1 固定镜像和对应配置，沿用原密钥、PostgreSQL、Redis 和 `cli_homes` 卷，重新创建应用容器，**无需数据库降级**。核对版本为 `v0.7.1 / 05f036e`、数据库仍为 `0021_processing_queue_cancel_states` 且服务健康后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.8.0`](https://github.com/CosmoGao/coranto/tree/v0.8.0) 指向 [`98cb379262650e2fc9fa6737059fd78a9c4db4b5`](https://github.com/CosmoGao/coranto/commit/98cb379262650e2fc9fa6737059fd78a9c4db4b5)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49585978981) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49590222436) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.8.0`、`0.8` 和 `latest` 都指向该镜像的同一个多架构索引。Backend 和 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.8.0@sha256:525626af58e2249878cc6a2e7feda196d246f0b115303baa1a4ac1d1416fea68`
+- `ghcr.io/cosmogao/coranto-web:v0.8.0@sha256:efe0ec0b7ccbea9ef4e2e1194104abe01efa053f11c9785c376fc7474bc50c70`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.8.0@sha256:9d2bde282ca084dc76cf0ab118bdcbf3f7248e768b3d16c7c4b0d16083335f73`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.8.0@sha256:f2e5d19ff8ad084c5381a8e3952e11a2326649d8764a2e455be848057b75d1c7`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:5a9f95d87f6c6394833e151690c99e4b7d4655ee4ddb12b0383f8ae3dd21a8c3` | `sha256:aa9291a4e0e7ec13cf709b2aab1ac5142a75e70856bbde9705bc7ed1bca89a44` |
+| web | `sha256:a129bcd568fbe3cfd3a61877180fbbc5f7556958bb3a7ba1e91599ccadb7c558` | `sha256:3ec34f41f95627d860a01f46668f3f094c1a206274aa2a026180b119a15c24d8` |
+| sandbox | `sha256:9d76f26d9e1ca5e9e58e73bf853a75e1f85f987aa49bb0ad8dae9c30930160ff` | `sha256:c1975e3b2bd65c5c43b0a62483430d48f99e0f2b66bbc47faeca9126d0983c71` |
+| cli-runner | `sha256:b46424b88be593f85866532f26d3bb120f70a37ab59a34de042a6543b4be8f99` | `sha256:39b88363a68ce045cabaaea45328ad76a7124dd4ec48a37f421ad55e7082c9b0` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.8.0`、上述完整提交和许可证 `Apache-2.0` 一致。已在空 Docker 配置下按索引摘要匿名拉取四张 `linux/amd64` 镜像及 `linux/arm64` Web 镜像。
+
+两种架构的 Web 镜像中，Nginx 配置、9 个 SVG/PNG 文件和站点清单均与发布提交逐字节一致，内联主题脚本哈希与 CSP 匹配。在 `linux/amd64` 实测 `/site.webmanifest` 返回 HTTP 200 和 `Content-Type: application/manifest+json`，保留 `Content-Security-Policy`、`X-Content-Type-Options`、`X-Frame-Options` 和 `Referrer-Policy`。
+
+</details>
+
+本版还包含 [v0.7.1 发布文档 #73](https://github.com/CosmoGao/coranto/pull/73)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.7.1...v0.8.0)
 
 ## [v0.7.1](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1) - 2026-12-15
 
