@@ -68,18 +68,25 @@ export function useUserTheme(user: User | null | undefined) {
 }
 
 export function ThemeControl({
-  user, quickSwitch = false, compact = false,
-}: { user?: User; quickSwitch?: boolean; compact?: boolean }) {
+  user, quickSwitch = false, compact = false, onErrorChange,
+}: { user?: User; quickSwitch?: boolean; compact?: boolean; onErrorChange?: (message: string | null) => void }) {
   const { preference, setPreference } = useContext(ThemeContext);
   const query = useQueryClient();
   const mutation = useMutation({
     mutationFn: (value: ThemePreference) => api<User>("/auth/me/preferences", {
       method: "PATCH", body: { theme_preference: value },
     }),
-    onSuccess: (account) => query.setQueryData<User | null>(sessionKey, (current) => (
-      current?.id === account.id ? account : current
-    )),
-    onError: () => {
+    onMutate: () => {
+      onErrorChange?.(null);
+    },
+    onSuccess: (account) => {
+      onErrorChange?.(null);
+      query.setQueryData<User | null>(sessionKey, (current) => (
+        current?.id === account.id ? account : current
+      ));
+    },
+    onError: (error) => {
+      onErrorChange?.(errorMessage(error));
       if (user) setPreference(user.theme_preference);
       void query.invalidateQueries({ queryKey: sessionKey });
     },
@@ -148,7 +155,7 @@ export function ThemeControl({
           onValueChange={(value) => choose(value as ThemePreference)}
         />
       )}
-      {mutation.error && <p className="field-error" role="alert">{errorMessage(mutation.error)}</p>}
+      {!onErrorChange && mutation.error && <p className="field-error" role="alert">{errorMessage(mutation.error)}</p>}
     </div>
   );
 }

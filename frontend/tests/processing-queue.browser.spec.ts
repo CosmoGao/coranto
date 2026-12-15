@@ -556,3 +556,63 @@ test("Editorial Gazette 底座：品牌图标静态资源、无边框按钮、�
   await expect(confirmBtn).toBeEnabled();
   await expect(confirmBtn).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`桌面侧栏紧凑主题保存失败态不挤压账号栏且登出不溢出（${theme}）`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await mockQueueFixtures(page, "admin");
+    let failPreferences = true;
+    await page.route("**/api/v1/auth/me/preferences", (route) => {
+      if (route.request().method() === "PATCH" && failPreferences) {
+        return route.fulfill({
+          status: 500,
+          json: { error: { code: "INTERNAL_ERROR", message: "服务暂不可用，请稍后重试。" } },
+        });
+      }
+      const body = route.request().postDataJSON() as { theme_preference?: "system" | "light" | "dark" };
+      return route.fulfill({ json: { ...FIXTURE_USER, theme_preference: body.theme_preference ?? "system" } });
+    });
+
+    await page.goto("/reader");
+    const sidebar = page.locator(".sidebar");
+    const account = sidebar.locator(".sidebar-account");
+    const themeTrigger = sidebar.getByRole("combobox", { name: "界面主题" });
+    const logoutBtn = sidebar.getByRole("button", { name: "退出登录" });
+
+    const targetOption = theme === "light" ? "深色" : "浅色";
+    await themeTrigger.click();
+    await page.getByRole("option", { name: targetOption }).click();
+
+    const errorAlert = sidebar.getByRole("alert");
+    await expect(errorAlert).toBeVisible();
+    await expect(errorAlert).toContainText("服务暂不可用，请稍后重试。");
+
+    // 验证账号栏宽度未受挤压、与主题图标无重叠、登出按钮不越过侧栏右边界、错误在账号行下方且无横向溢出
+    const sidebarBox = (await sidebar.boundingBox())!;
+    const accountBox = (await account.boundingBox())!;
+    const themeBox = (await themeTrigger.boundingBox())!;
+    const logoutBox = (await logoutBtn.boundingBox())!;
+    const errorBox = (await errorAlert.boundingBox())!;
+
+    expect(accountBox.width).toBeGreaterThanOrEqual(100);
+    expect(accountBox.x + accountBox.width).toBeLessThanOrEqual(themeBox.x + 1);
+    expect(logoutBox.x + logoutBox.width).toBeLessThanOrEqual(sidebarBox.x + sidebarBox.width);
+    expect(errorBox.y).toBeGreaterThanOrEqual(accountBox.y + accountBox.height - 1);
+    expect(errorBox.x + errorBox.width).toBeLessThanOrEqual(sidebarBox.x + sidebarBox.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+      .analyze();
+    expect(violations.map((v) => [v.id, v.nodes.map((n) => n.target)])).toEqual([]);
+    await page.screenshot({ path: info.outputPath(`theme-error-compact-fixed-${theme}.png`), animations: "disabled" });
+
+    // 接口恢复后再次切换，错误自动清除且主题生效
+    failPreferences = false;
+    await themeTrigger.click();
+    await page.getByRole("option", { name: targetOption }).click();
+    await expect(errorAlert).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme === "light" ? "dark" : "light");
+  });
+}

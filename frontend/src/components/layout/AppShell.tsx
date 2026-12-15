@@ -67,6 +67,7 @@ function AccountActions({
   user, actions, close, compact = false,
 }: { user: User; actions?: ReactNode; close?: () => void; compact?: boolean }) {
   const query = useQueryClient();
+  const [themeError, setThemeError] = useState<string | null>(null);
   const loggedOut = () => {
     query.removeQueries({ queryKey: ["admin"] });
     query.removeQueries({ queryKey: ["sources"] });
@@ -111,7 +112,7 @@ function AccountActions({
             </div>
           </NavLink>
           <div className="sidebar-account-controls">
-            <ThemeControl user={user} compact />
+            <ThemeControl user={user} compact onErrorChange={setThemeError} />
             <Button
               variant="ghost"
               size="compact"
@@ -126,7 +127,8 @@ function AccountActions({
             </Button>
           </div>
         </div>
-        {logout.error && <p className="field-error" role="alert">{errorMessage(logout.error)}</p>}
+        {themeError && <p className="field-error sidebar-footer-error" role="alert">{themeError}</p>}
+        {logout.error && <p className="field-error sidebar-footer-error" role="alert">{errorMessage(logout.error)}</p>}
       </div>
     );
   }

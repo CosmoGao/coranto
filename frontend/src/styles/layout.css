@@ -80,10 +80,16 @@
   overflow: auto;
 }
 .account-actions-compact {
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   padding: var(--space-2);
-  max-height: none;
-  overflow: visible;
+  max-height: 50dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sidebar-footer-error {
+  margin: 0;
+  min-width: 0;
 }
 .sidebar-utility-row {
   display: grid;
