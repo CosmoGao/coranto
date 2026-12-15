@@ -2,12 +2,13 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Activity, ChevronLeft, ChevronRight, CircleAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { UserPage } from "../../api/accounts";
-import type { UsagePage, UsageTask } from "../../api/ai";
+import { sharedQuotaKey, type SharedQuotaView, type UsagePage, type UsageTask } from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { Field, Input, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
+import { formatSharedQuotaUsage, sharedQuotaBadge } from "./SharedQuotaCard";
 
 const TASKS: Record<UsageTask, string> = {
   enrich: "文章加工", translate_full: "全文翻译", report_direct: "直接生成报告",
@@ -21,12 +22,25 @@ const SCOPES = [{ value: "all", label: "全部归属" }, { value: "user", label:
 const EMPTY = { user_id: "all", billed_scope: "all", task_type: "all", model_tier: "all", date_from: "", date_to: "" };
 const number = new Intl.NumberFormat("zh-CN");
 
-export function LLMUsage({ userId }: { userId: string }) {
+export function LLMUsage({
+  userId,
+  onAdjustSharedQuota,
+}: {
+  userId: string;
+  onAdjustSharedQuota?: () => void;
+}) {
   const [draft, setDraft] = useState(EMPTY);
   const [filters, setFilters] = useState(EMPTY);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [dateError, setDateError] = useState("");
+  const isSharedScope = filters.billed_scope === "system_shared";
+  const sharedQuota = useQuery({
+    queryKey: [...sharedQuotaKey, userId],
+    queryFn: ({ signal }) => api<SharedQuotaView>("/admin/shared-quota", { signal }),
+    enabled: isSharedScope,
+    retry: false,
+  });
   const users = useQuery({
     queryKey: ["admin", "audit-users", userId],
     queryFn: async ({ signal }) => {
@@ -117,6 +131,39 @@ export function LLMUsage({ userId }: { userId: string }) {
       {audit.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载用量记录" description={errorMessage(audit.error)}
         action={<Button variant="secondary" onClick={() => void audit.refetch()}>重试</Button>} />}
       {audit.data && <div className="usage-results" aria-busy={audit.isFetching}>
+        {isSharedScope && (
+          <div className="shared-quota-audit-bar" role="region" aria-label="当前共享加工日配额">
+            <div className="shared-quota-audit-info">
+              {sharedQuota.isPending && <span className="muted">正在读取共享加工日配额…</span>}
+              {sharedQuota.isError && !sharedQuota.data && (
+                <span className="muted">暂无法读取共享加工日配额（{errorMessage(sharedQuota.error)}）</span>
+              )}
+              {sharedQuota.data && (() => {
+                const badge = sharedQuotaBadge(sharedQuota.data);
+                return (
+                  <>
+                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                    <span>
+                      今日共享已用（UTC <span className="number">{sharedQuota.data.usage_date_utc}</span>）：
+                      <strong className="number">{formatSharedQuotaUsage(sharedQuota.data)}</strong>
+                    </span>
+                    <span className="muted">
+                      来源：{sharedQuota.data.source === "database" ? "页面自定义" : "环境变量默认"}
+                    </span>
+                  </>
+                );
+              })()}
+            </div>
+            <div className="shared-quota-audit-actions">
+              {sharedQuota.isError && !sharedQuota.data && (
+                <Button variant="ghost" size="compact" onClick={() => void sharedQuota.refetch()}>重试</Button>
+              )}
+              {onAdjustSharedQuota && (
+                <Button variant="secondary" size="compact" onClick={onAdjustSharedQuota}>调整共享配额</Button>
+              )}
+            </div>
+          </div>
+        )}
         <dl className="usage-totals">
           <div><dt>总 Token</dt><dd className="number">{number.format(audit.data.summary.total_tokens)}</dd></div>
           <div><dt>输入 / 输出 Token</dt><dd className="number">{number.format(audit.data.summary.prompt_tokens)} / {number.format(audit.data.summary.completion_tokens)}</dd></div>

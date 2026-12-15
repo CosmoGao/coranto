@@ -34,6 +34,37 @@ class SystemSettings(InputModel):
     auto_enrich_enabled: Annotated[bool, Field(strict=True)]
 
 
+SharedQuotaMode = Literal["limited", "unlimited", "disabled"]
+SharedQuotaSource = Literal["database", "environment"]
+SharedQuotaEnvDefaultMode = Literal["limited", "disabled"]
+SharedQuotaLimit = Annotated[int, Field(ge=0, le=2**53 - 1, strict=True)]
+
+
+class SharedQuotaOperator(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    display_name: str
+    username: str
+
+
+class SharedQuotaView(BaseModel):
+    mode: SharedQuotaMode
+    daily_token_quota: int | None
+    used_today: int
+    usage_date_utc: str
+    source: SharedQuotaSource
+    env_default_mode: SharedQuotaEnvDefaultMode
+    env_default_quota: int
+    updated_at: datetime | None
+    updated_by: SharedQuotaOperator | None
+
+
+class SharedQuotaUpdate(InputModel):
+    mode: SharedQuotaMode
+    daily_token_quota: SharedQuotaLimit | None = None
+
+
 ProviderType = Literal["openai_compatible", "cli_native"]
 CLIEngine = Literal["codex", "agy", "codebuddy", "grok_build"]
 

@@ -144,7 +144,7 @@ v0.7.1 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Gr
 | `CORANTO_ALLOWED_ORIGINS` | 以逗号分隔浏览器实际访问的来源，包含协议、主机和非默认端口。默认 `http://localhost:8080,http://127.0.0.1:8080`。 |
 | `CORANTO_COOKIE_SECURE` | 默认 `false`，适用于本机 HTTP 试用。HTTPS 入口设为 `true`。 |
 | `CORANTO_API_KEY_RATE_LIMIT_PER_MINUTE` | 默认每个 API Key 每分钟 `120` 次，`0` 表示不限频。 |
-| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算和新用户默认日预算，分别为 `2000000`、`200000`。共享预算为 `0` 时拦截共享加工，个人预算为 `0` 时不限。 |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA`、`CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | 共享预算默认回退值和新用户默认日预算，分别为 `2000000`、`200000`（上限 `2^53 - 1`）。环境变量中共享预算为 `0` 时暂停共享加工，个人预算为 `0` 时不限。管理员也可在「系统管理 → 用户与日配额」可视化切换共享加工为「按日限额 / 不限 / 暂停（0）」或一键恢复环境变量默认，数据库配置优先并在后端与 Worker 间免重启即时生效。 |
 | `CORANTO_PROVIDER_HOST_ALLOWLIST` | 默认留空。填写逗号分隔的精确主机名，允许访问匹配的自托管模型和搜索服务的内网地址及自定义端口。链路本地和云元数据地址始终封禁。 |
 | `CORANTO_BRIDGE_HOST_ALLOWLIST` | 默认留空。仅供管理员托管的公众号桥接使用，填写逗号分隔的精确主机名，例如 `wewe-rss,rsshub`。匹配后可访问该主机的内网地址和自定义端口。 |
 | `CORANTO_SMTP_HOST_ALLOWLIST` | 默认留空，SMTP 仅可访问公网。需使用内网邮件中继时，由运维填写以逗号分隔的精确主机名。允许端口为 `25`、`465`、`587`、`2525`，云元数据和链路本地地址始终封禁。 |

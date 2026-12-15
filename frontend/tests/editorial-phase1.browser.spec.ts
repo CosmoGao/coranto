@@ -968,6 +968,19 @@ async function setupEditorialMocks(page: Page, options: { authenticated?: boolea
     if (apiPath === "/wall/source-health") return json(sourceHealth);
     if (apiPath === "/clusters/" + CLUSTER_1) return json(clusterDetail);
 
+    if (apiPath === "/admin/shared-quota") {
+      return json({
+        mode: "limited",
+        daily_token_quota: 2_000_000,
+        used_today: 12_450,
+        usage_date_utc: "2026-12-15",
+        source: "environment",
+        env_default_mode: "limited",
+        env_default_quota: 2_000_000,
+        updated_at: null,
+        updated_by: null,
+      });
+    }
     if (apiPath === "/admin/users") {
       return json({ items: [user, SECOND_USER], total: 2, page: 1, page_size: 20, has_next: false });
     }

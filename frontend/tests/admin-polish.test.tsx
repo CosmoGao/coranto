@@ -32,6 +32,19 @@ function assertNoHeadingLevelSkips(container: HTMLElement) {
 function mockAdminFetch(options: { empty?: boolean } = {}) {
   vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
     const url = String(input);
+    if (url.includes("/admin/shared-quota")) {
+      return Promise.resolve(Response.json({
+        mode: "limited",
+        daily_token_quota: 2_000_000,
+        used_today: 12_450,
+        usage_date_utc: "2026-12-15",
+        source: "environment",
+        env_default_mode: "limited",
+        env_default_quota: 2_000_000,
+        updated_at: null,
+        updated_by: null,
+      }));
+    }
     if (url.includes("/admin/users")) {
       return Promise.resolve(Response.json({
         items: options.empty ? [] : [FIXTURE_USER],
@@ -199,6 +212,7 @@ describe("系统管理台与标签管理二期收口", () => {
 
     // Tab 1: 用户与日配额
     expect(await screen.findByRole("heading", { level: 2, name: "用户与日配额" })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 3, name: "共享加工日配额" })).toBeVisible();
     assertNoHeadingLevelSkips(container);
 
     // 方向键 automatic 激活：ArrowRight 直接切换至 Search Provider 并同步 URL

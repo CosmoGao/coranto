@@ -132,6 +132,192 @@
 .oauth-endpoints { padding-block-start: var(--space-3); }
 .oauth-warning { color: var(--color-warning-text); }
 .account-list { min-width: 0; }
+.shared-quota-card {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  min-width: 0;
+}
+.shared-quota-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.shared-quota-error {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.shared-quota-summary {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.shared-quota-usage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+}
+.shared-quota-usage-label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+.shared-quota-usage-value {
+  font-size: var(--font-size-title-md);
+  line-height: var(--line-height-title-md);
+  font-weight: var(--font-weight-heading);
+  overflow-wrap: anywhere;
+}
+.shared-quota-meta,
+.shared-quota-scope {
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+}
+.shared-quota-meta strong {
+  font-weight: var(--font-weight-label);
+}
+.shared-quota-form {
+  display: grid;
+  gap: var(--space-4);
+  padding-block-start: var(--space-4);
+  border-block-start: var(--border-width) solid var(--color-border);
+  min-width: 0;
+}
+.shared-quota-modes {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.shared-quota-legend {
+  font-weight: var(--font-weight-label);
+  margin-block-end: var(--space-2);
+}
+.shared-quota-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+}
+.shared-quota-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast);
+}
+.shared-quota-option:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-control-border-hover);
+}
+.shared-quota-option[data-checked="true"] {
+  background: var(--color-selected-surface);
+  border-color: var(--color-selected-indicator);
+}
+.shared-quota-option:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+.shared-quota-option input[type="radio"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 3px;
+  accent-color: var(--color-primary);
+  cursor: inherit;
+}
+.shared-quota-option-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.shared-quota-option-copy strong {
+  font-weight: var(--font-weight-label);
+}
+.shared-quota-option-copy .muted {
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+.shared-quota-input-field {
+  max-width: 24rem;
+  width: 100%;
+  min-width: 0;
+}
+.shared-quota-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+.shared-quota-notice[data-tone="info"] {
+  background: var(--color-info-subtle);
+  color: var(--color-info-on-subtle);
+}
+.shared-quota-notice[data-tone="warning"] {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning-on-subtle);
+}
+.shared-quota-notice > svg {
+  margin-block-start: 0.2em;
+}
+.shared-quota-notice > p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.shared-quota-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.shared-quota-audit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-subtle);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-control);
+  min-width: 0;
+}
+.shared-quota-audit-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.shared-quota-audit-info strong {
+  font-weight: var(--font-weight-label);
+}
+.shared-quota-audit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
 .user-filters {
   display: grid;
   grid-template-columns: minmax(200px, 1.6fr) minmax(120px, 0.6fr) minmax(120px, 0.6fr) auto;
@@ -340,7 +526,9 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 }
 @media (max-width: 767px) {
   .admin-page, .tags-page { gap: var(--space-4); }
-  .llm-results, .tag-preferences { padding: var(--space-4); }
+  .llm-results, .tag-preferences, .shared-quota-card { padding: var(--space-4); }
+  .shared-quota-options { grid-template-columns: minmax(0, 1fr); }
+  .shared-quota-audit-bar { padding: var(--space-3); }
   .tag-list { padding: var(--space-2) var(--space-3); }
   .tag-tree .tag-tree {
     margin-inline-start: var(--space-2);
@@ -369,14 +557,18 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 }
 @media (max-width: 767px), (pointer: coarse) {
   .inline-link,
-  .usage-groups summary { min-height: var(--control-h-touch); }
+  .usage-groups summary,
+  .shared-quota-option { min-height: var(--control-h-touch); }
 }
 @media (prefers-reduced-motion: reduce) {
   .admin-page .provider-list > li,
-  .tag-row {
+  .tag-row,
+  .shared-quota-option {
     transition-duration: 0ms;
   }
 }
 @media (forced-colors: active) {
   .llm-model-options .select-option[aria-selected="true"] { outline-color: Highlight; }
+  .shared-quota-option[data-checked="true"] { border-color: Highlight; }
+  .shared-quota-notice { border: var(--border-width) solid CanvasText; }
 }
