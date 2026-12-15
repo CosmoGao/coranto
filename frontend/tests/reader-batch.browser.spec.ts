@@ -13,12 +13,12 @@ async function login(page: Page, account: "admin" | "member") {
 }
 
 async function filterFailed(page: Page, width: number) {
-  if (width < 1200) await page.getByRole("button", { name: "筛选与来源" }).click();
+  const trigger = page.getByRole("button", { name: width < 1200 ? /筛选与来源/ : /来源与标签/ });
+  await trigger.click();
   const filter = page.getByRole("checkbox", { name: "仅看摘要失败" });
   await filter.focus();
   await page.keyboard.press("Space");
-  if (width < 1200) await expect(page.getByRole("dialog", { name: "筛选与来源" })).toHaveCount(0);
-  else await expect(filter).toBeChecked();
+  await expect(page.getByRole("dialog", { name: width < 1200 ? "筛选与来源" : "来源与标签" })).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "选择 补跑样本 B" })).toBeVisible();
 }
 

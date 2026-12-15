@@ -1,4 +1,3 @@
-import { BookOpen, Bookmark, Inbox } from "lucide-react";
 import { Link } from "react-router";
 import { errorMessage } from "../../api/client";
 import { tagBranches, type ReaderFilters as Filters, type Tag } from "../../api/reader";
@@ -15,7 +14,8 @@ function TagFilters({ tags, parent = null, selected, onSelect }: {
   return <ul className="reader-nav-list">
     {branches.map((tag) => <li key={tag.id}>
       <Button variant="ghost" aria-pressed={selected === tag.id} onClick={() => onSelect(tag.id)}>
-        <span>{tag.name}</span><span className="reader-count">{tag.article_count}</span>
+        <span className="reader-nav-label">{tag.name}</span>
+        <span className="reader-count">{tag.article_count}</span>
       </Button>
       <TagFilters tags={tags} parent={tag.id} selected={selected} onSelect={onSelect} />
     </li>)}
@@ -37,41 +37,43 @@ export function ReaderFilterPane({
   retrySources: () => void;
   retryTags: () => void;
 }) {
-  const all = { group_id: "", source_id: "", tag_ids: "", is_read: "", is_starred: "" };
+  const clearFeed = { group_id: "", source_id: "", tag_ids: "" };
   const selectedFeed = !!(filters.group_id || filters.source_id || filters.tag_ids);
   function sourceRows(items: Source[]) {
     return <ul className="reader-nav-list">{items.map((source) => <li key={source.id}>
       <Button variant="ghost" aria-pressed={filters.source_id === source.id} onClick={() => change({
-        ...all, source_id: filters.source_id === source.id ? "" : source.id,
+        ...clearFeed, source_id: filters.source_id === source.id ? "" : source.id,
       })}>
-        <span>{source.subscription.custom_title ?? source.title}</span>
-        <span className="reader-count" aria-label={`${source.unread_count} 篇未读`}>{source.unread_count}</span>
+        <span className="reader-nav-label">{source.subscription.custom_title ?? source.title}</span>
+        <span className="reader-count">
+          {source.unread_count}
+          <span className="visually-hidden"> 篇未读</span>
+        </span>
       </Button>
     </li>)}</ul>;
   }
 
   return <nav className="reader-filters-pane" aria-label="阅读器来源与标签">
-    <div className="reader-quick">
-      <Button variant="ghost" aria-pressed={!selectedFeed && !filters.is_read && !filters.is_starred} onClick={() => change(all)}>
-        <BookOpen aria-hidden="true" />全部文章
-      </Button>
-      <Button variant="ghost" aria-pressed={filters.is_read === "false"}
-        onClick={() => change({ ...all, is_read: filters.is_read ? "" : "false" })}><Inbox aria-hidden="true" />未读</Button>
-      <Button variant="ghost" aria-pressed={filters.is_starred === "true"}
-        onClick={() => change({ ...all, is_starred: filters.is_starred ? "" : "true" })}><Bookmark aria-hidden="true" />收藏</Button>
+    <div className="reader-filter-toggles">
+      <Checkbox label="仅看摘要失败" checked={filters.enrichment_status === "failed"}
+        onCheckedChange={(checked) => change({ enrichment_status: checked === true ? "failed" : "" })} />
+      <Checkbox label="合并近似重复" checked={filters.dedupe_clusters}
+        onCheckedChange={(checked) => change({ dedupe_clusters: checked === true })} />
     </div>
-    <Checkbox label="仅看摘要失败" checked={filters.enrichment_status === "failed"}
-      onCheckedChange={(checked) => change({ enrichment_status: checked === true ? "failed" : "" })} />
     <section className="reader-nav-section" aria-label="来源分组">
-      <h2>来源分组</h2>
+      <div className="reader-nav-section-header">
+        <h2>来源分组</h2>
+        {selectedFeed && <Button variant="ghost" size="compact" className="reader-nav-clear"
+          onClick={() => change(clearFeed)}>全部来源</Button>}
+      </div>
       {sourcePending && <Skeleton label="正在加载来源…" rows={2} />}
       {!!sourceError && <div className="reader-inline-error" role="status">
         <p>{errorMessage(sourceError)}</p><Button variant="secondary" size="compact" onClick={retrySources}>重试来源</Button>
       </div>}
       {groups.map((group) => <div key={group.id} className="reader-source-group">
         <Button variant="ghost" aria-pressed={filters.group_id === group.id} onClick={() => change({
-          ...all, group_id: filters.group_id === group.id ? "" : group.id,
-        })}><strong>{group.name}</strong></Button>
+          ...clearFeed, group_id: filters.group_id === group.id ? "" : group.id,
+        })}><strong className="reader-nav-label">{group.name}</strong></Button>
         {sourceRows(sources.filter((source) => source.subscription.group_id === group.id))}
       </div>)}
       {sourceRows(sources.filter((source) => !groups.some((group) => group.id === source.subscription.group_id)))}
@@ -84,7 +86,7 @@ export function ReaderFilterPane({
         <p>{errorMessage(tagsError)}</p><Button variant="secondary" size="compact" onClick={retryTags}>重试标签</Button>
       </div>}
       <TagFilters tags={tags} selected={filters.tag_ids} onSelect={(id) => change({
-        ...all, tag_ids: filters.tag_ids === id ? "" : id,
+        ...clearFeed, tag_ids: filters.tag_ids === id ? "" : id,
       })} />
       <Link to="/tags">管理标签</Link>
     </section>

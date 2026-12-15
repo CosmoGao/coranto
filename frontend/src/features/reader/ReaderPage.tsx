@@ -1,6 +1,7 @@
+import * as Popover from "@radix-ui/react-popover";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, Layers2, Link2, RefreshCw, Search } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
+import { BookOpen, ChevronLeft, ChevronRight, CircleAlert, Filter, Inbox, Layers2, Link2, RefreshCw, Search, X } from "lucide-react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import { api, errorMessage } from "../../api/client";
@@ -56,23 +57,35 @@ function ArticleRow({ item, current, selected, disabled, toggle, onOpen, buttonR
   toggle: () => void; onOpen: () => void; buttonRef: (button: HTMLButtonElement | null) => void;
 }) {
   const title = item.title_translated || item.title;
+  const unread = !item.state.is_read;
+  const highImportance = item.importance_score !== null && item.importance_score >= 4;
+  const multiSource = !!(item.cluster && item.cluster.source_count > 1);
+  const hasChips = highImportance || item.state.is_starred || item.enrichment_summary?.status === "failed" || multiSource || item.tags.length > 0;
   return (
-    <li className="reader-row" data-current={current || undefined}>
+    <li className="reader-row" data-current={current || undefined} data-unread={unread ? "true" : undefined}>
       <Checkbox className="reader-check" label={`选择 ${title}`} checked={selected} disabled={disabled} onCheckedChange={toggle} />
       <button type="button" className="reader-open" ref={buttonRef} aria-current={current || undefined} onClick={onOpen}>
-        <span className="reader-meta">{item.source_title} · {formatTime(item.published_at ?? item.fetched_at)}</span>
-        <strong>{title}</strong>
+        <span className="reader-meta">
+          {unread && <span className="reader-unread-dot" aria-hidden="true" />}
+          <span>{item.source_title} · {formatTime(item.published_at ?? item.fetched_at)}</span>
+          {unread && <span className="reader-unread-label"> · 未读</span>}
+        </span>
+        <strong className="reader-row-title">{title}</strong>
         {title !== item.title && <span className="reader-original-title">{item.title}</span>}
-        {item.one_liner && <span>{item.one_liner}</span>}
-        <span className="reader-chips">
-          {!item.state.is_read && <Badge tone="info">未读</Badge>}
+        {item.one_liner && <span className="reader-excerpt">{item.one_liner}</span>}
+        {hasChips && <span className="reader-chips">
+          {highImportance && (
+            <Badge tone={item.importance_score! >= 5 ? "emphasis" : "warning"}>
+              重要度 {item.importance_score}/5
+            </Badge>
+          )}
           {item.state.is_starred && <Badge>已收藏</Badge>}
           {item.enrichment_summary?.status === "failed" && <Badge tone="danger">摘要失败</Badge>}
-          {item.cluster && item.cluster.source_count > 1 && <Badge>
-            <Layers2 aria-hidden="true" />关联 {item.cluster.source_count} 个来源
+          {multiSource && <Badge>
+            <Layers2 aria-hidden="true" />关联 {item.cluster!.source_count} 个来源
           </Badge>}
           {item.tags.map((tag) => <Badge key={tag.id}>{tag.name}</Badge>)}
-        </span>
+        </span>}
       </button>
     </li>
   );
@@ -84,6 +97,7 @@ export function ReaderPage({ user }: { user: User }) {
   const basket = useBasket();
   const queue = useOptionalProcessingQueue();
   const desktop = useDesktop();
+  const filterTitleId = useId();
   const [params, setParams] = useSearchParams();
   const candidate = params.get("article") ?? "";
   const selectedArticle = uuid.test(candidate) ? candidate : "";
@@ -99,6 +113,7 @@ export function ReaderPage({ user }: { user: User }) {
   const [retrySelection, setRetrySelection] = useState<SelectedSummary[] | null>(null);
   const [retryReceipt, setRetryReceipt] = useState<EnrichmentBatchReceipt | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [immersiveArticle, setImmersiveArticle] = useState<string | null>(null);
   const [editor, setEditor] = useState<string | null>(null);
   const articleButtons = useRef(new Map<string, HTMLButtonElement>());
   const articleList = useRef<HTMLElement>(null);
@@ -108,6 +123,8 @@ export function ReaderPage({ user }: { user: User }) {
   const tagOpener = useRef<HTMLButtonElement>(null);
   const filterTrigger = useRef<HTMLButtonElement>(null);
   const retryTrigger = useRef<HTMLButtonElement>(null);
+
+  const immersive = desktop && !!selectedArticle && immersiveArticle === selectedArticle;
 
   const groups = useQuery(groupQuery(user.id));
   const sources = useQuery(readerSourcesQuery(user.id));
@@ -165,6 +182,7 @@ export function ReaderPage({ user }: { user: User }) {
 
   function chooseArticle(id: string) {
     if (id) detailOpener.current = articleButtons.current.get(id) ?? null;
+    if (id !== immersiveArticle) setImmersiveArticle(null);
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       if (id) next.set("article", id);
@@ -237,8 +255,12 @@ export function ReaderPage({ user }: { user: User }) {
       event.preventDefault();
       const current = items.findIndex((item) => item.id === selectedArticle);
       const next = items[current < 0 ? 0 : Math.max(0, Math.min(current + (key === "j" ? 1 : -1), items.length - 1))];
+      const wasImmersive = immersive;
       chooseArticle(next.id);
-      if (desktop) articleButtons.current.get(next.id)?.focus();
+      if (desktop) {
+        if (wasImmersive) requestAnimationFrame(() => articleButtons.current.get(next.id)?.focus());
+        else articleButtons.current.get(next.id)?.focus();
+      }
       return;
     }
     if (!detail.data || event.repeat) return;
@@ -262,6 +284,13 @@ export function ReaderPage({ user }: { user: User }) {
   }, []);
 
   const filtered = Object.values(filters).some(Boolean);
+  const activePaneFilterCount = [
+    filters.group_id,
+    filters.source_id,
+    filters.tag_ids,
+    filters.enrichment_status === "failed",
+    filters.dedupe_clusters,
+  ].filter(Boolean).length;
   const items = articles.data?.items ?? [];
   const selected = items.filter((item) => checked.has(item.id));
   const selectionCount = selected.length;
@@ -281,11 +310,17 @@ export function ReaderPage({ user }: { user: User }) {
     sourceError={sourceError} tagsError={tags.error} change={changeFilters}
     retrySources={() => { void sources.refetch(); void groups.refetch(); }} retryTags={() => void tags.refetch()} />;
   const articlePanel = <>
-    {selectedArticle && detail.isPending && <Skeleton label="正在加载文章详情…" />}
-    {detail.isError && <EmptyState icon={CircleAlert} title="无法加载文章详情" description={errorMessage(detail.error)}
-      action={<Button variant="secondary" onClick={() => void detail.refetch()}>重试详情</Button>} />}
-    {stateChange.error && stateChange.variables?.id === selectedArticle && <FormError message={errorMessage(stateChange.error)} />}
-    {detail.data && <ReaderArticleDetail key={detail.data.id} user={user} article={detail.data} updatingState={stateChange.isPending || batchChange.isPending}
+    {selectedArticle && detail.isPending && <div className="reader-detail-status"><Skeleton label="正在加载文章详情…" /></div>}
+    {detail.isError && <div className="reader-detail-status"><EmptyState icon={CircleAlert} title="无法加载文章详情" description={errorMessage(detail.error)}
+      action={<Button variant="secondary" onClick={() => void detail.refetch()}>重试详情</Button>} /></div>}
+    {stateChange.error && stateChange.variables?.id === selectedArticle && (
+      <div className="reader-detail-status"><FormError message={errorMessage(stateChange.error)} /></div>
+    )}
+    {detail.data && <ReaderArticleDetail key={detail.data.id} user={user} article={detail.data}
+      updatingState={stateChange.isPending || batchChange.isPending}
+      canImmersive={desktop}
+      immersive={immersive}
+      onImmersiveChange={(next) => setImmersiveArticle(next && detail.data ? detail.data.id : null)}
       onState={(values) => stateChange.mutate({ id: detail.data.id, values })}
       onEditTags={openEditor}
       onTags={(next) => updateTags(detail.data.id, next)}
@@ -300,20 +335,56 @@ export function ReaderPage({ user }: { user: User }) {
         <WechatImportDialog userId={user.id} trigger={<Button variant="secondary">
           <Link2 aria-hidden="true" />导入公众号文章
         </Button>} />
-        {!desktop && <Drawer side="left" open={filterOpen} onOpenChange={setFilterOpen}
-          title="筛选与来源" description="按来源、阅读状态、标签或摘要状态筛选文章。"
-          trigger={<Button ref={filterTrigger} variant="secondary"><Filter aria-hidden="true" />筛选与来源</Button>}>
-          <div className="overlay-body reader-filter-drawer">{pane}</div>
-        </Drawer>}
-        <details className="reader-shortcuts">
+        {desktop && <details className="reader-shortcuts">
           <summary>快捷键</summary>
           <p><kbd>J</kbd> 下一篇 · <kbd>K</kbd> 上一篇 · <kbd>M</kbd> 已读状态 · <kbd>S</kbd> 收藏 · <kbd>B</kbd> 加入或移出选材篮 · <kbd>T</kbd> 标签</p>
-        </details>
+        </details>}
       </div>
     </header>
-    <div className="reader-grid">
-      {desktop && <aside className="reader-sidebar">{pane}</aside>}
+    <div className="reader-grid" data-immersive={immersive ? "true" : undefined}>
       <section className="reader-list" ref={articleList} tabIndex={0} aria-label="文章列表">
+        <div className="reader-scope-bar">
+          <div className="reader-scope-group" role="group" aria-label="文章范围">
+            <Button variant="ghost" size="compact" aria-pressed={!filters.is_read && !filters.is_starred}
+              onClick={() => changeFilters({ is_read: "", is_starred: "" })}>全部</Button>
+            <Button variant="ghost" size="compact" aria-pressed={filters.is_read === "false"}
+              onClick={() => changeFilters({ is_read: filters.is_read === "false" ? "" : "false", is_starred: "" })}>未读</Button>
+            <Button variant="ghost" size="compact" aria-pressed={filters.is_starred === "true"}
+              onClick={() => changeFilters({ is_read: "", is_starred: filters.is_starred === "true" ? "" : "true" })}>收藏</Button>
+          </div>
+          {desktop ? <Popover.Root open={filterOpen} onOpenChange={setFilterOpen}>
+            <Popover.Trigger asChild>
+              <Button ref={filterTrigger} variant="secondary" size="compact" className="reader-filter-trigger"
+                data-active={activePaneFilterCount > 0 ? "true" : undefined}>
+                <Filter aria-hidden="true" />
+                <span>来源与标签</span>
+                {activePaneFilterCount > 0 && <span className="reader-filter-count number">{activePaneFilterCount}</span>}
+              </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content className="reader-filter-popover" align="end" sideOffset={6} collisionPadding={12}
+                aria-labelledby={filterTitleId}>
+                <div className="reader-filter-popover-header">
+                  <strong id={filterTitleId}>来源与标签</strong>
+                  <Popover.Close asChild>
+                    <Button variant="ghost" size="compact" iconOnly aria-label="关闭来源与标签"><X aria-hidden="true" /></Button>
+                  </Popover.Close>
+                </div>
+                <div className="reader-filter-popover-body">{pane}</div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root> : <Drawer side="left" open={filterOpen} onOpenChange={setFilterOpen}
+            title="筛选与来源" description="按来源、阅读状态、标签或摘要状态筛选文章。"
+            focusOnClose={() => filterTrigger.current}
+            trigger={<Button ref={filterTrigger} variant="secondary" size="compact" className="reader-filter-trigger"
+              data-active={activePaneFilterCount > 0 ? "true" : undefined}>
+              <Filter aria-hidden="true" />
+              <span>筛选与来源</span>
+              {activePaneFilterCount > 0 && <span className="reader-filter-count number">{activePaneFilterCount}</span>}
+            </Button>}>
+            <div className="overlay-body reader-filter-drawer">{pane}</div>
+          </Drawer>}
+        </div>
         <form className="reader-toolbar" role="search" aria-label="筛选文章" onSubmit={apply}>
           <div className="reader-search">
             <Input aria-label="搜索文章" placeholder="搜索标题、摘要或正文" maxLength={255} value={draft} onChange={(event) => setDraft(event.target.value)} />
@@ -330,8 +401,6 @@ export function ReaderPage({ user }: { user: User }) {
               }
             }}><RefreshCw aria-hidden="true" /></Button>
           </div>
-          <Checkbox label="合并近似重复" checked={filters.dedupe_clusters}
-            onCheckedChange={(checked) => changeFilters({ dedupe_clusters: checked === true })} />
         </form>
         {summaryBatchId && <SummaryRetryResult userId={user.id} id={summaryBatchId}
           receipt={retryReceipt?.batch_id === summaryBatchId ? retryReceipt : null} />}
@@ -389,7 +458,9 @@ export function ReaderPage({ user }: { user: User }) {
       </section>
 
       {desktop ? <section className="reader-detail" ref={detailScroll} tabIndex={0} aria-label="文章详情">
-        {selectedArticle ? articlePanel : <EmptyState icon={BookOpen} title="选择一篇文章" description="点击标题打开详情，也可以使用 J 和 K 切换。" />}
+        {selectedArticle ? articlePanel : <div className="reader-detail-status">
+          <EmptyState icon={BookOpen} title="选择一篇文章" description="点击标题打开详情，也可以使用 J 和 K 切换。" />
+        </div>}
       </section> : <Drawer className="reader-detail-drawer" open={!!selectedArticle}
         onOpenChange={(open) => { if (!open) chooseArticle(""); }} focusOnClose={() => detailOpener.current?.isConnected ? detailOpener.current : articleList.current}
         title="文章详情" description="阅读原文、摘要和全文译文。">

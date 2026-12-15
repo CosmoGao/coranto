@@ -113,9 +113,10 @@ for (const theme of THEMES) {
       await page.goto("/reader");
       const list = page.getByRole("region", { name: "文章列表" });
       await expect(list.getByText("共 3 篇")).toBeVisible();
+      await page.getByRole("button", { name: width < 1200 ? /筛选与来源/ : /来源与标签/ }).click();
       const dedupe = page.getByRole("checkbox", { name: "合并近似重复" });
+      await dedupe.focus();
       await dedupe.press("Space");
-      await expect(dedupe).toBeChecked();
       await expect(list.getByText("共 2 篇")).toBeVisible();
       await expect(list.getByText(DUPLICATE)).toHaveCount(0);
       await expect(list.getByText("关联 2 个来源")).toBeVisible();

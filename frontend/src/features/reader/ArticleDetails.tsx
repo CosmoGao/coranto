@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Layers2, Tags } from "lucide-react";
+import { Bookmark, CircleAlert, CircleCheck, ExternalLink, FileText, Languages, Layers2, PanelLeftClose, PanelLeftOpen, Plus, Tags } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
@@ -93,21 +93,23 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
   const { enrichment } = article;
   const failureVersion = enrichment?.can_retry ? enrichment.failure_version : null;
   const inQueue = enrichment?.status === "pending" || enrichment?.status === "processing";
+  const billingLabel = enrichment?.billed_scope === "user" ? "个人配额" : "共享预算";
 
   return <section className="reader-summary" aria-labelledby="reader-summary-title">
-    <div className="reader-section-heading">
-      <h3 id="reader-summary-title">AI 摘要</h3>
-      {article.importance_score !== null && <Badge tone={article.importance_score >= 4 ? "warning" : "neutral"}>
-        重要度 {article.importance_score} / 5
-      </Badge>}
+    <div className="reader-section-heading reader-summary-header">
+      <h3 id="reader-summary-title">AI 情报提要</h3>
+      {article.importance_score !== null && (
+        <Badge tone={article.importance_score >= 5 ? "emphasis" : article.importance_score >= 4 ? "warning" : "neutral"}>
+          重要度 {article.importance_score} / 5
+        </Badge>
+      )}
     </div>
     {!enrichment && <p className="muted">这篇文章暂无 AI 摘要。</p>}
-    {article.can_generate_enrichment && !inQueue && <div>
+    {article.can_generate_enrichment && !inQueue && <div className="reader-summary-cta">
       <p className="muted">按需生成一次摘要将使用你的个人 Token 配额。</p>
       <Button variant="secondary" size="compact" loading={submit.isPending}
         loadingLabel="正在提交…" onClick={() => submit.mutate(undefined)}>生成 AI 摘要</Button>
     </div>}
-    {enrichment && <p className="muted">计费归属：{enrichment.billed_scope === "user" ? "个人配额" : "共享预算"}</p>}
     {enrichment?.status === "failed" && <p className="field-error" role="status">
       {enrichment.retry_id ? "本次重试失败：" : "上次失败："}{enrichment.error_message ?? "摘要加工失败。"}
     </p>}
@@ -129,13 +131,19 @@ function ArticleSummary({ article, user }: { article: ArticleDetail; user: User 
         loadingLabel="正在提交…" onClick={() => submit.mutate(failureVersion)}>重试摘要</Button>
     </div>}
     {submit.error && <FormError message={errorMessage(submit.error)} />}
-    {article.one_liner && <p>{article.one_liner}</p>}
-    {!!enrichment?.key_points.length && <ul>{enrichment.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>}
+    {article.one_liner && <p className="reader-summary-lead">{article.one_liner}</p>}
+    {!!enrichment?.key_points.length && <ul className="reader-summary-points">
+      {enrichment.key_points.map((point, index) => <li key={index}>{point}</li>)}
+    </ul>}
+    {enrichment && <div className="reader-summary-footer">
+      <span className="reader-summary-billing" title={`计费归属：${billingLabel}`}>{billingLabel}</span>
+    </div>}
   </section>;
 }
 
 export function ReaderArticleDetail({
   user, article, onState, updatingState, onEditTags, onTags, onTranslation, onRelated,
+  canImmersive = false, immersive = false, onImmersiveChange,
 }: {
   user: User;
   article: ArticleDetail;
@@ -145,6 +153,9 @@ export function ReaderArticleDetail({
   onTags: (tags: ArticleTag[]) => void;
   onTranslation: (translation: Translation) => void;
   onRelated: (id: string) => void;
+  canImmersive?: boolean;
+  immersive?: boolean;
+  onImmersiveChange?: (immersive: boolean) => void;
 }) {
   const notify = useToast();
   const queue = useOptionalProcessingQueue();
@@ -162,6 +173,13 @@ export function ReaderArticleDetail({
   const names = new Set(article.tags.map(({ name }) => normalizedTag(name)));
   const suggestions = (enrichment?.suggested_tags ?? []).filter((tag) => !names.has(normalizedTag(tag)));
   const displayMode = available ? mode : "original";
+
+  function selectMode(next: Mode) {
+    setMode(next);
+    if (next !== "parallel" && immersive) {
+      onImmersiveChange?.(false);
+    }
+  }
 
   async function request() {
     setTranslationError("");
@@ -195,91 +213,125 @@ export function ReaderArticleDetail({
   }
 
   return (
-    <article className="reader-article">
-      <header className="reader-article-header">
-        <div className="reader-meta">{article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}
-          {article.author && <span> · {article.author}</span>}</div>
-        <h2 tabIndex={-1} data-article-heading>{heading}</h2>
-        {heading !== article.title && <p className="muted">{article.title}</p>}
-        <div className="reader-actions">
-          <Button variant="secondary" size="compact" disabled={updatingState} aria-pressed={article.state.is_read}
-            onClick={() => onState({ is_read: !article.state.is_read })}>
-            <CircleCheck aria-hidden="true" />{article.state.is_read ? "标为未读" : "标为已读"}
-          </Button>
-          <Button variant="secondary" size="compact" disabled={updatingState} aria-pressed={article.state.is_starred}
-            onClick={() => onState({ is_starred: !article.state.is_starred })}>
-            <Bookmark aria-hidden="true" />{article.state.is_starred ? "取消收藏" : "收藏"}
-          </Button>
-          <BasketAction id={article.id} title={heading} inlineFeedback />
-          {link && <a className="reader-external" href={link} target="_blank" rel="noopener noreferrer">打开原网页 <ExternalLink aria-hidden="true" /></a>}
-        </div>
-      </header>
-
-      <ArticleSummary article={article} user={user} />
-
-      <section className="reader-article-tags" aria-labelledby="reader-article-tags-title">
-        <div className="reader-section-heading">
-          <h3 id="reader-article-tags-title">个人标签</h3>
-          <Button variant="ghost" size="compact" disabled={!!adopting}
-            onClick={(event) => onEditTags(event.currentTarget)} data-reader-edit-tags>
-            <Tags aria-hidden="true" />编辑标签
-          </Button>
-        </div>
-        {article.tags.length ? <ul className="reader-chips" aria-label="当前标签">
-          {article.tags.map((tag) => <li key={tag.id}><Badge>{tag.name}</Badge></li>)}
-        </ul> : <p className="muted">暂无标签</p>}
-        {!!suggestions.length && <div className="reader-suggestions" aria-label="建议标签">
-          <span>建议采纳</span>
-          {suggestions.map((tag, index) => <Button key={index} size="compact" variant="secondary" aria-label={`采纳 ${tag}`}
-            disabled={!!adopting} loading={adopting === tag} loadingLabel="正在采纳…" onClick={() => void adopt(tag)}>{tag}</Button>)}
-        </div>}
-        <FormError message={tagError} />
-      </section>
-
-      <RelatedCoverage user={user} id={article.id} onFollow={onRelated} />
-
-      <section className="reader-content" aria-label="文章正文">
-        <div className="reader-content-tools">
-          <div className="reader-actions" role="group" aria-label="正文视图">
+    <article className="reader-article" data-mode={displayMode}>
+      <div className="reader-canvas-bar">
+        <div className="reader-canvas-bar-left">
+          <div className="reader-view-switch" role="group" aria-label="正文视图">
             {MODES.map(({ id, label }) => <Button key={id} size="compact" variant="ghost"
-              aria-pressed={displayMode === id} disabled={id !== "original" && !available} onClick={() => setMode(id)}>{label}</Button>)}
+              aria-pressed={displayMode === id} disabled={id !== "original" && !available}
+              onClick={() => selectMode(id)}>{label}</Button>)}
           </div>
-          {!available && !targetLanguage && <Button size="compact" disabled={inQueue || !article.content_markdown}
+          {!available && !targetLanguage && <Button variant="secondary" size="compact"
+            disabled={inQueue || !article.content_markdown}
             loading={translationBusy} loadingLabel="正在提交…" onClick={() => void request()}>
             <Languages aria-hidden="true" />{translation.status === "failed" ? "重试全文翻译" : "全文翻译"}
           </Button>}
         </div>
-        {inQueue && <div className="reader-actions">
-          <p className="reader-translation-status" role="status">
-            {translation.status === "pending" ? "全文翻译已排队（已加入加工队列）" : "正在翻译全文"}
-            {translation.completed_parts > 0 ? `，已处理 ${translation.completed_parts} 段` : ""}
-          </p>
-          {queue && <Button variant="secondary" size="compact" onClick={(event) => queue.openDrawer(event.currentTarget)}>
-            查看加工队列
-          </Button>}
-        </div>}
-        {targetLanguage && <p className="muted" role="status">原文已是目标语言（{translation.target_lang}）。</p>}
-        {translation.status === "failed" && <p className="field-error" role="status">{translation.error_message}</p>}
-        <FormError message={translationError} />
-        {displayMode === "parallel" ? (
-          <div className="reader-alignment">
-            {translation.segments_json.map((segment) => <div className="reader-segment" key={segment.index}>
-              <div aria-label="原文段落" lang={article.language ?? undefined}>
-                {segment.index === 0 && <h3>原文</h3>}
-                <ArticleMarkdown value={segment.original_md} base={link} />
-              </div>
-              <div aria-label="译文段落" lang={translation.target_lang}>
-                {segment.index === 0 && <h3>译文</h3>}
-                <ArticleMarkdown value={segment.translated_md} base={link} />
-              </div>
-            </div>)}
+        <div className="reader-canvas-bar-right">
+          <Button variant="ghost" size="compact" disabled={updatingState} aria-pressed={article.state.is_read}
+            onClick={() => onState({ is_read: !article.state.is_read })}>
+            <CircleCheck aria-hidden="true" />{article.state.is_read ? "标为未读" : "标为已读"}
+          </Button>
+          <Button variant="ghost" size="compact" disabled={updatingState} aria-pressed={article.state.is_starred}
+            onClick={() => onState({ is_starred: !article.state.is_starred })}>
+            <Bookmark aria-hidden="true" />{article.state.is_starred ? "取消收藏" : "收藏"}
+          </Button>
+          <BasketAction id={article.id} title={heading} inlineFeedback />
+          {canImmersive && displayMode === "parallel" && onImmersiveChange && (
+            <Button variant="secondary" size="compact" aria-pressed={immersive}
+              onClick={() => onImmersiveChange(!immersive)}>
+              {immersive ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+              {immersive ? "展开列表" : "沉浸阅读"}
+            </Button>
+          )}
+          {link && <a className="reader-external" href={link} target="_blank" rel="noopener noreferrer">
+            打开原网页 <ExternalLink aria-hidden="true" />
+          </a>}
+        </div>
+      </div>
+
+      <div className="reader-article-body">
+        <header className="reader-article-header">
+          <div className="reader-masthead-meta">
+            <span className="reader-kicker">{article.source_title}</span>
+            <span className="reader-meta">
+              {" · "}{formatTime(article.published_at ?? article.fetched_at)}
+              {article.author && <span> · {article.author}</span>}
+            </span>
           </div>
-        ) : displayMode === "translated" && translation.translated_markdown ? (
-          <div lang={translation.target_lang}><ArticleMarkdown value={translation.translated_markdown} base={link} /></div>
-        ) : article.content_markdown ? (
-          <div lang={article.language ?? undefined}><ArticleMarkdown value={article.content_markdown} base={link} /></div>
-        ) : <EmptyState icon={FileText} title="暂无正文" description="可打开原网页继续阅读。" />}
-      </section>
+          <h2 tabIndex={-1} data-article-heading>{heading}</h2>
+          {heading !== article.title && <p className="reader-article-subtitle">{article.title}</p>}
+        </header>
+
+        <ArticleSummary article={article} user={user} />
+
+        <section className="reader-content" aria-label="文章正文">
+          {inQueue && <div className="reader-actions">
+            <p className="reader-translation-status" role="status">
+              {translation.status === "pending" ? "全文翻译已排队（已加入加工队列）" : "正在翻译全文"}
+              {translation.completed_parts > 0 ? `，已处理 ${translation.completed_parts} 段` : ""}
+            </p>
+            {queue && <Button variant="secondary" size="compact" onClick={(event) => queue.openDrawer(event.currentTarget)}>
+              查看加工队列
+            </Button>}
+          </div>}
+          {targetLanguage && <p className="muted" role="status">原文已是目标语言（{translation.target_lang}）。</p>}
+          {translation.status === "failed" && <p className="field-error" role="status">{translation.error_message}</p>}
+          <FormError message={translationError} />
+          {displayMode === "parallel" ? (
+            <div className="reader-alignment">
+              {translation.segments_json.map((segment) => <div className="reader-segment" key={segment.index}>
+                <div aria-label="原文段落" lang={article.language ?? undefined}>
+                  {segment.index === 0 && <h3>原文</h3>}
+                  <ArticleMarkdown value={segment.original_md} base={link} />
+                </div>
+                <div aria-label="译文段落" lang={translation.target_lang}>
+                  {segment.index === 0 && <h3>译文</h3>}
+                  <ArticleMarkdown value={segment.translated_md} base={link} />
+                </div>
+              </div>)}
+            </div>
+          ) : displayMode === "translated" && translation.translated_markdown ? (
+            <div lang={translation.target_lang}><ArticleMarkdown value={translation.translated_markdown} base={link} /></div>
+          ) : article.content_markdown ? (
+            <div lang={article.language ?? undefined}><ArticleMarkdown value={article.content_markdown} base={link} /></div>
+          ) : <EmptyState icon={FileText} title="暂无正文" description="可打开原网页继续阅读。" />}
+        </section>
+
+        <section className="reader-article-tags" aria-labelledby="reader-article-tags-title">
+          <div className="reader-section-heading">
+            <h3 id="reader-article-tags-title">个人标签</h3>
+            <Button variant="ghost" size="compact" disabled={!!adopting}
+              onClick={(event) => onEditTags(event.currentTarget)} data-reader-edit-tags>
+              <Tags aria-hidden="true" />编辑标签
+            </Button>
+          </div>
+          {article.tags.length ? <ul className="reader-chips" aria-label="当前标签">
+            {article.tags.map((tag) => <li key={tag.id}><Badge>{tag.name}</Badge></li>)}
+          </ul> : <p className="muted">暂无标签</p>}
+          {!!suggestions.length && <div className="reader-suggestions" aria-label="建议标签">
+            <span className="reader-suggestions-label">建议采纳</span>
+            {suggestions.map((tag, index) => (
+              <button
+                key={index}
+                type="button"
+                className="reader-suggestion-chip"
+                aria-label={adopting === tag ? "正在采纳…" : `采纳 ${tag}`}
+                aria-busy={adopting === tag || undefined}
+                disabled={!!adopting}
+                data-loading={adopting === tag || undefined}
+                onClick={() => void adopt(tag)}
+              >
+                {adopting !== tag && <Plus aria-hidden="true" />}
+                <span>{adopting === tag ? "正在采纳…" : tag}</span>
+              </button>
+            ))}
+          </div>}
+          <FormError message={tagError} />
+        </section>
+
+        <RelatedCoverage user={user} id={article.id} onFollow={onRelated} />
+      </div>
     </article>
   );
 }
