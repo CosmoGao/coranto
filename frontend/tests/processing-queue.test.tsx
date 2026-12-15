@@ -302,13 +302,32 @@ it("全局入口展示实时活跃角标、温和失败提示、CLI 并发条与
   expect(within(drawer).getByText(/当前服务生效上限 2，已占 1/)).toBeVisible();
   expect(within(drawer).getByText("向量化走独立 HTTP 向量服务，不占用 CLI 槽位。")).toBeVisible();
 
-  // 状态语义区分
+  // 状态语义区分 + 单条任务仅 1 枚状态 Badge 与点分隔元信息行（胶囊噪点降幅 75%）
   const taskList = within(drawer).getByRole("list", { name: "加工任务列表" });
+  const taskRows = within(taskList).getAllByRole("listitem");
+  expect(taskRows).toHaveLength(4);
+  for (const row of taskRows) {
+    expect(row.querySelectorAll(".badge")).toHaveLength(1);
+    expect(row.querySelector(".queue-item-eyebrow-meta")).not.toBeNull();
+  }
+  expect(taskRows[0].querySelector(".queue-item-eyebrow-meta")).toHaveTextContent("AI 摘要 · zh-CN · 共享预算");
+  expect(taskRows[1].querySelector(".queue-item-eyebrow-meta")).toHaveTextContent("AI 摘要 · zh-CN · 个人配额");
+  expect(taskRows[2].querySelector(".queue-item-eyebrow-meta")).toHaveTextContent("向量化 · 共享预算");
   expect(within(taskList).getByText("等待槽位中")).toBeVisible();
   expect(within(taskList).getByText("等待摘要")).toBeVisible();
   expect(within(taskList).getByText("执行中")).toBeVisible();
   expect(within(taskList).getByText("执行中的任务不可中止。")).toBeVisible();
   expect(within(taskList).getByText("模型任务超时，可稍后重试。")).toBeVisible();
+
+  // 单条与批量取消均采用 danger-ghost，勾选后标记选中态
+  const rowCancelButton = within(taskList).getByRole("button", { name: "取消排队 等待槽位的文章" });
+  expect(rowCancelButton).toHaveAttribute("data-variant", "danger-ghost");
+  await user.click(within(taskList).getByRole("checkbox", { name: "选择 等待槽位的文章" }));
+  expect(taskRows[1]).toHaveAttribute("data-selected", "true");
+  const bulkRegion = within(drawer).getByRole("region", { name: "批量队列操作" });
+  expect(within(bulkRegion).getByRole("button", { name: "取消所选 (1)" })).toHaveAttribute("data-variant", "danger-ghost");
+  await user.click(within(bulkRegion).getByRole("button", { name: "清空" }));
+  expect(taskRows[1]).not.toHaveAttribute("data-selected");
 
   // 最近补跑批次包含已取消计数
   expect(within(drawer).getByText(/已取消 1/)).toBeVisible();
@@ -574,4 +593,86 @@ it("桌面侧栏紧凑主题保存失败时，错误渲染在账号行下方的�
   await user.click(themeTrigger);
   await user.click(await screen.findByRole("option", { name: "深色" }));
   await waitFor(() => expect(within(sidebar).queryByRole("alert")).toBeNull());
+});
+
+it("选材篮抽屉采用 danger-ghost 清空与分层二次确认条，并将初始焦点落在保留选材", async () => {
+  let cleared = false;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/version")) return Promise.resolve(Response.json({ version: "dev", commit: "" }));
+    if (url.endsWith("/processing-queue/summary")) return Promise.resolve(Response.json(makeSummary()));
+    if (url.endsWith("/basket") && method === "DELETE") {
+      cleared = true;
+      return Promise.resolve(Response.json({ items: [], limit: 200 }));
+    }
+    if (url.endsWith("/basket")) {
+      return Promise.resolve(Response.json({
+        limit: 200,
+        items: cleared ? [] : [
+          {
+            id: "basket-1",
+            added_at: NOW,
+            article: {
+              id: "019abc01-0000-7000-8000-000000000011",
+              title: "Semiconductor Supply Dispatch",
+              title_translated: "半导体供应链早报",
+              source_title: "科技日报",
+              published_at: NOW,
+              fetched_at: NOW,
+            },
+          },
+          {
+            id: "basket-2",
+            added_at: NOW,
+            article: {
+              id: "019abc01-0000-7000-8000-000000000012",
+              title: "电网储能调度周报",
+              title_translated: null,
+              source_title: "能源观察",
+              published_at: NOW,
+              fetched_at: NOW,
+            },
+          },
+        ],
+      }));
+    }
+    return Promise.resolve(Response.json([]));
+  }));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={["/reader"]}>
+      <QueryClientProvider client={client}>
+        <FeedbackProvider>
+          <AppShell user={ADMIN_USER}>
+            <h1>测试页</h1>
+          </AppShell>
+        </FeedbackProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+
+  const sidebar = screen.getByRole("complementary", { name: "应用侧栏" });
+  const basketTrigger = await within(sidebar).findByRole("button", { name: "报告选材篮 2 篇" });
+  await user.click(basketTrigger);
+  const drawer = await screen.findByRole("dialog", { name: "报告选材篮" });
+  expect(within(drawer).getByRole("status")).toHaveTextContent("已选 2 / 200 篇");
+  expect(within(drawer).getByRole("link", { name: "半导体供应链早报" })).toBeVisible();
+
+  const clearButton = within(drawer).getByRole("button", { name: "清空" });
+  expect(clearButton).toHaveAttribute("data-variant", "danger-ghost");
+  await user.click(clearButton);
+
+  expect(drawer.querySelector(".basket-clear-confirm")).toHaveTextContent("清空选材篮中的 2 篇文章？原文章会保留。");
+  const keepButton = within(drawer).getByRole("button", { name: "保留选材" });
+  const confirmButton = within(drawer).getByRole("button", { name: "确认清空" });
+  expect(keepButton).toHaveAttribute("data-variant", "secondary");
+  expect(confirmButton).toHaveAttribute("data-variant", "danger");
+  await waitFor(() => expect(keepButton).toHaveFocus());
+
+  await user.click(confirmButton);
+  await waitFor(() => expect(cleared).toBe(true));
+  expect(within(drawer).getByRole("status")).toHaveTextContent("已选 0 / 200 篇");
 });

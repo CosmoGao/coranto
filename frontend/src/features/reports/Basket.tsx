@@ -108,46 +108,64 @@ export function BasketContents({ close, compact = false }: { close?: () => void;
   const count = items.length;
   return <>
     <div className={compact ? undefined : "overlay-body basket-drawer-items"}>
-      {basket.query.isPending && <Skeleton label="正在读取选材篮…" rows={2} />}
+      {basket.query.isPending && <Skeleton label="正在读取选材篮…" rows={2} variant="list" />}
       {basket.query.error && <EmptyState icon={CircleAlert} title="选材篮读取失败"
         description={errorMessage(basket.query.error)}
         action={<Button variant="secondary" onClick={() => void basket.query.refetch()}>重试选材篮</Button>} />}
       {basket.change.error && <p className="field-error" role="alert">{errorMessage(basket.change.error)}</p>}
       {basket.query.data && <>
-        {!compact && <p className="muted number" role="status">已选 {count} / {basket.query.data.limit} 篇</p>}
+        {!compact && (
+          <div className="basket-count-bar">
+            <p className="basket-count-status muted number" role="status">
+              已选 {count} / {basket.query.data.limit} 篇
+            </p>
+          </div>
+        )}
         {count ? <ul className="basket-items" aria-label="选材篮文章">
           {items.map(({ id, article }) => {
             const title = article.title_translated || article.title;
             return <li key={id}>
-              <div>
-                {compact ? <strong>{title}</strong> : <Link to={"/reader?article=" + article.id} onClick={close}>{title}</Link>}
-                <p className="muted">{article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}</p>
+              <div className="basket-item-body">
+                {compact ? (
+                  <strong className="basket-item-title">{title}</strong>
+                ) : (
+                  <Link className="basket-item-title" to={"/reader?article=" + article.id} onClick={close}>{title}</Link>
+                )}
+                <p className="basket-item-meta muted number">
+                  {article.source_title} · {formatTime(article.published_at ?? article.fetched_at)}
+                </p>
               </div>
               <Button variant="ghost" size="compact" iconOnly aria-label={"移出选材篮 " + title}
                 disabled={!basket.available}
                 onClick={() => basket.change.mutate({ action: "remove", ids: [article.id] })}><X aria-hidden="true" /></Button>
             </li>;
           })}
-        </ul> : <p className="muted">从筛选结果、阅读器或情报大屏加入文章。</p>}
+        </ul> : <p className="basket-empty muted">从筛选结果、阅读器或情报大屏加入文章。</p>}
       </>}
     </div>
-    {!compact && <div className="form-actions basket-drawer-actions">
-      {confirmClear && count > 0 ? <>
-        <p>清空选材篮中的 {count} 篇文章？原文章会保留。</p>
-        <Button ref={cancel} variant="secondary" disabled={basket.change.isPending}
-          onClick={() => setConfirmClear(false)}>保留选材</Button>
-        <Button variant="danger" loading={basket.change.isPending} loadingLabel="正在清空…"
-          onClick={() => basket.change.mutate({ action: "clear" }, { onSuccess: () => setConfirmClear(false) })}>确认清空</Button>
-      </> : <>
-        <Button variant="secondary" disabled={!count || !basket.available} onClick={() => {
-          setConfirmClear(true);
-          requestAnimationFrame(() => cancel.current?.focus());
-        }}>清空</Button>
-        {count > 0 && <Link to="/reports#report-generator" className="button" data-variant="primary" onClick={close}>
-          <span className="button-content">去生成报告<ArrowRight aria-hidden="true" /></span>
-        </Link>}
-      </>}
-    </div>}
+    {!compact && (
+      <div className="form-actions basket-drawer-actions" data-confirming={(confirmClear && count > 0) || undefined}>
+        {confirmClear && count > 0 ? <>
+          <div className="basket-clear-confirm">
+            <p className="number">清空选材篮中的 {count} 篇文章？原文章会保留。</p>
+          </div>
+          <div className="basket-clear-buttons">
+            <Button ref={cancel} variant="secondary" disabled={basket.change.isPending}
+              onClick={() => setConfirmClear(false)}>保留选材</Button>
+            <Button variant="danger" loading={basket.change.isPending} loadingLabel="正在清空…"
+              onClick={() => basket.change.mutate({ action: "clear" }, { onSuccess: () => setConfirmClear(false) })}>确认清空</Button>
+          </div>
+        </> : <>
+          <Button variant="danger-ghost" disabled={!count || !basket.available} onClick={() => {
+            setConfirmClear(true);
+            requestAnimationFrame(() => cancel.current?.focus());
+          }}>清空</Button>
+          {count > 0 && <Link to="/reports#report-generator" className="button" data-variant="primary" onClick={close}>
+            <span className="button-content">去生成报告<ArrowRight aria-hidden="true" /></span>
+          </Link>}
+        </>}
+      </div>
+    )}
   </>;
 }
 

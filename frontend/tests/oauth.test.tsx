@@ -50,14 +50,40 @@ it("空提供商列表保留本地登录界面，忽略任意错误参数", asyn
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("初次设置管理员时不读取外部登录提供商", async () => {
+it("初次设置管理员时不读取外部登录提供商，并展示邸报品牌印徽、副标与顶栏紧凑主题控件", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(Response.json({})));
   vi.stubGlobal("fetch", fetch);
   mount(<AuthPage setup />, "/setup?oauth_error=invalid_state");
-  expect(screen.getByRole("heading", { name: "创建管理员" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "创建管理员", level: 1 })).toBeVisible();
+  expect(screen.getByText("AI Native 多用户信息聚合与情报简报台")).toBeVisible();
+  expect(screen.getByText("创建首个账号后，即可邀请成员并分配日配额。")).toBeVisible();
+  const seal = document.querySelector(".auth-seal");
+  expect(seal).not.toBeNull();
+  expect(seal).toHaveAttribute("aria-hidden", "true");
+  const themeTrigger = screen.getByRole("combobox", { name: "界面主题" });
+  expect(themeTrigger).toHaveAttribute("data-icon-only", "true");
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   expect(fetch.mock.calls.map(([path]) => path)).not.toContain("/api/v1/auth/oauth/providers");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("登录页展示品牌副标与多 OAuth 外部登录分隔及完整按钮列表", async () => {
+  const providers = [
+    provider,
+    { slug: "oidc-corp", provider_type: "oidc", display_name: "企业单点登录" },
+    { slug: "github-ent", provider_type: "oidc", display_name: "研发代码平台" },
+    { slug: "sso-backup", provider_type: "oidc", display_name: "灾备身份目录" },
+  ];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((path) => Promise.resolve(
+    Response.json(String(path).endsWith("/oauth/providers") ? providers : {}),
+  )));
+  mount(<AuthPage setup={false} />, "/login");
+  expect(screen.getByRole("heading", { name: "登录邸报", level: 1 })).toBeVisible();
+  expect(screen.getByText("AI Native 多用户信息聚合与情报简报台")).toBeVisible();
+  const group = await screen.findByRole("group", { name: "外部账号登录" });
+  expect(screen.getByText("或使用外部账号登录")).toBeVisible();
+  expect(within(group).getAllByRole("link")).toHaveLength(4);
+  expect(within(group).getByRole("link", { name: "使用灾备身份目录登录" })).toBeVisible();
 });
 
 it("环境变量托管项提供连接测试，飞书编辑支持自动绑定且密钥默认留空", async () => {

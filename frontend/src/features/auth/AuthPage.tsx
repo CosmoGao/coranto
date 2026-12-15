@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
+import brand from "../../../../docs/frontend-standard/project-brand.json";
 import { sessionKey, setupKey, type User } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { oauthErrorMessage, oauthProvidersQuery, oauthStartUrl } from "../../api/oauth";
-import { PublicShell } from "../../components/layout/AppShell";
+import { BrandMark, PublicShell } from "../../components/layout/AppShell";
 import { Button } from "../../components/ui/Button";
 import { Field, Input } from "../../components/ui/Fields";
 import { FormError } from "../../components/ui/Surfaces";
@@ -66,8 +67,19 @@ export function AuthPage({ setup, next = "/reader" }: { setup: boolean; next?: s
     <PublicShell>
       <form className="auth-form card" noValidate onSubmit={save} aria-labelledby="auth-title">
         <div className="auth-heading">
+          <div className="auth-masthead">
+            <BrandMark className="auth-seal" />
+            <div className="auth-masthead-copy">
+              <p className="auth-brand-kicker">
+                <span className="auth-brand-zh">{brand.nameZh}</span>
+                <span className="auth-brand-en" lang="en">{brand.nameEn}</span>
+              </p>
+              <p className="auth-tagline">AI Native 多用户信息聚合与情报简报台</p>
+            </div>
+          </div>
+          <div className="auth-rule" aria-hidden="true" />
           <h1 id="auth-title">{setup ? "创建管理员" : "登录邸报"}</h1>
-          {setup && <p>创建首个账号后，即可邀请成员并分配日配额。</p>}
+          {setup && <p className="auth-setup-note">创建首个账号后，即可邀请成员并分配日配额。</p>}
         </div>
         <div className="auth-fields form-fields">
           <FormError message={submit.error ? errorMessage(submit.error) : oauthError} />
@@ -102,13 +114,18 @@ export function AuthPage({ setup, next = "/reader" }: { setup: boolean; next?: s
             {setup ? "创建管理员" : "登录"}<ArrowRight aria-hidden="true" />
           </Button>
           {external.length > 0 && (
-            <div className="auth-external" role="group" aria-label="外部账号登录">
-              {external.map((provider) => (
-                <a key={provider.slug} className="button" data-variant="secondary"
-                  href={oauthStartUrl(provider.slug, "login", next)}>
-                  <span className="button-content">使用{provider.display_name}登录</span>
-                </a>
-              ))}
+            <div className="auth-external-section">
+              <p className="auth-external-divider">
+                <span>或使用外部账号登录</span>
+              </p>
+              <div className="auth-external" role="group" aria-label="外部账号登录">
+                {external.map((provider) => (
+                  <a key={provider.slug} className="button" data-variant="secondary"
+                    href={oauthStartUrl(provider.slug, "login", next)}>
+                    <span className="button-content">使用{provider.display_name}登录</span>
+                  </a>
+                ))}
+              </div>
             </div>
           )}
         </div>

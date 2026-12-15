@@ -273,7 +273,7 @@ function RetryAllFailedDialog({
         }}
       >
         <div className="overlay-body form-fields">
-          {preview.isPending && <Skeleton label="正在核算可重排失败任务…" rows={2} />}
+          {preview.isPending && <Skeleton label="正在核算可重排失败任务…" rows={2} variant="list" />}
           {preview.error && (
             <>
               <FormError message={errorMessage(preview.error)} />
@@ -486,7 +486,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
 
   return (
     <div className="overlay-body queue-drawer-body">
-      {summaryPending && !summary && <Skeleton label="正在读取队列概览…" rows={2} />}
+      {summaryPending && !summary && <Skeleton label="正在读取队列概览…" rows={2} variant="list" />}
       {!!summaryError && !summary && (
         <EmptyState
           icon={CircleAlert}
@@ -600,7 +600,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
               重试所选 ({selectedRetryable.length})
             </Button>
             <Button
-              variant="ghost"
+              variant="danger-ghost"
               size="compact"
               disabled={!selectedCancellable.length || mutating}
               loading={cancelMutation.isPending && busyRowId === null}
@@ -618,7 +618,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
         {actionNotice && <p className="queue-status-notice" role="status">{actionNotice}</p>}
       </div>
 
-      {itemsQuery.isPending && <Skeleton label="正在加载加工队列…" rows={3} />}
+      {itemsQuery.isPending && <Skeleton label="正在加载加工队列…" rows={3} variant="list" />}
       {itemsQuery.isError && (
         <EmptyState
           icon={CircleAlert}
@@ -658,11 +658,15 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
                       }}
                     />
                     <div className="queue-item-body">
-                      <div className="queue-item-badges">
-                        <Badge>{TASK_TYPE_LABELS[item.task_type]}</Badge>
-                        {item.target_lang && <Badge>{item.target_lang}</Badge>}
+                      <div className="queue-item-eyebrow">
                         <Badge tone={badge.tone}>{badge.label}</Badge>
-                        <Badge>{item.billed_scope === "user" ? "个人配额" : "共享预算"}</Badge>
+                        <span className="queue-item-eyebrow-meta">
+                          {[
+                            TASK_TYPE_LABELS[item.task_type],
+                            item.target_lang,
+                            item.billed_scope === "user" ? "个人配额" : "共享预算",
+                          ].filter(Boolean).join(" · ")}
+                        </span>
                       </div>
 
                       <div className="queue-item-title">
@@ -675,7 +679,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
                         )}
                       </div>
 
-                      <p className="queue-item-meta">
+                      <p className="queue-item-meta number">
                         {item.source_title} · {formatTime(item.updated_at)}
                         {!item.article_accessible && " · 未订阅该共享源"}
                       </p>
@@ -723,7 +727,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
                           )}
                           {item.can_cancel && (
                             <Button
-                              variant="ghost"
+                              variant="danger-ghost"
                               size="compact"
                               aria-label={`取消排队 ${item.article_title}`}
                               disabled={mutating}
@@ -800,7 +804,7 @@ function QueueContents({ onNavigate }: { onNavigate: () => void }) {
 
       <section className="queue-batches" aria-label="最近摘要补跑批次">
         <h3>最近摘要补跑批次</h3>
-        {batchesQuery.isPending && <Skeleton label="正在加载最近批次…" rows={1} />}
+        {batchesQuery.isPending && <Skeleton label="正在加载最近批次…" rows={1} variant="list" />}
         {batchesQuery.isError && (
           <div>
             <FormError message={errorMessage(batchesQuery.error)} />
