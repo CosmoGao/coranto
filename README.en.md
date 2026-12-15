@@ -18,6 +18,7 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Filter the reader to failed summaries and select the articles to retry on the current page. The confirmation shows how many articles use the personal quota or shared budget. After submission, you can check each result. An administrator with access to a shared article can retry its summary.
 - A global **Processing Queue** button and right-side drawer in the sidebar and mobile header unify AI summaries, full-text translations, and embeddings across every page. It shows live active counts, sanitized native CLI concurrency slots, and recent retry batches, with single/bulk retry, one-click retry-all-failed (beyond the 100-article page cap, with personal vs. shared quota breakdown), and safe cancellation of pending jobs.
+- The Queue and Basket buttons in the desktop sidebar and mobile header show `99+` for counts above 99. Open either drawer for exact figures. Desktop tooltips and screen reader labels also give the full counts.
 - Built on the unified **Editorial Gazette** visual system and an original geometric vermilion brand mark across the entire application—covering Reader, Intelligence Wall, Reports, Sources & AI Scraper Studio, Tags, Personal Settings, System Administration, Processing Queue & Basket drawers, and Login/Setup pages—with paper-and-ink light mode and warm-charcoal dark mode. Powered by a minimal auditable CSS reset (zero CSS framework bloat), shared accessible Tabs and keyboard `ActionMenu`, restrained 120–180ms micro-transitions (strictly honoring `prefers-reduced-motion: reduce`), and four content-shaped skeleton variants. All typography and icons are self-hosted (zero external CDN requests, with `/site.webmanifest` explicitly served as `application/manifest+json`) and verified against WCAG 2.1 AA contrast and site-wide `axe-core` checks.
 - The Reader uses a collapsible three-pane desktop layout (reading canvas ≥55% width, opening directly to article prose above the fold), with one-click immersive bilingual comparison, keyboard shortcuts, and bulk reading actions. The Intelligence Wall uses an independent two-column flow layout with unified hot-event cards, grouped columns, live incoming stream, trending tags, and highlighted unhealthy-source alerts.
 - The report workbench combines quick and collapsible advanced filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and render in a centered publication measure (`68ch–72ch`) with collapsed generation metadata, compact superscript inline citations, archival snapshots, and Markdown export.
@@ -112,7 +113,7 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.8.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.8.1 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
 Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
 
@@ -254,6 +255,14 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.8.0 to v0.8.1
+
+This patch fixes overlapping text on the Queue and Basket buttons when counts are large and the queue failure indicator is visible. **No database migration, backend API changes or environment variable changes are required.**
+
+1. Verify backups from the same recovery point. Keep the existing configuration, keys and all volumes, including `cli_homes` if enabled. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.8.1 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1). If using tags, set `CORANTO_VERSION=v0.8.1`. Recreate the application containers with the existing Compose project and profiles.
+2. Confirm that `/api/v1/version` returns `v0.8.1 / 06d6682` and `docker compose exec backend alembic current` still reports `0021_processing_queue_cancel_states`. Check service health. For counts above 99, verify that the buttons show `99+`, the failure indicator leaves the text legible and the drawers show exact figures.
+3. **To roll back to v0.8.0**, pause traffic, let in-flight jobs finish and stop the new application services and optional runner. Keep the keys and volumes. Restore the [pinned v0.8.0 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0) and original configuration, then recreate the application containers. No database downgrade is required. Check for `v0.8.0 / 98cb379` and healthy services before resuming traffic.
 
 #### Upgrade from v0.7.1 to v0.8.0
 

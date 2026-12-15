@@ -4,9 +4,57 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.8.1](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1) - 2026-12-15
+
 ### 修复
 
-- **队列与选材篮紧凑入口 `99+` 上限与防重叠布局。** 桌面侧栏与移动端顶栏的「队列」「选材篮」入口在计数超过 `99` 时统一展示 `99+`（`0`–`99` 原样展示），并同步优化侧栏双栏列宽分配、图标与计数字号及标签防溢出排版，消除大数值及存在失败红点时的文字重叠。按钮 `aria-label`、桌面悬停 `title` 及打开后的加工队列、选材篮抽屉内统计均继续保留完整精确整数；本修复为纯前端改动，零数据库迁移（数据库版本维持 `0021_processing_queue_cancel_states`），并将 `processing-queue.browser.spec.ts` 纳入 `frontend-ci` 自动门禁。
+- **队列与选材篮的大数显示。** 桌面侧栏和移动端顶栏的两个入口在计数为 0–99 时显示原数，超过 99 时显示 `99+`。调整双栏宽度、图标和计数间距，避免大数和失败红点挤压按钮文字。[紧凑入口修复 #76](https://github.com/CosmoGao/coranto/pull/76)
+- **精确计数与无障碍。** 例如有 2825 项活跃任务、12 项失败时，队列按钮显示 `99+` 和红点，读屏名称（`aria-label`）同时包含 `99+` 和精确数字。桌面悬停提示（`title`）、两个抽屉及报告页仍显示精确统计。
+- `frontend-ci` 新增 `processing-queue.browser.spec.ts` 回归检查，覆盖桌面和移动布局、浅深主题、强制颜色模式及 WCAG 2.5.3 可见标签与无障碍名称匹配。
+
+### 安装与从 v0.8.0 升级
+
+**无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无后端 API 与环境变量变更。**
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.8.1/README.md#快速启动ghcr-预构建镜像)生成独立的应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.8.1`。使用原生 CLI 时还需配置 Runner 地址、共享密钥并启用 `cli` profile。
+
+1. 保存 [v0.8.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0)和原配置。暂停流量，等在途任务完成后停写并停止已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.8.1/README.md#升级前备份与回退)加密保存并校验同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、配置和密钥。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。
+2. 沿用原 Compose 项目、网络、持久卷、`CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.8.1`。
+3. 运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。使用 Portainer 时更新并重新部署原 Stack。
+4. 检查各服务健康状态，确认 `/api/v1/healthz`、`/api/v1/readyz` 返回 HTTP 200，`/api/v1/version` 返回 `v0.8.1 / 06d6682`。用 `docker compose exec backend alembic current` 核对数据库版本。计数超过 99 时，确认按钮显示 `99+`、失败红点不遮挡文字，打开抽屉核对精确数字。
+
+### 回退至 v0.8.0
+
+暂停流量，等待在途任务结束，停止新版应用和已启用的 Runner。核对升级后的写入，保留原密钥及 PostgreSQL、Redis 和 `cli_homes` 卷，直接切回 [v0.8.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0)和对应配置，重新创建应用容器，**无需数据库降级**。核对版本为 `v0.8.0 / 98cb379`、数据库仍为 `0021_processing_queue_cancel_states` 且服务健康后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.8.1`](https://github.com/CosmoGao/coranto/tree/v0.8.1) 指向 [`06d66822e5f320d3c2decf8761396fb26a2aee09`](https://github.com/CosmoGao/coranto/commit/06d66822e5f320d3c2decf8761396fb26a2aee09)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49602997601) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49606364132) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.8.1`、`0.8` 和 `latest` 都指向该镜像的同一个多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.8.1@sha256:7202cb38daec1aa2433a727da6ca7a48aa3485f21773ae82c75cbc2892d32d64`
+- `ghcr.io/cosmogao/coranto-web:v0.8.1@sha256:3bb3d272b06ed4cece412182a63f0f3c711833112e44ea0de5bd1ea8f69c2bb5`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.8.1@sha256:efc4934c7f54937a9266a4dedb6bf8d15a29aa87efc5e01f39424c8f25dcf790`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.8.1@sha256:054c091b37d60b526ba2cdb81354c2b4293666c02f63a35f440ead454da028d9`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:69074205c363299f57bd8db2eeb4e78a500b168a906d6c3ac2185c1289508eb4` | `sha256:60465af762661f218e9f34f631f883eb079486eb9b81c3a337dd340f3c4f9994` |
+| web | `sha256:2ae27cfd62fefa9176532a1ead2b93a9a8714f40f89f0d71ffc57a6e832a79e6` | `sha256:33ca9d67af62af5f29132569ea07cbe0c4372c2d51fcbc359942278df2c290ba` |
+| sandbox | `sha256:a766b2a60c9031bd918e470e83d8ac5728570846a1e7102ba503fff894f94057` | `sha256:edbc67404947972132527740a05a7c9619d556d6a0b54faf92f7871361eb95dc` |
+| cli-runner | `sha256:d79eacd23c96727dff43bde68b67444bfe4717257dac3e69331bec84ebbb42e8` | `sha256:201398aa5f5a5f1a9506ddea9445ad87dcd7f8f94528f0e0bacf79e295d697cb` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.8.1`、上述完整提交和许可证 `Apache-2.0` 一致。在空 Docker 配置下，按索引摘要匿名拉取了四张 `linux/amd64` 镜像和 `linux/arm64` Web 镜像。
+
+两个架构的 Web 镜像中，前端产物均与发布提交的本地构建一致。Nginx 配置、9 个 SVG/PNG 文件和站点清单与源码一致，内联主题脚本哈希匹配 CSP。在 `linux/amd64` 容器实测 `/site.webmanifest` 返回 HTTP 200 和 `Content-Type: application/manifest+json`，保留 `Content-Security-Policy`、`X-Content-Type-Options`、`X-Frame-Options` 和 `Referrer-Policy`。
+
+</details>
+
+本版还包含 [v0.8.0 发布文档 #75](https://github.com/CosmoGao/coranto/pull/75)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.8.0...v0.8.1)
 
 ## [v0.8.0](https://github.com/CosmoGao/coranto/releases/tag/v0.8.0) - 2026-12-15
 
