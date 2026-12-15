@@ -33,7 +33,9 @@ export function WallArticle({ article, open, compact = false }: {
     {!compact && article.one_liner && <p>{article.one_liner}</p>}
     <div className="wall-chips">
       {article.importance_score !== null && article.importance_score >= 4 &&
-        <Badge><ChevronsUp aria-hidden="true" />高重要度 {article.importance_score}/5</Badge>}
+        <Badge tone={article.importance_score >= 5 ? "emphasis" : "warning"}>
+          <ChevronsUp aria-hidden="true" />高重要度 {article.importance_score}/5
+        </Badge>}
       {!compact && <>
         <span className="muted">{article.state.is_read ? "已读" : "未读"}</span>
         {article.state.is_starred && <Badge><Bookmark aria-hidden="true" />已收藏</Badge>}

@@ -18,7 +18,7 @@ import { WallPresentationBar } from "./WallPresentationBar";
 import { WallQueryContent } from "./WallQueryContent";
 import { WallHealthPanel, WallStreamPanel, WallTrendsPanel } from "./WallSidePanels";
 import { usePresentation } from "./usePresentation";
-import { wallWidgetTitle } from "./wallLayout";
+import { groupWallBands, wallWidgetTitle } from "./wallLayout";
 import "./wall.css";
 
 const METRICS = [
@@ -39,12 +39,12 @@ function Overview({ user, widget, refreshSeconds }: {
     <WallQueryContent label={label} query={query}>{(metrics) => <dl className="wall-metrics">
       {METRICS.map(({ key, label, recent }) => {
         const alert = key === "unhealthy_sources_count" && metrics[key] > 0;
-        return <Card key={key} className="wall-metric">
+        return <Card key={key} className="wall-metric" data-alert={alert ? "true" : undefined}>
           <dt className="wall-line">
             <span>{label}</span>
             <span className="wall-caption">{recent ? "近 24 小时" : "当前"}</span>
           </dt>
-          <dd className="wall-metric-value number" data-alert={alert || undefined}>
+          <dd className="wall-metric-value number" data-alert={alert ? "true" : undefined}>
             {alert && <TriangleAlert aria-hidden="true" />}{metrics[key].toLocaleString("zh-CN")}
           </dd>
           <dd className="wall-caption">
@@ -166,6 +166,15 @@ export function WallPage({ user }: { user: User }) {
     else next.delete("cluster");
     setParams(next, { replace: true });
   }
+  function renderWidget(widget: WallWidgetView) {
+    return <div key={widget.id} data-span={widget.span} className="wall-grid-item">
+      <Panel key={layoutChanges + ":" + JSON.stringify(widget.config)} user={user} widget={widget}
+        refreshSeconds={refreshSeconds} open={open} openCluster={(id, trigger) => {
+          clusterOpener.current = trigger;
+          chooseCluster(id);
+        }} />
+    </div>;
+  }
   return <div className="wall-page" data-presenting={presenting ? "true" : undefined}
     data-density={presenting ? settings?.density : undefined}>
     {presenting && settings ? <WallPresentationBar user={user} settings={settings} heading={heading}
@@ -180,14 +189,26 @@ export function WallPage({ user }: { user: User }) {
       </div>
     </header>}
     <div className="wall-content">
-      <WallQueryContent label="大屏布局" query={layout}>{({ widgets }) => <div className="wall-grid">
-        {widgets.filter(({ visible }) => visible).map((widget) => <div key={widget.id} data-span={widget.span} className="wall-grid-item">
-          <Panel key={layoutChanges + ":" + JSON.stringify(widget.config)} user={user} widget={widget}
-            refreshSeconds={refreshSeconds} open={open} openCluster={(id, trigger) => {
-              clusterOpener.current = trigger;
-              chooseCluster(id);
-            }} />
-        </div>)}
+      <WallQueryContent label="大屏布局" query={layout}>{({ widgets }) => <div className="wall-bands">
+        {groupWallBands(widgets).map((band) => {
+          switch (band.kind) {
+            case "full":
+              return renderWidget(band.widget);
+            case "split":
+              return <div key={`split:${band.main[0].id}:${band.aside[0].id}`} className="wall-band-split">
+                <div className="wall-band-main">{band.main.map(renderWidget)}</div>
+                <div className="wall-band-aside">{band.aside.map(renderWidget)}</div>
+              </div>;
+            case "wide-only":
+              return <div key={`wide:${band.widgets[0].id}`} className="wall-band-wide">
+                {band.widgets.map(renderWidget)}
+              </div>;
+            case "narrow-only":
+              return <div key={`narrow:${band.widgets[0].id}`} className="wall-band-narrow">
+                {band.widgets.map(renderWidget)}
+              </div>;
+          }
+        })}
       </div>}</WallQueryContent>
     </div>
     {layoutOpen && layout.data && <WallLayoutDrawer user={user} layout={layout.data} close={() => setLayoutOpen(false)}

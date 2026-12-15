@@ -87,18 +87,17 @@ export function WallClusterPanel({ user, widget, refreshSeconds, open }: {
     </div>
     <Card className="wall-surface">
       <WallQueryContent label={label} query={clusters}>{({ items }) => items.length
-        ? <ul className="wall-entries">
+        ? <ul className="wall-entries wall-cluster-list">
           {items.map((cluster) => <li key={cluster.id}>
-            <div className="wall-cluster-card">
-              <button className="wall-article" type="button" aria-haspopup="dialog"
-                onClick={(event) => open(cluster.id, event.currentTarget)}>
-                <strong>{cluster.title}</strong>
-                <span className="wall-chips"><Badge>
-                  <Layers2 aria-hidden="true" />{cluster.source_count} 个来源
-                </Badge><span className="muted">{cluster.article_count} 篇报道</span></span>
-              </button>
-              {cluster.summary && <p>{cluster.summary}</p>}
-            </div>
+            <button className="wall-cluster-card" type="button" aria-haspopup="dialog"
+              onClick={(event) => open(cluster.id, event.currentTarget)}>
+              <span className="wall-cluster-meta wall-chips">
+                <Badge><Layers2 aria-hidden="true" />{cluster.source_count} 个来源</Badge>
+                <span className="wall-caption number">{cluster.article_count} 篇报道</span>
+              </span>
+              <span className="wall-cluster-title">{cluster.title}</span>
+              {cluster.summary && <span className="wall-cluster-summary">{cluster.summary}</span>}
+            </button>
           </li>)}
         </ul>
         : <p className="wall-empty">{widget.config.multi_source_only ? "这一时段暂无多源事件。" : "这一时段暂无事件。"}</p>}
