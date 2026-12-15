@@ -112,7 +112,7 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.6.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.7.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
 Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
 
@@ -254,6 +254,14 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.6.0 to v0.7.0
+
+The first Editorial Gazette release updates the brand icons, reader, report workspace and intelligence wall. **No database migration is required. The backend API and environment variables are unchanged.**
+
+1. Verify backups from the same recovery point. Keep the application keys, shared runner token and any existing `cli_homes` credentials volume. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.7.0 images](https://github.com/CosmoGao/coranto/releases/tag/v0.7.0). If using tags, set `CORANTO_VERSION=v0.7.0`. Recreate the application containers with the existing Compose project and profiles.
+2. Verify that `/api/v1/version` returns `v0.7.0 / 8928e5f` and `docker compose exec backend alembic current` still reports `0021_processing_queue_cancel_states`. Check service health, `/favicon.svg` and the three updated pages.
+3. **To roll back to v0.6.0**, pause traffic and let in-flight jobs finish. Restore the [previous image pins](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) and configuration, then recreate the application containers with the same volumes and keys. No database downgrade is required. Check for `v0.6.0 / 31ef215` and healthy services before resuming traffic.
 
 #### Upgrade from v0.5.2 to v0.6.0
 
