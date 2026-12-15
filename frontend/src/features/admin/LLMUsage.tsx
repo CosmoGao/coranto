@@ -83,7 +83,7 @@ export function LLMUsage({ userId }: { userId: string }) {
   }
 
   return <section className="admin-page" aria-labelledby="usage-title">
-    <header className="page-header"><div><h1 id="usage-title">Token 用量审计</h1><p>按 UTC 日期查看模型用量与配额拦截。</p></div></header>
+    <header className="page-header"><div><h2 id="usage-title">Token 用量审计</h2><p>按 UTC 日期查看模型用量与配额拦截。</p></div></header>
     <Card className="llm-results">
       <form className="usage-filters" onSubmit={apply} aria-label="筛选 Token 用量">
         <Field label="计费归属">
@@ -113,15 +113,15 @@ export function LLMUsage({ userId }: { userId: string }) {
           {users.isError && <Button variant="ghost" onClick={() => void users.refetch()}>重试用户列表</Button>}
         </div>
       </form>
-      {audit.isPending && <Skeleton label="正在加载用量记录…" />}
-      {audit.isError && <EmptyState icon={CircleAlert} title="无法加载用量记录" description={errorMessage(audit.error)}
+      {audit.isPending && <Skeleton label="正在加载用量记录…" variant="table" />}
+      {audit.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载用量记录" description={errorMessage(audit.error)}
         action={<Button variant="secondary" onClick={() => void audit.refetch()}>重试</Button>} />}
       {audit.data && <div className="usage-results" aria-busy={audit.isFetching}>
         <dl className="usage-totals">
-          <div><dt>总 Token</dt><dd>{number.format(audit.data.summary.total_tokens)}</dd></div>
-          <div><dt>输入 / 输出 Token</dt><dd>{number.format(audit.data.summary.prompt_tokens)} / {number.format(audit.data.summary.completion_tokens)}</dd></div>
-          <div><dt>调用 / 失败</dt><dd>{number.format(audit.data.summary.calls)} / {number.format(audit.data.summary.errors)}</dd></div>
-          <div><dt>配额拦截</dt><dd>{number.format(audit.data.summary.quota_blocked)}</dd></div>
+          <div><dt>总 Token</dt><dd className="number">{number.format(audit.data.summary.total_tokens)}</dd></div>
+          <div><dt>输入 / 输出 Token</dt><dd className="number">{number.format(audit.data.summary.prompt_tokens)} / {number.format(audit.data.summary.completion_tokens)}</dd></div>
+          <div><dt>调用 / 失败</dt><dd className="number">{number.format(audit.data.summary.calls)} / {number.format(audit.data.summary.errors)}</dd></div>
+          <div><dt>配额拦截</dt><dd className="number">{number.format(audit.data.summary.quota_blocked)}</dd></div>
         </dl>
         {!!audit.data.groups.length && <details className="usage-groups">
           <summary>按日、计费方、任务和档位汇总</summary>
@@ -129,7 +129,7 @@ export function LLMUsage({ userId }: { userId: string }) {
             <thead><tr><th scope="col">日期</th><th scope="col">计费方</th><th scope="col">任务与档位</th>
               <th scope="col" className="number">总 Token</th><th scope="col" className="number">配额拦截</th></tr></thead>
             <tbody>{audit.data.groups.map((group) => <tr key={[group.day, group.billed_scope, group.user_id, group.task_type, group.model_tier].join("/")}>
-              <td>{group.day}</td><td>{account(group)}</td><td>{TASKS[group.task_type]} · {TIERS[group.model_tier]}</td>
+              <td className="usage-time number">{group.day}</td><td>{account(group)}</td><td>{TASKS[group.task_type]} · {TIERS[group.model_tier]}</td>
               <td className="number">{number.format(group.total_tokens)}</td><td className="number">{number.format(group.quota_blocked)}</td>
             </tr>)}</tbody>
           </Table>
@@ -139,18 +139,18 @@ export function LLMUsage({ userId }: { userId: string }) {
           <thead><tr><th scope="col">时间（本地）</th><th scope="col">计费方</th><th scope="col">任务 / 模型</th>
             <th scope="col" className="number">输入 / 输出 / 总 Token</th><th scope="col">结果</th></tr></thead>
           <tbody>{audit.data.items.map((entry) => <tr key={entry.id}>
-            <td>{formatTime(entry.created_at)}</td><td>{account(entry)}</td>
+            <td className="usage-time number">{formatTime(entry.created_at)}</td><td>{account(entry)}</td>
             <td>{TASKS[entry.task_type]}<div className="muted">{TIERS[entry.model_tier]} · {entry.model_name}</div></td>
             <td className="number">{[entry.prompt_tokens, entry.completion_tokens, entry.total_tokens].map((value) => number.format(value)).join(" / ")}</td>
             <td><Badge tone={entry.status === "ok" ? "success" : entry.status === "error" ? "danger" : "warning"}>{STATUSES[entry.status]}</Badge>
-              {entry.latency_ms !== null && <div className="muted">{entry.latency_ms} ms</div>}</td>
+              {entry.latency_ms !== null && <div className="muted number">{entry.latency_ms} ms</div>}</td>
           </tr>)}</tbody>
-        </Table> : <EmptyState icon={Activity} title="暂无匹配的用量记录" description="可调整筛选条件，或等待模型调用入账。" />}
-        {(audit.data.total > 0 || page > 1) && <div className="reader-pagination" aria-label="审计分页">
-          <span role="status">{audit.isFetching ? "正在更新…" : `共 ${audit.data.total} 条`}</span>
+        </Table> : <EmptyState heading="h3" icon={Activity} title="暂无匹配的用量记录" description="可调整筛选条件，或等待模型调用入账。" />}
+        {(audit.data.total > 0 || page > 1) && <div className="usage-pagination" aria-label="审计分页">
+          <span className="number" role="status">{audit.isFetching ? "正在更新…" : `共 ${audit.data.total} 条`}</span>
           <Button variant="secondary" iconOnly aria-label="上一页" disabled={page === 1 || audit.isPlaceholderData}
             onClick={() => setPage(page - 1)}><ChevronLeft aria-hidden="true" /></Button>
-          <span>第 {page} 页</span>
+          <span className="number">第 {page} 页</span>
           <Button variant="secondary" iconOnly aria-label="下一页" disabled={!audit.data.has_next || audit.isPlaceholderData}
             onClick={() => setPage(page + 1)}><ChevronRight aria-hidden="true" /></Button>
           <Select aria-label="每页记录数" value={String(size)} onValueChange={(value) => { setSize(Number(value)); setPage(1); }}

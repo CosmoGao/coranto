@@ -131,7 +131,7 @@ export function CLILoginDrawer({ engine, providerName, stagingId, path, close, f
       </>}
       {status === "authenticated" && test && <>
         <Button onClick={test} loading={probe?.busy} loadingLabel="正在测试…">执行原生 CLI 探针测试</Button>
-        {probe?.result && <p role="status">聊天模型连接成功 · {probe.result.latency_ms} ms</p>}
+        {probe?.result && <p role="status" className="llm-probe-ok number">聊天模型连接成功 · {probe.result.latency_ms} ms</p>}
         <FormError message={probe?.error} />
       </>}
       <FormError message={error} /><p role="status">{notice}</p>
@@ -164,14 +164,23 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
     },
   });
   const info = offline ? undefined : status.data;
+  const badgeTone = offline || status.isError
+    ? "warning"
+    : status.isPending
+      ? "neutral"
+      : !info?.installed
+        ? "warning"
+        : info.authenticated
+          ? "success"
+          : "neutral";
   return <>
-    <Badge>{offline || status.isError ? "Runner 未连接" : status.isPending ? "正在检测…" : !info?.installed ? "CLI 未安装" :
+    <Badge tone={badgeTone}>{offline || status.isError ? "Runner 未连接" : status.isPending ? "正在检测…" : !info?.installed ? "CLI 未安装" :
       info.authenticated ? "已登录" : "未登录"}</Badge>
-    {info?.version && <p className="muted">{provider.cli_engine === "grok_build" ? "grok" : provider.cli_engine} {info.version}</p>}
+    {info?.version && <p className="muted number">{provider.cli_engine === "grok_build" ? "grok" : provider.cli_engine} {info.version}</p>}
     <div className="llm-actions">
       <Button ref={loginButton} variant="secondary" size="compact" disabled={!info?.installed || info.authenticated}
         onClick={(e) => { focusTarget.current = e.currentTarget; setDialog("login"); }}>网页连接登录</Button>
-      <Button variant="text" size="compact" disabled={!info || status.isError}
+      <Button variant="danger-ghost" size="compact" disabled={!info || status.isError}
         onClick={(e) => { focusTarget.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
       {(status.isError || offline) && <Button variant="ghost" size="compact" onClick={() => offline ? refreshRunner() : void status.refetch()}>重新检测</Button>}
     </div>

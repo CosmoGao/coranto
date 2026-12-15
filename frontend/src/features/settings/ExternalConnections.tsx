@@ -56,15 +56,15 @@ export function ExternalConnections({ user }: { user: User }) {
         <FormError message={callbackError} />
         {params.get("oauth_result") === "linked" &&
           <p className="source-success" role="status">外部账号已绑定。</p>}
-        {(identities.isPending || providers.isPending) && <Skeleton label="正在读取外部账号…" />}
+        {(identities.isPending || providers.isPending) && <Skeleton label="正在读取外部账号…" variant="list" />}
         {[identities, providers].map((request, index) => request.isError && (
-          <EmptyState key={index} icon={CircleAlert}
+          <EmptyState key={index} heading="h3" icon={CircleAlert}
             title={index === 0 ? "无法读取账号绑定" : "无法读取登录提供商"}
             description={errorMessage(request.error)}
             action={<Button variant="secondary" onClick={() => void request.refetch()}>重试</Button>} />
         ))}
         {identities.data?.length === 0 && providers.data?.length === 0 &&
-          <EmptyState icon={Link2} title="暂无外部登录方式" description="管理员启用登录提供商后，可在此绑定账号。" />}
+          <EmptyState heading="h3" icon={Link2} title="暂无外部登录方式" description="管理员启用登录提供商后，可在此绑定账号。" />}
         {user.has_local_password === false && (
           <p className="muted">解绑最后一个可用的登录方式前，请先
             <Link className="inline-link" to="/settings?tab=profile">设置本地密码</Link>。
@@ -75,15 +75,15 @@ export function ExternalConnections({ user }: { user: User }) {
             {identities.data.map((identity) => (
               <li key={identity.id}>
                 <div className="provider-info">
-                  <div className="source-actions"><h3>{name(identity)}</h3><Badge tone="success">已绑定</Badge></div>
+                  <div className="provider-heading"><h3>{name(identity)}</h3><Badge tone="success">已绑定</Badge></div>
                   <p className="muted">
                     {[identity.external_name, identity.external_email].filter(Boolean).join(" · ") || identity.external_subject}
                   </p>
-                  <p className="muted">
+                  <p className="muted number">
                     {oauthProviderNames[identity.provider_type]} · 最近登录 {formatTime(identity.last_login_at)}
                   </p>
                 </div>
-                <Button variant="secondary" aria-label={`解绑 ${name(identity)}`} onClick={(event) => {
+                <Button variant="danger-ghost" size="compact" aria-label={`解绑 ${name(identity)}`} onClick={(event) => {
                   opener.current = event.currentTarget;
                   remove.reset();
                   select(identity);
@@ -96,7 +96,7 @@ export function ExternalConnections({ user }: { user: User }) {
                   <h3>{provider.display_name}</h3>
                   <p className="muted">{oauthProviderNames[provider.provider_type]}</p>
                 </div>
-                <a className="button" data-variant="secondary" aria-label={`绑定 ${provider.display_name}`}
+                <a className="button" data-variant="secondary" data-size="compact" aria-label={`绑定 ${provider.display_name}`}
                   href={oauthStartUrl(provider.slug, "link", CONNECTIONS)}>绑定</a>
               </li>
             ))}

@@ -58,10 +58,10 @@ export function WechatBridges({ userId }: { userId: string }) {
   const denied = list.error instanceof ApiError ? list.error.status : null;
   if (denied === 401 || denied === 403) return <PermissionPage sessionExpired={denied === 401} />;
 
-  return <section className="admin-page">
+  return <section className="admin-page" aria-labelledby="wechat-bridges-title">
     <header className="page-header">
       <div>
-        <h1>公众号桥接配置</h1>
+        <h2 id="wechat-bridges-title">公众号桥接配置</h2>
         <p>管理信息源可选用的 WeWe-RSS 与 RSSHub 服务。</p>
       </div>
       <Button ref={add} onClick={(event) => open(event, { kind: "editor" })}>
@@ -72,10 +72,10 @@ export function WechatBridges({ userId }: { userId: string }) {
       内网或自定义端口的托管服务需由运维在 <code>CORANTO_BRIDGE_HOST_ALLOWLIST</code> 中填写精确主机名，多个主机以逗号分隔。
     </p>
     <Card>
-      {list.isPending && <Skeleton label="正在读取桥接服务…" />}
-      {list.isError && <EmptyState icon={CircleAlert} title="无法读取桥接服务" description={errorMessage(list.error)}
+      {list.isPending && <Skeleton label="正在读取桥接服务…" variant="list" />}
+      {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法读取桥接服务" description={errorMessage(list.error)}
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
-      {list.data?.length === 0 && <EmptyState icon={Radio} title="暂无桥接服务"
+      {list.data?.length === 0 && <EmptyState heading="h3" icon={Radio} title="暂无桥接服务"
         description="新增并启用服务后，成员可选择它来订阅公众号。" />}
       {!!list.data?.length && <ul className="provider-list" aria-label="公众号桥接服务列表">
         {list.data.map((bridge) => <BridgeRow key={bridge.id} bridge={bridge}
@@ -110,24 +110,24 @@ function BridgeRow({ bridge, edit, remove }: {
   const error = probe.variables === bridge ? probe.error : null;
   return <li>
     <div className="provider-info">
-      <div className="source-actions">
-        <h2>{bridge.name}</h2>
+      <div className="provider-heading">
+        <h3>{bridge.name}</h3>
         <Badge tone={bridge.is_enabled ? "success" : "neutral"}>{bridge.is_enabled ? "已启用" : "已停用"}</Badge>
         {bridge.is_default && <Badge tone="info">默认</Badge>}
       </div>
-      <p className="muted">{bridgeNames[bridge.provider_type]} · {bridge.base_url}</p>
-      <p>{bridge.credential_configured ? "凭据已配置 · " + formatTime(bridge.credential_updated_at) : "凭据未配置"}</p>
-      <p role="status" className={result?.ok ? "source-success" : "source-error"}>
-        {error ? errorMessage(error) : result ? (
-          result.ok ? `连接成功 · ${result.latency_ms} ms` : "桥接服务未返回成功响应。"
-        ) : ""}
-      </p>
+      <p className="muted provider-meta">{bridgeNames[bridge.provider_type]} · {bridge.base_url}</p>
+      <p className="muted provider-meta number">{bridge.credential_configured ? "凭据已配置 · " + formatTime(bridge.credential_updated_at) : "凭据未配置"}</p>
     </div>
-    <div className="source-actions">
-      <Button variant="secondary" aria-label={"测试连接 " + bridge.name} loading={probe.isPending}
-        loadingLabel="正在测试…" onClick={() => probe.mutate(bridge)}>测试连接</Button>
-      <Button variant="ghost" aria-label={"编辑 " + bridge.name} onClick={edit}>编辑</Button>
-      <Button variant="text" aria-label={"删除 " + bridge.name} onClick={remove}>删除</Button>
+    <div className="provider-row-actions">
+      <div className="source-actions">
+        <Button variant="secondary" size="compact" aria-label={"测试连接 " + bridge.name} loading={probe.isPending}
+          loadingLabel="正在测试…" onClick={() => probe.mutate(bridge)}>测试连接</Button>
+        <Button variant="ghost" size="compact" aria-label={"编辑 " + bridge.name} onClick={edit}>编辑</Button>
+        <Button variant="danger-ghost" size="compact" aria-label={"删除 " + bridge.name} onClick={remove}>删除</Button>
+      </div>
+      {(error || result) && <p role="status" className={`${result?.ok ? "source-success" : "source-error"} number`}>
+        {error ? errorMessage(error) : result?.ok ? `连接成功 · ${result.latency_ms} ms` : "桥接服务未返回成功响应。"}
+      </p>}
     </div>
   </li>;
 }

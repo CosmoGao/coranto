@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
-import { Badge, Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
+import { Card, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
 
 type Operation = { kind: "edit"; tag?: Tag } | { kind: "merge" | "delete"; tag: Tag };
 type Open = (event: MouseEvent<HTMLButtonElement>, operation: Operation) => void;
@@ -22,12 +22,12 @@ function TagRows({ tags, parent = null, open }: { tags: Tag[]; parent?: string |
         <li key={tag.id}>
           <div className="tag-row">
             <strong>{tag.name}</strong>
-            <Badge>{tag.article_count} 篇</Badge>
+            <span className="tag-count number">{tag.article_count} 篇</span>
             <div className="tag-actions">
               <Button variant="ghost" size="compact" aria-label={`编辑 ${tag.name}`} onClick={(e) => open(e, { kind: "edit", tag })}>编辑</Button>
               <Button variant="ghost" size="compact" aria-label={`合并 ${tag.name}`} disabled={tags.length < 2}
                 onClick={(e) => open(e, { kind: "merge", tag })}>合并</Button>
-              <Button variant="text" size="compact" aria-label={`删除 ${tag.name}`} onClick={(e) => open(e, { kind: "delete", tag })}>删除</Button>
+              <Button variant="danger-ghost" size="compact" aria-label={`删除 ${tag.name}`} onClick={(e) => open(e, { kind: "delete", tag })}>删除</Button>
             </div>
           </div>
           <TagRows tags={tags} parent={tag.id} open={open} />
@@ -159,7 +159,10 @@ export function TagsPage({ user }: { user: User }) {
   return (
     <section className="tags-page" aria-labelledby="tags-title">
       <header className="page-header">
-        <h1 id="tags-title">标签管理</h1>
+        <div>
+          <h1 id="tags-title">标签管理</h1>
+          <p>维护最多三层的个人标签树，并设置 AI 自动打标偏好。</p>
+        </div>
         <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建标签</Button>
       </header>
       <Card className="tag-preferences">
@@ -170,7 +173,7 @@ export function TagsPage({ user }: { user: User }) {
         </Field>
       </Card>
       <Card className="tag-list">
-        {tags.isPending && <Skeleton label="正在加载标签树…" />}
+        {tags.isPending && <Skeleton label="正在加载标签树…" variant="list" />}
         {tags.isError && <EmptyState icon={CircleAlert} title="无法加载标签" description={errorMessage(tags.error)}
           action={<Button variant="secondary" onClick={() => void tags.refetch()}>重试</Button>} />}
         {tags.data && (tags.data.length

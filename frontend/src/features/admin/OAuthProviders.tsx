@@ -61,7 +61,7 @@ export function OAuthProviders({ userId }: { userId: string }) {
     <section className="admin-page" aria-labelledby="oauth-heading">
       <header className="page-header">
         <div>
-          <h1 id="oauth-heading">单点登录配置</h1>
+          <h2 id="oauth-heading">单点登录配置</h2>
           <p>管理飞书和 OIDC 登录及账号准入。</p>
         </div>
         <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}>
@@ -69,10 +69,10 @@ export function OAuthProviders({ userId }: { userId: string }) {
         </Button>
       </header>
       <Card>
-        {list.isPending && <Skeleton label="正在读取登录提供商…" />}
-        {list.isError && <EmptyState icon={CircleAlert} title="无法读取登录提供商" description={errorMessage(list.error)}
+        {list.isPending && <Skeleton label="正在读取登录提供商…" variant="list" />}
+        {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法读取登录提供商" description={errorMessage(list.error)}
           action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
-        {list.data?.length === 0 && <EmptyState icon={KeyRound} title="暂无登录提供商"
+        {list.data?.length === 0 && <EmptyState heading="h3" icon={KeyRound} title="暂无登录提供商"
           description="新增并启用提供商后，登录页会出现外部登录入口。" />}
         {!!list.data?.length && <ul className="provider-list" aria-label="登录提供商">
           {list.data.map((provider) => <ProviderRow key={provider.id} provider={provider}
@@ -107,30 +107,32 @@ function ProviderRow({ provider, edit, remove }: {
   });
   return <li>
     <div className="provider-info">
-      <div className="source-actions">
-        <h2>{provider.display_name}</h2>
+      <div className="provider-heading">
+        <h3>{provider.display_name}</h3>
         <Badge tone={provider.is_enabled ? "success" : "neutral"}>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
         {provider.source === "environment" && <Badge tone="info">环境变量托管（只读）</Badge>}
       </div>
-      <p className="muted">{oauthProviderNames[provider.provider_type]} · {provider.slug} ·
+      <p className="muted provider-meta">{oauthProviderNames[provider.provider_type]} · {provider.slug} ·
         {provider.credential_configured ? " 凭据已配置" : " 凭据未配置"}</p>
-      <p>
-        {provider.redirect_uri ? <>回调地址 <code>{provider.redirect_uri}</code></>
+      <p className="provider-meta">
+        {provider.redirect_uri ? <>回调地址 <code className="admin-inline-code">{provider.redirect_uri}</code></>
           : "请配置公开访问地址后查看回调地址。"}
       </p>
+    </div>
+    <div className="provider-row-actions">
+      <div className="source-actions">
+        <Button variant="secondary" size="compact" aria-label={`测试连接 ${provider.display_name}`} loading={probe.isPending}
+          loadingLabel="正在测试…" onClick={() => probe.mutate(provider)}>测试连接</Button>
+        {provider.source === "database" && <>
+          <Button variant="ghost" size="compact" aria-label={`编辑 ${provider.display_name}`} onClick={edit}>编辑</Button>
+          <Button variant="danger-ghost" size="compact" aria-label={`删除 ${provider.display_name}`} onClick={remove}>删除</Button>
+        </>}
+      </div>
       {probe.variables === provider && (
         <p role="status" className={probe.isError ? "source-error" : "source-success"}>
           {probe.isError ? errorMessage(probe.error) : probe.data?.message}
         </p>
       )}
-    </div>
-    <div className="source-actions">
-      <Button variant="secondary" aria-label={`测试连接 ${provider.display_name}`} loading={probe.isPending}
-        loadingLabel="正在测试…" onClick={() => probe.mutate(provider)}>测试连接</Button>
-      {provider.source === "database" && <>
-        <Button variant="ghost" aria-label={`编辑 ${provider.display_name}`} onClick={edit}>编辑</Button>
-        <Button variant="text" aria-label={`删除 ${provider.display_name}`} onClick={remove}>删除</Button>
-      </>}
     </div>
   </li>;
 }

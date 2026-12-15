@@ -136,29 +136,30 @@ function ProviderRow({ provider, userId, open }: {
     onSettled: () => { void client.invalidateQueries({ queryKey: ["admin", "llm-usage", userId] }); },
   });
   return <li>
-    <div>
+    <div className="llm-provider-identity">
       <strong>{provider.name}</strong>
       <div className="muted">{provider.base_url}</div>
       <div className="llm-actions">
-        <Badge>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
+        <Badge tone={provider.is_enabled ? "success" : "neutral"}>{provider.is_enabled ? "已启用" : "已停用"}</Badge>
         {provider.is_default && <Badge tone="info">全局默认</Badge>}
       </div>
     </div>
     <p>向量 · {provider.embedding_model}</p>
-    <div><p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
-      {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
+    <div className="llm-provider-auth">
+      <p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>
+      {provider.credential_updated_at && <p className="muted number">{formatTime(provider.credential_updated_at)}</p>}
     </div>
-    <div>
+    <div className="provider-row-actions">
       <div className="llm-actions">
         <Button variant="secondary" size="compact" aria-label={`测试连接 向量服务 ${provider.name}`}
           loading={probe.isPending} loadingLabel="正在测试…" onClick={() => probe.mutate(provider)}>测试连接</Button>
         <Button variant="ghost" size="compact" aria-label={`编辑向量服务 ${provider.name}`}
           disabled={probe.isPending} onClick={(event) => open(event, { kind: "edit", provider })}>编辑</Button>
-        <Button variant="text" size="compact" aria-label={`删除向量服务 ${provider.name}`}
+        <Button variant="danger-ghost" size="compact" aria-label={`删除向量服务 ${provider.name}`}
           disabled={probe.isPending} onClick={(event) => open(event, { kind: "delete", provider })}>删除</Button>
       </div>
       {probe.variables?.updated_at === provider.updated_at && probe.error && <p className="field-error" role="status">{errorMessage(probe.error)}</p>}
-      {probe.variables?.updated_at === provider.updated_at && probe.data && <p role="status" className={probe.data.ok ? "llm-probe-ok" : "field-error"}>{probeMessage(probe.data)}</p>}
+      {probe.variables?.updated_at === provider.updated_at && probe.data && <p role="status" className={`${probe.data.ok ? "llm-probe-ok" : "field-error"} number`}>{probeMessage(probe.data)}</p>}
     </div>
   </li>;
 }
@@ -198,15 +199,15 @@ export function EmbeddingProviders({ userId }: { userId: string }) {
   return <>
     <Card className="llm-results">
       <div className="llm-section-header">
-        <div><h2>向量模型服务（可选）</h2>
+        <div><h3>向量模型服务（可选）</h3>
           <p className="muted">{HELP} {REQUIREMENT}</p></div>
         <Button ref={add} variant="secondary" onClick={(event) => open(event, { kind: "edit" })}>
           <Plus aria-hidden="true" />新建向量模型服务</Button>
       </div>
-      {list.isPending && <Skeleton label="正在加载向量服务…" />}
-      {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载向量服务" description={errorMessage(list.error)}
+      {list.isPending && <Skeleton label="正在加载向量服务…" variant="list" />}
+      {list.isError && <EmptyState heading="h4" icon={CircleAlert} title="无法加载向量服务" description={errorMessage(list.error)}
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试加载向量服务</Button>} />}
-      {list.data?.length === 0 && <EmptyState heading="h3" icon={Plug} title="尚未配置向量服务"
+      {list.data?.length === 0 && <EmptyState heading="h4" icon={Plug} title="尚未配置向量服务"
         description="向量服务可选。采集、摘要、翻译与报告仍可使用。启用 1536 维默认服务后，后台将分批补算已跳过的文章。" />}
       {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="向量模型服务列表">
         {list.data.map((provider) => <ProviderRow key={provider.id} provider={provider} userId={userId} open={open} />)}
