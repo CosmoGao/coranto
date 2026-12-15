@@ -463,7 +463,7 @@ async def test_shared_quota_inflight_reservations_unlimited_logging_and_cli_call
                 await db.scalars(
                     select(LLMUsageLog)
                     .where(LLMUsageLog.provider_id == cli_provider_id)
-                    .order_by(LLMUsageLog.created_at.asc())
+                    .order_by(LLMUsageLog.created_at.asc(), LLMUsageLog.id.asc())
                 )
             ).all()
             assert [(row.status, row.total_tokens) for row in cli_logs] == [
