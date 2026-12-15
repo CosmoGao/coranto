@@ -232,8 +232,12 @@ test("托管 WeWe-RSS 建源、RSSHub 编辑与公开 Feed 建源", async ({ pag
 test("导入键盘、失败恢复、进度、去重与阅读器直达", async ({ page }) => {
   const state = await fixtures(page);
   await page.goto("/sources");
-  const trigger = page.getByRole("button", { name: IMPORT, exact: true });
+  const trigger = page.getByRole("button", { name: "更多操作", exact: true });
   await tabTo(page, trigger);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "订阅分组" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: IMPORT, exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: IMPORT });
   const input = dialog.getByRole("textbox", { name: "公众号文章链接" });
@@ -247,6 +251,11 @@ test("导入键盘、失败恢复、进度、去重与阅读器直达", async ({
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "订阅分组" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: IMPORT, exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(input).toBeFocused();
   state.result = "queued";
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("status")).toHaveText("正在抓取并提取正文…");
@@ -337,10 +346,16 @@ test("浅深主题五档视口的渲染、触控、焦点及 axe", async ({ page
 
       for (const route of ["/sources", "/reader"]) {
         await page.goto(route);
-        const trigger = page.getByRole("button", { name: IMPORT, exact: true });
+        const fromMenu = route === "/sources";
+        const trigger = page.getByRole("button", { name: fromMenu ? "更多操作" : IMPORT, exact: true });
         await layout(page, trigger);
         await trigger.focus();
         await page.keyboard.press("Enter");
+        if (fromMenu) {
+          await page.keyboard.press("ArrowDown");
+          await expect(page.getByRole("menuitem", { name: IMPORT, exact: true })).toBeFocused();
+          await page.keyboard.press("Enter");
+        }
         const dialog = page.getByRole("dialog", { name: IMPORT });
         const input = dialog.getByRole("textbox", { name: "公众号文章链接" });
         await expect(input).toBeFocused();
@@ -398,7 +413,12 @@ test("原生 Chromium 缩放及高对比模式下仍可操作", async ({ baseURL
         await layout(page, save, ".source-form-scroll");
         for (const route of ["/sources", "/reader"]) {
           await page.goto(baseURL + route);
-          await page.getByRole("button", { name: IMPORT, exact: true }).click();
+          if (route === "/sources") {
+            await page.getByRole("button", { name: "更多操作", exact: true }).click();
+            await page.getByRole("menuitem", { name: IMPORT, exact: true }).click();
+          } else {
+            await page.getByRole("button", { name: IMPORT, exact: true }).click();
+          }
           await page.getByRole("textbox", { name: "公众号文章链接" }).fill(LINK);
           const submit = page.getByRole("button", { name: "导入文章" });
           await tabTo(page, submit);

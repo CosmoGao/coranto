@@ -61,7 +61,7 @@ function PackSourcePicker({ userId, selected, change, error, disabled }: {
       <Button variant="secondary" onClick={search}>搜索</Button>
       {q && <Button variant="ghost" onClick={() => { setFilter(""); setQ(""); setPage(1); }}>清空搜索</Button>}
     </div>}</Field>
-    {list.isPending && <Skeleton rows={2} label="正在读取可加入的订阅…" />}
+    {list.isPending && <Skeleton variant="list" rows={2} label="正在读取可加入的订阅…" />}
     {list.isError && <div className="list-error" role="status">
       <span>{errorMessage(list.error)}</span><Button variant="secondary" onClick={() => void list.refetch()}>重试订阅</Button>
     </div>}
@@ -76,7 +76,7 @@ function PackSourcePicker({ userId, selected, change, error, disabled }: {
       {(page > 1 || list.data.has_next) && <PackPagination data={list.data} label="可加入的订阅分页"
         updating={list.isPlaceholderData} change={setPage} />}
     </>}
-    <p role="status" className="muted">已选 {count} / {SOURCE_LIMIT} 个源</p>
+    <p role="status" className="muted number">已选 {count} / {SOURCE_LIMIT} 个源</p>
     {error && <p className="source-error" id={id + "-error"}>{error}</p>}
     {count > 0 && <ul className="source-pack-items" aria-label="已选信息源">
       {Object.entries(selected).map(([sourceId, source]) => <li key={sourceId}>
@@ -164,7 +164,7 @@ export function PackEditor({ user, pack, close, focusOnClose, saved }: Modal & {
         <PackSourcePicker userId={user.id} selected={sources} disabled={mutation.isPending}
           error={errors.source_ids} change={(next) => { setSources(next); mutation.reset(); }} />
       </div>
-      {discard && <div className="overlay-body"><p role="status">放弃本次未保存的源包修改？</p></div>}
+      {discard && <div className="overlay-body"><p role="status" className="source-confirm-box">放弃本次未保存的源包修改？</p></div>}
       <div className="form-actions">
         {discard ? <>
           <Button ref={resume} variant="secondary" onClick={() => setDiscard(false)}>继续编辑</Button>

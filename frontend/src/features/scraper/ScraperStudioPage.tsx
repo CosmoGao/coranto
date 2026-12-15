@@ -285,7 +285,7 @@ function ActiveSession({ session, user, busy, errors, run, accept, saved, sandbo
             </Field>
             <div className="source-field-pair">
               <Field label="采集周期（分钟）" required error={errors.fetch_interval_minutes}>
-                {(props) => <Input {...props} type="number" min={10} max={2147483647} required disabled={!!busy}
+                {(props) => <Input {...props} className="number" type="number" min={10} max={2147483647} required disabled={!!busy}
                   value={interval} onChange={(event) => setInterval(event.target.value)} />}
               </Field>
               <Field label="订阅分组" error={errors.group_id}>
@@ -394,7 +394,7 @@ export function ScraperStudioPage({ user }: { user: User }) {
               });
             }} />
           <SpecPreviewPanel spec={null} preview={null} />
-        </div> : session.isPending ? <Skeleton label="正在读取工作室草稿…" />
+        </div> : session.isPending ? <Skeleton variant="cards" rows={2} label="正在读取工作室草稿…" />
           : session.isError ? <Card><EmptyState icon={CircleAlert} title="无法打开工作室草稿"
             description={errorMessage(session.error)}
             action={<div className="source-actions">
@@ -411,7 +411,7 @@ export function ScraperStudioPage({ user }: { user: User }) {
       </div>
     </div>
     <div className="form-actions source-form-footer studio-footer">
-      {session.data?.status === "draft" && <span className="muted">草稿有效至 {formatTime(session.data.expires_at)}</span>}
+      {session.data?.status === "draft" && <span className="muted number">草稿有效至 {formatTime(session.data.expires_at)}</span>}
       <div className="source-actions">
         <Link to="/sources" className="button" data-variant="secondary">取消</Link>
         <Button type="submit" form={SAVE_FORM} loading={busy === "save"} loadingLabel="正在保存…"

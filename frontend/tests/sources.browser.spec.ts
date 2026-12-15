@@ -152,8 +152,14 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
     '<opml version="2.0"><body><outline text="观测组"><outline text="' + opmlSource
     + '" xmlUrl="' + ORIGIN + '/manual.xml"/></outline></body></opml>',
   );
-  const importer = page.getByRole("button", { name: "OPML 导入" });
-  await tabTo(page, importer);
+  const moreActions = page.getByRole("button", { name: "更多操作", exact: true });
+  await tabTo(page, moreActions);
+  await page.keyboard.press("Enter");
+  const importer = page.getByRole("menuitem", { name: "OPML 导入" });
+  await expect(page.getByRole("menuitem", { name: "订阅分组" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(importer).toBeFocused();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "导入 OPML" });
   await dialog.getByLabel("OPML 文件").setInputFiles({ name: "observations.opml", mimeType: "text/xml", buffer: importedBytes });
@@ -161,9 +167,10 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
   await page.keyboard.press("Enter");
   await expect(dialog.getByText("新增 1 条，已订阅 0 条，跳过 0 条。")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(importer).toBeFocused();
+  await expect(moreActions).toBeFocused();
 
-  await page.getByRole("button", { name: "OPML 导出" }).click();
+  await moreActions.click();
+  await page.getByRole("menuitem", { name: "OPML 导出" }).click();
   const downloaded = page.waitForEvent("download");
   await page.getByRole("link", { name: "下载 OPML" }).click();
   const download = await downloaded;
@@ -173,6 +180,7 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
   expect(xml).toContain("观测组");
   expect(xml).toContain("/manual.xml");
   await page.keyboard.press("Escape");
+  await expect(moreActions).toBeFocused();
 
   await expect.poll(async () => {
     const r = await page.request.get("/api/v1/sources");
@@ -225,7 +233,8 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
   await expect(preview.getByText("值班小组完善了设备校准流程", { exact: false })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "订阅分组" }).click();
+  await moreActions.click();
+  await page.getByRole("menuitem", { name: "订阅分组" }).click();
   const groups = page.getByRole("dialog", { name: "订阅分组" });
   await groups.getByRole("button", { name: "编辑分组 观测组" }).click();
   await groups.getByLabel("分组名称").fill("观测与采集");
@@ -233,8 +242,10 @@ test("信息源从发现、订阅、手动采集到原文预览，搜索服务�
   await expect(groups.getByText("观测与采集", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(groups).toBeHidden();
+  await expect(moreActions).toBeFocused();
 
-  await page.getByRole("link", { name: "编辑 轨道观测 Feed" }).click();
+  await page.getByRole("button", { name: "更多操作 轨道观测 Feed" }).click();
+  await page.getByRole("menuitem", { name: "编辑 轨道观测 Feed" }).click();
   await expect(page.getByRole("heading", { name: "编辑信息源" })).toBeVisible();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("轨道观测订阅");
   await page.getByRole("link", { name: "取消", exact: true }).click();

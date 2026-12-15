@@ -54,7 +54,7 @@ export function OpmlDialog({ mode, close, focusOnClose, imported }: CloseProps &
             {(props) => <Input {...props} type="file" accept=".opml,.xml,application/xml,text/xml"
               disabled={busy} required onChange={(event) => setFile(event.target.files?.[0])} />}
           </Field>
-          {result && <p role="status">新增 {result.subscribed} 条，已订阅 {result.existing} 条，跳过 {result.skipped} 条。</p>}
+          {result && <p role="status" className="source-opml-summary number">新增 {result.subscribed} 条，已订阅 {result.existing} 条，跳过 {result.skipped} 条。</p>}
         </form>
         <div className="form-actions">
           <Button variant="secondary" disabled={busy} onClick={close}>{result ? "完成" : "取消"}</Button>
@@ -191,7 +191,7 @@ export function GroupDialog({ userId, close, focusOnClose }: CloseProps & { user
       <div className="overlay-body form-fields">
         <FormError message={error} />
         {result && <p role="status" className="source-success">{result}</p>}
-        {groups.isPending && <Skeleton label="正在读取分组…" rows={2} />}
+        {groups.isPending && <Skeleton variant="list" label="正在读取分组…" rows={2} />}
         {groups.isError && <div role="status">{errorMessage(groups.error)}
           <Button variant="secondary" onClick={() => void groups.refetch()}>重试</Button></div>}
         {groups.data && !groups.data.length && <p className="muted">尚未创建分组。</p>}
@@ -200,13 +200,13 @@ export function GroupDialog({ userId, close, focusOnClose }: CloseProps & { user
             <strong>{group.name}</strong>
             <div className="source-actions">
               <Button variant="ghost" aria-label={"编辑分组 " + group.name} onClick={() => setGroup(group)}>编辑</Button>
-              <Button variant="text" aria-label={"删除分组 " + group.name}
+              <Button variant="danger-ghost" aria-label={"删除分组 " + group.name}
                 onClick={() => { setRemove(group); setError(""); }}>删除</Button>
             </div>
           </div>
         ))}
         {remove ? (
-          <section className="source-fieldset" aria-labelledby="remove-group-title">
+          <section className="source-fieldset source-confirm-box" aria-labelledby="remove-group-title">
             <h2 id="remove-group-title">删除分组「{remove.name}」？</h2>
             <p>此分组的订阅会移到未分组。</p>
             <div className="source-actions">
@@ -221,7 +221,7 @@ export function GroupDialog({ userId, close, focusOnClose }: CloseProps & { user
               {(props) => <Input {...props} value={name} maxLength={128} required onChange={(event) => setName(event.target.value)} />}
             </Field>
             <Field label="排序" help="数值较小的分组排在前面。">
-              {(props) => <Input {...props} type="number" min={-2147483648} max={2147483647} value={sort}
+              {(props) => <Input {...props} className="number" type="number" min={-2147483648} max={2147483647} value={sort}
                 onChange={(event) => setSort(event.target.value)} />}
             </Field>
             <div className="source-actions">
@@ -254,21 +254,21 @@ export function ArticleDrawer({ source, userId, close, focusOnClose }: CloseProp
       <div className="overlay-body form-fields">
         <section className="source-fieldset" aria-labelledby="run-title">
           <h2 id="run-title">最近采集</h2>
-          {details.isPending && <Skeleton label="正在读取采集记录…" rows={2} />}
+          {details.isPending && <Skeleton variant="list" label="正在读取采集记录…" rows={2} />}
           {details.isError && <div role="status">{errorMessage(details.error)}
             <Button variant="secondary" onClick={() => void details.refetch()}>重试记录</Button></div>}
           {details.data && runs.length === 0 && <p className="muted">暂无采集记录。</p>}
           <ul className="source-run-list">
             {runs.map((run) => <li key={run.id}>
               <strong>{statusNames[run.status]}</strong>
-              <span className="muted">{formatTime(run.started_at)} · 第 {run.attempt} 次 · 新入库 {run.items_new} 篇</span>
+              <span className="muted number">{formatTime(run.started_at)} · 第 {run.attempt} 次 · 新入库 {run.items_new} 篇</span>
               {run.error_summary && <span className="source-error">{run.error_summary}</span>}
             </li>)}
           </ul>
         </section>
         <section className="source-fieldset" aria-labelledby="preview-title">
-          <h2 id="preview-title">入库原文{previews.data && " · " + previews.data.total + " 篇"}</h2>
-          {previews.isPending && <Skeleton label="正在读取已入库文章…" rows={2} />}
+          <h2 id="preview-title">入库原文{previews.data && <span className="number">{" · " + previews.data.total + " 篇"}</span>}</h2>
+          {previews.isPending && <Skeleton variant="list" label="正在读取已入库文章…" rows={2} />}
           {previews.isError && <EmptyState icon={CircleAlert} title="无法读取原文" description={errorMessage(previews.error)}
             action={<Button variant="secondary" onClick={() => void previews.refetch()}>重试原文</Button>} />}
           {previews.data && previews.data.total === 0 && <p className="muted">采集完成后，文章会出现在这里。</p>}

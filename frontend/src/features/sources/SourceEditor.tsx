@@ -49,7 +49,7 @@ export function SourceEditor({ user }: { user: User }) {
   const { id } = useParams();
   const [params] = useSearchParams();
   const source = useQuery({ ...sourceQuery(user.id, id ?? ""), enabled: !!id });
-  if (id && source.isPending) return <div className="content"><Skeleton label="正在读取信息源…" /></div>;
+  if (id && source.isPending) return <div className="content"><Skeleton variant="list" rows={4} label="正在读取信息源…" /></div>;
   if (id && source.isError) return (
     <div className="content">
       <Card><EmptyState icon={CircleAlert} heading="h1" title="无法打开信息源" description={errorMessage(source.error)}
@@ -235,7 +235,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
             </Field>
             <div className="source-field-pair">
               <Field label="采集周期（分钟）" required error={errors.fetch_interval_minutes}>
-                {(props) => <Input {...props} type="number" min={10} max={2147483647} required value={draft.interval}
+                {(props) => <Input {...props} className="number" type="number" min={10} max={2147483647} required value={draft.interval}
                   onChange={(event) => change("interval", event.target.value, "fetch_interval_minutes")} />}
               </Field>
               <Field label="可见性" help={scraper ? "可见性在工作室建源时设置。" : source?.visibility === "private" ? "私有源仅本人可访问。"
@@ -334,7 +334,7 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
           ) : scraper && source ? (
             <section className="source-fieldset" aria-labelledby="scraper-settings">
               <h2 id="scraper-settings"><Sparkles aria-hidden="true" />AI 声明式抓取器</h2>
-              <p className="muted">{source.site_url ?? "目标地址已加密保存。"}</p>
+              <p className="muted source-readonly-note">{source.site_url ?? "目标地址已加密保存。"}</p>
               <div className="source-actions">
                 <Button ref={versionsAction} variant="secondary" onClick={() => setShowVersions(true)}>版本历史</Button>
               </div>
@@ -359,14 +359,14 @@ function Editor({ user, source, prefill }: { user: User; source?: Source; prefil
                   onChange={(event) => change("domains", event.target.value)} />}
               </Field>
               <Field label="每次最多抓取" required>
-                {(props) => <Input {...props} type="number" min={1} max={20} required value={draft.maxResults}
+                {(props) => <Input {...props} className="number" type="number" min={1} max={20} required value={draft.maxResults}
                   onChange={(event) => change("maxResults", event.target.value)} />}
               </Field>
             </section>
           )}
           {needsCredentials && <section className="source-fieldset" aria-labelledby="feed-credentials">
             <h2 id="feed-credentials">访问凭据</h2>
-            <p className="muted">{source?.credential_configured
+            <p className="muted number source-readonly-note">{source?.credential_configured
               ? "已配置 · 更新于 " + formatTime(source.credential_updated_at) : "无需认证时可以留空。"}</p>
             <Field label="自定义请求头" help="填写 JSON 对象。输入新值会替换保存的请求头与 Cookie。"
               error={errors.headers || errors.credentials}>
