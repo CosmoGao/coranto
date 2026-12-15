@@ -307,6 +307,49 @@ jobs:
               /usr/share/nginx/html/site.webmanifest; do
               test -s "$f"
             done'
+          web_cid=$(docker run -d --rm -p 127.0.0.1::80 coranto-web)
+          trap 'docker rm -f "$web_cid" >/dev/null 2>&1 || true' EXIT
+          web_port=$(docker port "$web_cid" 80/tcp | head -n 1 | awk -F: '{print $NF}')
+          python3 - "http://127.0.0.1:${web_port}/site.webmanifest" <<'PY'
+          import base64
+          import hashlib
+          import json
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          url = sys.argv[1]
+          html = Path("frontend/index.html").read_bytes()
+          script = re.search(rb"<script>(.*?)</script>", html, re.DOTALL)[1]
+          digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+
+          last_err = None
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen(url, timeout=3) as resp:
+                      assert resp.status == 200, resp.status
+                      content_type = resp.headers.get("Content-Type", "")
+                      assert content_type.split(";", 1)[0].strip().lower() == "application/manifest+json", content_type
+                      assert resp.headers.get("X-Content-Type-Options") == "nosniff", resp.headers.get("X-Content-Type-Options")
+                      assert resp.headers.get("X-Frame-Options") == "DENY", resp.headers.get("X-Frame-Options")
+                      assert resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin", resp.headers.get("Referrer-Policy")
+                      csp = resp.headers.get("Content-Security-Policy", "")
+                      assert "default-src 'self'" in csp, csp
+                      assert f"'sha256-{digest}'" in csp, csp
+                      manifest = json.loads(resp.read().decode("utf-8"))
+                      assert manifest.get("name") == "邸报 Coranto", manifest
+                      break
+              except (OSError, urllib.error.URLError) as exc:
+                  last_err = exc
+                  time.sleep(0.2)
+          else:
+              raise RuntimeError(f"无法请求 coranto-web /site.webmanifest: {last_err}")
+          PY
+          docker rm -f "$web_cid" >/dev/null
+          trap - EXIT
           docker run --rm -i --init --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --cpus 1 --memory 1024m --pids-limit 256 \
             --tmpfs /tmp:rw,noexec,nosuid,size=256m --tmpfs /dev/shm:rw,nosuid,nodev,size=256m \

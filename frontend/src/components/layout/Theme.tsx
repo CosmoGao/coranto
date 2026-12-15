@@ -68,8 +68,14 @@ export function useUserTheme(user: User | null | undefined) {
 }
 
 export function ThemeControl({
-  user, quickSwitch = false, compact = false, onErrorChange,
-}: { user?: User; quickSwitch?: boolean; compact?: boolean; onErrorChange?: (message: string | null) => void }) {
+  user, quickSwitch = false, compact = false, popoverSide = "top", onErrorChange,
+}: {
+  user?: User;
+  quickSwitch?: boolean;
+  compact?: boolean;
+  popoverSide?: "top" | "bottom";
+  onErrorChange?: (message: string | null) => void;
+}) {
   const { preference, setPreference } = useContext(ThemeContext);
   const query = useQueryClient();
   const mutation = useMutation({
@@ -128,7 +134,7 @@ export function ThemeControl({
             <SelectPrimitive.Content
               className="select-popover theme-select-popover"
               position="popper"
-              side="top"
+              side={popoverSide}
               align="end"
               sideOffset={6}
               collisionPadding={8}

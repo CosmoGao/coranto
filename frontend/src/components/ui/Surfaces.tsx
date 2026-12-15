@@ -24,9 +24,19 @@ export function Table({ label, caption, children, className = "" }: {
   );
 }
 
+export type SkeletonVariant = "list" | "article" | "cards" | "table";
+
+const ARTICLE_LINE_WIDTHS = ["full", "wide", "medium", "wide", "short"] as const;
+
 export function EmptyState({
   icon: Icon, title, description, action, heading = "h2",
-}: { icon: LucideIcon; title: string; description: string; action?: ReactNode; heading?: "h1" | "h2" | "h3" }) {
+}: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  action?: ReactNode;
+  heading?: "h1" | "h2" | "h3" | "h4";
+}) {
   const Heading = heading;
   return (
     <div className="empty-state">
@@ -38,11 +48,71 @@ export function EmptyState({
   );
 }
 
-export function Skeleton({ label = "正在加载…", rows = 4 }: { label?: string; rows?: number }) {
+export function Skeleton({
+  label = "正在加载…",
+  rows = 4,
+  variant = "list",
+}: {
+  label?: string;
+  rows?: number;
+  variant?: SkeletonVariant;
+}) {
+  const count = Math.max(0, rows);
   return (
-    <div className="skeleton" role="status" aria-busy="true">
-      <span>{label}</span>
-      {Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton-row" aria-hidden="true" />)}
+    <div className="skeleton" data-variant={variant} role="status" aria-busy="true">
+      <span className="skeleton-label">{label}</span>
+      {variant === "list" && Array.from({ length: count }, (_, i) => (
+        <div key={i} className="skeleton-row" aria-hidden="true">
+          <span className="skeleton-line skeleton-line-title" data-skeleton-block="true" />
+          <span className="skeleton-line skeleton-line-meta" data-skeleton-block="true" />
+        </div>
+      ))}
+      {variant === "article" && (
+        <div className="skeleton-article" aria-hidden="true">
+          <span className="skeleton-line skeleton-line-kicker" data-skeleton-block="true" />
+          <span className="skeleton-line skeleton-line-heading" data-skeleton-block="true" />
+          <div className="skeleton-summary" data-skeleton-block="true" />
+          <div className="skeleton-paragraphs">
+            {Array.from({ length: Math.max(1, count) }, (_, i) => (
+              <span
+                key={i}
+                className="skeleton-line skeleton-line-body"
+                data-width={ARTICLE_LINE_WIDTHS[i % ARTICLE_LINE_WIDTHS.length]}
+                data-skeleton-block="true"
+              />
+            ))}
+          </div>
+        </div>
+      )}
+      {variant === "cards" && (
+        <div className="skeleton-cards" aria-hidden="true">
+          {Array.from({ length: count }, (_, i) => (
+            <div key={i} className="skeleton-card">
+              <span className="skeleton-line skeleton-line-title" data-skeleton-block="true" />
+              <span className="skeleton-line skeleton-line-body" data-width="full" data-skeleton-block="true" />
+              <span className="skeleton-line skeleton-line-meta" data-skeleton-block="true" />
+            </div>
+          ))}
+        </div>
+      )}
+      {variant === "table" && (
+        <div className="skeleton-table" aria-hidden="true">
+          <div className="skeleton-table-head">
+            <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+            <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+            <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+            <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+          </div>
+          {Array.from({ length: count }, (_, i) => (
+            <div key={i} className="skeleton-table-row">
+              <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+              <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+              <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+              <span className="skeleton-line skeleton-line-cell" data-skeleton-block="true" />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

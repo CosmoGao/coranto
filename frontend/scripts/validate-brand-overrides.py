@@ -67,6 +67,25 @@ def parse_theme_css(css_text: str) -> dict[str, dict[str, str]]:
     return parsed
 
 
+def extract_nginx_block(conf: str, header_pattern: str) -> str | None:
+    match = re.search(header_pattern, conf, re.M)
+    if not match:
+        return None
+    brace_start = conf.find("{", match.end() - 1)
+    if brace_start < 0:
+        return None
+    depth = 0
+    for idx in range(brace_start, len(conf)):
+        ch = conf[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return conf[brace_start + 1 : idx]
+    return None
+
+
 def read_png_dimensions(path: Path) -> tuple[int, int]:
     raw = path.read_bytes()
     if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
@@ -197,10 +216,31 @@ def main() -> int:
 
     script_match = re.search(rb"<script>(.*?)</script>", html_bytes, re.DOTALL)
     check("index.html 含内联主题脚本", script_match is not None)
+    nginx_text = NGINX_CONF.read_text(encoding="utf-8")
     if script_match:
         digest = base64.b64encode(hashlib.sha256(script_match.group(1)).digest()).decode()
-        nginx_text = NGINX_CONF.read_text(encoding="utf-8")
         check("index.html 内联脚本 SHA-256 与 docker/nginx.conf CSP 一致", f"'sha256-{digest}'" in nginx_text, f"sha256-{digest}")
+
+    manifest_block = extract_nginx_block(nginx_text, r"^\s*location\s*=\s*/site\.webmanifest\s*\{")
+    check("docker/nginx.conf 定义精确匹配 location = /site.webmanifest", manifest_block is not None)
+    if manifest_block is not None:
+        check(
+            "docker/nginx.conf /site.webmanifest 显式声明 application/manifest+json",
+            "application/manifest+json" in manifest_block
+            and re.search(r"\bdefault_type\s+application/manifest\+json\s*;", manifest_block) is not None,
+            manifest_block.strip(),
+        )
+        check(
+            "docker/nginx.conf /site.webmanifest 块内不覆写 add_header（保持 server 安全响应头与 CSP 继承）",
+            re.search(r"\badd_header\b", manifest_block) is None,
+            manifest_block.strip(),
+        )
+    icon_regex_match = re.search(r"location\s*~\s*\^/\(\?:([^)]+)\)\$", nginx_text)
+    check(
+        "docker/nginx.conf 图标正则块不再包含 site.webmanifest",
+        icon_regex_match is not None and "webmanifest" not in icon_regex_match.group(1),
+        icon_regex_match.group(0) if icon_regex_match else "未找到图标正则块",
+    )
 
     # 6. 实算浅/深全部 WCAG 2.1 AA 合法组合对比度
     def pair(theme: str, fg: str, bg: str, minimum: float, purpose: str) -> None:

@@ -37,7 +37,7 @@ function ReportDetailView({ user, id }: { user: User; id: string }) {
       <h1>报告详情</h1>
     </header>
     <Card className="report-block">
-      {query.isPending ? <Skeleton label="正在加载报告详情…" /> : <ReportReadError title="无法打开报告" error={query.error}
+      {query.isPending ? <Skeleton label="正在加载报告详情…" variant="article" /> : <ReportReadError title="无法打开报告" error={query.error}
         retry={query.error instanceof ApiError && [401, 403, 404].includes(query.error.status) ? undefined : () => void query.refetch()} />}
     </Card>
   </div>;

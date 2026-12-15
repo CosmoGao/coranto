@@ -1,11 +1,14 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Inbox } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
 import type { ReportStatus } from "../src/api/reports";
 import type { Health } from "../src/api/sources";
+import { ThemeControl, ThemeProvider } from "../src/components/layout/Theme";
 import { Button } from "../src/components/ui/Button";
 import { Field, Input } from "../src/components/ui/Fields";
-import { Badge, FormError } from "../src/components/ui/Surfaces";
+import { Badge, EmptyState, FormError, Skeleton, type SkeletonVariant } from "../src/components/ui/Surfaces";
 import { ReportStatusBadge } from "../src/features/reports/ReportControls";
 import { SourceHealthBadge } from "../src/features/sources/SourceHealthBadge";
 
@@ -68,6 +71,68 @@ describe("语义控件", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     rerender(<FormError message="请检查输入。" />);
     expect(screen.getByRole("alert")).toHaveFocus();
+  });
+
+  it.each<SkeletonVariant>(["list", "article", "cards", "table"])(
+    "Skeleton 形态变体 %s 保留状态语义、aria-busy 与装饰性 aria-hidden",
+    (variant) => {
+      const { container } = render(<Skeleton label={`正在加载-${variant}`} rows={3} variant={variant} />);
+      const status = screen.getByRole("status");
+      expect(status).toHaveAttribute("aria-busy", "true");
+      expect(status).toHaveAttribute("data-variant", variant);
+      expect(status).toHaveTextContent(`正在加载-${variant}`);
+
+      const blocks = container.querySelectorAll("[data-skeleton-block]");
+      expect(blocks.length).toBeGreaterThan(0);
+      for (const block of blocks) {
+        expect(block.closest('[aria-hidden="true"]')).not.toBeNull();
+      }
+      if (variant === "list") expect(container.querySelectorAll(".skeleton-row")).toHaveLength(3);
+      if (variant === "article") {
+        expect(container.querySelector(".skeleton-article")).not.toBeNull();
+        expect(container.querySelector(".skeleton-summary")).not.toBeNull();
+      }
+      if (variant === "cards") expect(container.querySelectorAll(".skeleton-card")).toHaveLength(3);
+      if (variant === "table") {
+        expect(container.querySelector(".skeleton-table-head")).not.toBeNull();
+        expect(container.querySelectorAll(".skeleton-table-row")).toHaveLength(3);
+      }
+    },
+  );
+
+  it("Skeleton 默认变体为 list 且 EmptyState 支持 h4 标题层级", () => {
+    render(<>
+      <Skeleton />
+      <EmptyState icon={Inbox} heading="h4" title="暂无记录" description="稍后重试。" />
+    </>);
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("data-variant", "list");
+    expect(status).toHaveAttribute("aria-busy", "true");
+    expect(status).toHaveTextContent("正在加载…");
+    const heading = screen.getByRole("heading", { level: 4, name: "暂无记录" });
+    expect(heading.tagName).toBe("H4");
+  });
+
+  it("ThemeControl compact 模式支持 popoverSide 向下弹出", () => {
+    const queryClient = new QueryClient();
+    const matchMediaMock = vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("matchMedia", matchMediaMock);
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider>
+            <ThemeControl compact popoverSide="bottom" />
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("combobox", { name: "界面主题" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
