@@ -79,7 +79,7 @@ export function SpecVersionsDrawer({ sourceId, name, healthStatus, userId, canRo
     onOpenChange={(open) => { if (!open && !working) close(); }} focusOnClose={focusOnClose}>
     <div className="overlay-body studio-stack">
       {feedback && <p className="studio-success" role="status">{feedback}</p>}
-      {history.isPending && <Skeleton label="正在读取抓取规范版本…" />}
+      {history.isPending && <Skeleton variant="list" rows={3} label="正在读取抓取规范版本…" />}
       {history.isError && <EmptyState icon={CircleAlert}
         title={history.error instanceof ApiError && history.error.status === 403 ? "无权查看版本历史" : "无法读取版本历史"}
         description={errorMessage(history.error)}
@@ -89,10 +89,10 @@ export function SpecVersionsDrawer({ sourceId, name, healthStatus, userId, canRo
       {!!history.data?.length && <ol className="studio-version-list">
         {history.data.map((version) => <li key={version.version} className="studio-version">
           <div className="studio-panel-heading">
-            <h3 id={"spec-version-" + version.version} tabIndex={-1}>v{version.version}</h3>
+            <h3 id={"spec-version-" + version.version} className="number" tabIndex={-1}>v{version.version}</h3>
             {version.is_active && <Badge tone="success">生效中</Badge>}
           </div>
-          <p className="muted">{ORIGINS[version.origin]} · <time dateTime={version.created_at}>{formatTime(version.created_at)}</time>
+          <p className="muted number">{ORIGINS[version.origin]} · <time dateTime={version.created_at}>{formatTime(version.created_at)}</time>
             {version.parent_version !== null && ` · 源自 v${version.parent_version}`}</p>
           <p>{version.change_summary || "—"}</p>
           <RenderPlan spec={version.spec_json} />

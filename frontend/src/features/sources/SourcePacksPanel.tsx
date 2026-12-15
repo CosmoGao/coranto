@@ -33,17 +33,17 @@ function PackDetails({ userId, summary, close, focusOnClose, next }: {
     className="source-pack-overlay" focusOnClose={focusOnClose} onOpenChange={(open) => { if (!open) close(); }}>
     <div className="overlay-form">
       <div className="overlay-body source-pack-content">
-        {query.isPending && <Skeleton label="正在读取源包…" />}
+        {query.isPending && <Skeleton variant="list" rows={3} label="正在读取源包…" />}
         {query.isError && <EmptyState icon={CircleAlert} title="无法读取源包" description={errorMessage(query.error)}
           action={<Button variant="secondary" onClick={() => void query.refetch()}>重试详情</Button>} />}
         {data && !query.isError && <>
-          <dl className="source-card-data">
+          <dl className="source-card-data source-pack-meta">
             <div><dt>分类</dt><dd>{data.category || "—"}</dd></div>
             <div><dt>发布者</dt><dd>{data.owner_display_name || "—"}</dd></div>
           </dl>
           {data.is_official && <div><Badge tone="info">官方推荐</Badge></div>}
           {data.description && <p>{data.description}</p>}
-          <h3>信息源 · {data.items.length}</h3>
+          <h3>信息源 · <span className="number">{data.items.length}</span></h3>
           {data.items.length === 0 && <p className="muted">此源包目前没有可订阅的公开源。</p>}
           {data.items.length > 0 && <ul className="source-pack-items">
             {data.items.map((item) => <li key={item.id}>
@@ -60,7 +60,7 @@ function PackDetails({ userId, summary, close, focusOnClose, next }: {
       </div>
       <div className="form-actions">
         {data?.can_edit && !query.isError && <>
-          <Button variant="ghost" onClick={() => next({ view: "delete", pack: data })}>删除源包</Button>
+          <Button variant="danger-ghost" onClick={() => next({ view: "delete", pack: data })}>删除源包</Button>
           <Button variant="secondary" onClick={() => next({ view: "edit", pack: data })}>编辑源包</Button>
         </>}
         <Button disabled={!available || query.isError}
@@ -148,7 +148,7 @@ export function SourcePacksPanel({ user }: { user: User }) {
           <Button variant="ghost" onClick={reset}>重置</Button>
         </div>
       </form>
-      {list.isPending && <Skeleton label="正在读取团队源包…" />}
+      {list.isPending && <Skeleton variant="cards" rows={3} label="正在读取团队源包…" />}
       {list.isError && <div className="list-error" role="status">
         <span>{list.data ? "刷新失败，当前显示上一次结果。" : errorMessage(list.error)}</span>
         <Button variant="secondary" onClick={() => void list.refetch()}>重试列表</Button>
@@ -161,7 +161,7 @@ export function SourcePacksPanel({ user }: { user: User }) {
         {list.data.items.map((pack) => <li key={pack.id} className="source-pack-row">
           <div className="source-pack-content">
             <div className="source-actions"><h3>{pack.name}</h3>{pack.is_official && <Badge tone="info">官方推荐</Badge>}</div>
-            <p className="muted">
+            <p className="muted number">
               {[pack.category, pack.owner_display_name, pack.source_count + " 个公开源"].filter(Boolean).join(" · ")}
             </p>
             {pack.description && <p>{pack.description}</p>}

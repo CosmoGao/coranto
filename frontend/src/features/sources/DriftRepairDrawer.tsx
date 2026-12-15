@@ -29,11 +29,11 @@ function RecentCaptures({ runs }: { runs: JobRun[] }) {
     {runs.length > 0 && <p className="drift-scroll-note muted">左右滚动可查看全部列。</p>}
     {runs.length ? <Table label="近期采集记录" caption="最近 15 次采集的匹配数、有效数和解析率">
       <thead><tr>
-        <th scope="col">开始时间</th><th scope="col">状态</th>
-        <th scope="col">列表匹配</th><th scope="col">有效解析</th><th scope="col">解析率</th>
+        <th scope="col" className="source-last-fetched">开始时间</th><th scope="col">状态</th>
+        <th scope="col" className="number">列表匹配</th><th scope="col" className="number">有效解析</th><th scope="col" className="number">解析率</th>
       </tr></thead>
       <tbody>{runs.map((run) => <tr key={run.id}>
-        <th scope="row">{formatTime(run.started_at)}</th>
+        <th scope="row" className="source-last-fetched">{formatTime(run.started_at)}</th>
         <td>{jobStatus(run)}{run.error_summary && <p className="source-error">{run.error_summary}</p>}</td>
         <td className="number">{run.parse_rate == null ? "—" : run.items_matched}</td>
         <td className="number">{run.parse_rate == null ? "—" : run.items_parsed}</td>
@@ -64,12 +64,12 @@ function HealthMetrics({ data }: { data: DriftHealth }) {
       {data.drift_alert && <DriftAlertBadge alert={data.drift_alert} />}
     </div>
     <dl className="drift-metrics">
-      <div><dt>历史基线</dt><dd>{formatParseRate(data.baseline_parse_rate)}</dd></div>
-      <div><dt>最近解析率</dt><dd>{formatParseRate(data.last_parse_rate)}</dd></div>
-      <div><dt>连续失败</dt><dd>{data.consecutive_failures} 次</dd></div>
-      <div><dt>连续空结果</dt><dd>{data.consecutive_empty_runs} 次</dd></div>
+      <div><dt>历史基线</dt><dd className="number">{formatParseRate(data.baseline_parse_rate)}</dd></div>
+      <div><dt>最近解析率</dt><dd className="number">{formatParseRate(data.last_parse_rate)}</dd></div>
+      <div><dt>连续失败</dt><dd className="number">{data.consecutive_failures} 次</dd></div>
+      <div><dt>连续空结果</dt><dd className="number">{data.consecutive_empty_runs} 次</dd></div>
       {isScraperSource(data.source_type) &&
-        <div><dt>生效规范</dt><dd>{data.active_spec_version === null ? "—" : `v${data.active_spec_version}`}</dd></div>}
+        <div><dt>生效规范</dt><dd className="number">{data.active_spec_version === null ? "—" : `v${data.active_spec_version}`}</dd></div>}
     </dl>
   </section>;
 }
@@ -128,7 +128,7 @@ export function DriftRepairDrawer({ sourceId, userId, close, focusOnClose }: {
       return versionsButton.current;
     }}>
     <div className="overlay-body drift-body">
-      {health.isPending && <Skeleton label="正在读取采集健康…" />}
+      {health.isPending && <Skeleton variant="list" rows={3} label="正在读取采集健康…" />}
       {health.isError && <EmptyState heading="h3" icon={CircleAlert}
         title="无法读取采集健康" description={errorMessage(health.error)}
         action={<Button variant="secondary" onClick={() => void health.refetch()}>重试</Button>} />}

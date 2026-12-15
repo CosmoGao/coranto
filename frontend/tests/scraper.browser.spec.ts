@@ -303,8 +303,12 @@ test("仅用键盘完成嗅探、生成、多轮微调、建源和版本回滚",
   await expect(page).toHaveURL(/\/sources$/);
   expect(controls.save).toMatchObject({ title: "观测简报", visibility: "private" });
 
-  const open = page.getByRole("button", { name: "版本历史 观测简报" });
+  const open = page.getByRole("button", { name: "更多操作 观测简报" });
   await tabTo(page, open);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "编辑 观测简报" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "版本历史 观测简报" })).toBeFocused();
   await page.keyboard.press("Enter");
   const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
   const rollback = drawer.getByRole("button", { name: "回滚至 v1" });
@@ -319,7 +323,8 @@ test("仅用键盘完成嗅探、生成、多轮微调、建源和版本回滚",
   await page.keyboard.press("Escape");
   await expect(open).toBeFocused();
 
-  await page.getByRole("link", { name: "编辑 观测简报" }).click();
+  await open.click();
+  await page.getByRole("menuitem", { name: "编辑 观测简报" }).click();
   await page.getByRole("button", { name: "版本历史", exact: true }).click();
   await expect(drawer.getByRole("heading", { name: "v3" })).toBeVisible();
   await expect(drawer.getByRole("button", { name: "关闭", exact: true })).toBeFocused();
@@ -353,8 +358,9 @@ test("同数据浅深主题、五档宽度、固定底栏和 axe 检查", async 
       }
 
       await page.goto("/sources");
-      const opener = page.getByRole("button", { name: "版本历史 观测简报" });
+      const opener = page.getByRole("button", { name: "更多操作 观测简报" });
       await opener.click();
+      await page.getByRole("menuitem", { name: "版本历史 观测简报" }).click();
       const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
       await expect(drawer.getByText("生效中")).toBeVisible();
       await scan(page);
@@ -395,7 +401,8 @@ test("RSS 回跳、试跑空态、历史加载、权限和失败重试", async (
   await page.goto("/sources");
   const load = deferred();
   controls.history = load.hold;
-  await page.getByRole("button", { name: "版本历史 观测简报" }).click();
+  await page.getByRole("button", { name: "更多操作 观测简报" }).click();
+  await page.getByRole("menuitem", { name: "版本历史 观测简报" }).click();
   const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
   await expect(drawer.getByText("正在读取抓取规范版本…")).toBeVisible();
   load.release();
@@ -410,7 +417,8 @@ test("RSS 回跳、试跑空态、历史加载、权限和失败重试", async (
   await expect(drawer.getByRole("heading", { name: "暂无规范版本" })).toBeVisible();
   await page.keyboard.press("Escape");
   flags.emptyVersions = false;
-  await page.getByRole("button", { name: "版本历史 观测简报" }).click();
+  await page.getByRole("button", { name: "更多操作 观测简报" }).click();
+  await page.getByRole("menuitem", { name: "版本历史 观测简报" }).click();
   await expect(drawer.getByText("当前为只读。公共源由管理员执行规范回滚。")).toBeVisible();
   await expect(drawer.getByRole("button", { name: /回滚至/ })).toHaveCount(0);
   await scan(page);
@@ -507,8 +515,12 @@ test("Tier 2 键盘升级、试跑、建源、筛选及版本回滚", async ({ p
   await expect.poll(() => controls.filteredTypes.at(-1)).toBe("ai_sandbox");
   await expect(page.locator(".badge:visible").getByText("AI 沙箱抓取器")).toBeVisible();
 
-  const history = page.getByRole("button", { name: "版本历史 观测简报" });
+  const history = page.getByRole("button", { name: "更多操作 观测简报" });
   await tabTo(page, history);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "编辑 观测简报" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "版本历史 观测简报" })).toBeFocused();
   await page.keyboard.press("Enter");
   const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
   const rollback = drawer.getByRole("button", { name: "回滚至 v1" });
@@ -573,13 +585,14 @@ test("Tier 2 和降级态在浅深主题与五档视口的浏览器验收", asyn
       if (screenshot) await photo(page, info, "tier2-unavailable-" + suffix);
 
       await page.goto("/sources");
-      const opener = page.getByRole("button", { name: "版本历史 观测简报" });
+      const opener = page.getByRole("button", { name: "更多操作 观测简报" });
       await expect(opener).toBeVisible();
       await expect(page.locator(".badge:visible").getByText("AI 沙箱抓取器")).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
       await scan(page);
       if (screenshot) await photo(page, info, "tier2-sources-" + suffix);
       await opener.click();
+      await page.getByRole("menuitem", { name: "版本历史 观测简报" }).click();
       const drawer = page.getByRole("dialog", { name: "抓取规范版本历史" });
       await expect(drawer.getByText("生效中")).toBeVisible();
       await expect(drawer.getByText("查看 1 项渲染动作").first()).toBeVisible();

@@ -12,8 +12,24 @@ import { FormError } from "../../components/ui/Surfaces";
 
 const inProgress = (job?: WechatImport) => job?.status === "queued" || job?.status === "running";
 
-export function WechatImportDialog({ userId, trigger }: { userId: string; trigger: ReactElement }) {
-  const [open, setOpen] = useState(false);
+export type WechatImportDialogProps = {
+  userId: string;
+  trigger?: ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  focusOnClose?: () => HTMLElement | null;
+};
+
+export function WechatImportDialog({
+  userId,
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
+  focusOnClose,
+}: WechatImportDialogProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
   const [url, setUrl] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
@@ -47,13 +63,19 @@ export function WechatImportDialog({ userId, trigger }: { userId: string; trigge
     if (open && invalidUrl) input.current?.focus();
   }, [invalidUrl, open]);
 
+  function handleOpenChange(next: boolean) {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  }
+
   function save(event: FormEvent) {
     event.preventDefault();
     if (url.trim() && !submit.isPending && !active && !articleId) submit.mutate(url.trim());
   }
 
-  return <Dialog open={open} onOpenChange={setOpen} trigger={trigger}
+  return <Dialog open={open} onOpenChange={handleOpenChange} trigger={trigger}
     focusOnOpen={() => articleId ? feedback.current : input.current}
+    focusOnClose={focusOnClose}
     title="导入公众号文章" description="粘贴微信分享链接，文章将保存到你的私有订阅。">
     <form onSubmit={save} className="overlay-form">
       <div className="overlay-body form-fields">
@@ -78,9 +100,9 @@ export function WechatImportDialog({ userId, trigger }: { userId: string; trigge
         {articleId ? <>
           <Button variant="secondary" onClick={() => { setUrl(""); submit.reset(); }}>继续导入</Button>
           <Link to={"/reader?article=" + articleId} className="button" data-variant="primary"
-            onClick={() => setOpen(false)}>前往阅读器查看</Link>
+            onClick={() => handleOpenChange(false)}>前往阅读器查看</Link>
         </> : <>
-          <Button variant="secondary" onClick={() => setOpen(false)}>{active ? "关闭" : "取消"}</Button>
+          <Button variant="secondary" onClick={() => handleOpenChange(false)}>{active ? "关闭" : "取消"}</Button>
           <Button type="submit" disabled={active || !url.trim()} loading={submit.isPending} loadingLabel="正在提交…">导入文章</Button>
         </>}
       </div>

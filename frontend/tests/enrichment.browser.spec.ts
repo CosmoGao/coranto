@@ -98,8 +98,16 @@ for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await inspect(page, info, "#admin-panel-llm-providers", "admin");
         await page.goto("/sources");
-        const opener = page.getByRole("button", { name: "订阅设置 " + FIXTURE_SOURCE.title });
+        const opener = page.getByRole("button", { name: "更多操作 " + FIXTURE_SOURCE.title });
         await tabTo(page, opener);
+        await page.keyboard.press("Enter");
+        const settingItem = page.getByRole("menuitem", { name: "订阅设置 " + FIXTURE_SOURCE.title });
+        await expect(settingItem).toBeVisible();
+        for (let i = 0; i < 10; i++) {
+          if (await settingItem.evaluate((el) => el === document.activeElement)) break;
+          await page.keyboard.press("ArrowDown");
+        }
+        await expect(settingItem).toBeFocused();
         await page.keyboard.press("Enter");
         const mode = page.getByRole("combobox", { name: "入库自动 AI 摘要" });
         await tabTo(page, mode);

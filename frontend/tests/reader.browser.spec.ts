@@ -206,7 +206,8 @@ test("模型配置、个人标签、异步翻译和阅读器响应式验收", as
   await expect(page.getByRole("button", { name: "编辑 观测资料" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "信息源", exact: true }).click();
-  await page.getByRole("button", { name: "订阅设置" }).click();
+  await page.getByRole("button", { name: /^更多操作 / }).first().click();
+  await page.getByRole("menuitem", { name: /^订阅设置/ }).click();
   await page.getByRole("checkbox", { name: "自动全文精翻" }).check();
   const subResponse = page.waitForResponse((response) =>
     /\/subscriptions\/[a-f\d-]+$/i.test(response.url()) && response.request().method() === "PATCH");

@@ -42,7 +42,7 @@ export function PreviewSamples({ samples, heading = "h3" }: { samples: PreviewSa
   return <ul className="studio-samples">
     {samples.map((sample, index) => <li key={sample.link ?? index}>
       <Heading>{sample.title}</Heading>
-      <p className="muted">{sample.published_at
+      <p className="muted number">{sample.published_at
         ? <time dateTime={sample.published_at}>{formatTime(sample.published_at)}</time> : "发布时间 —"}</p>
       <SampleLink href={sample.link} />
       <p>{sample.body_excerpt || "正文片段 —"}</p>
@@ -100,10 +100,10 @@ export function SpecPreviewPanel({ spec, preview, updating, retry, retryDisabled
       <h2 tabIndex={-1} ref={headingRef}>规范与试跑预览</h2>
       {retry && <Button variant="secondary" disabled={updating || retryDisabled} onClick={retry}>重新试跑</Button>}
     </div>
-    {updating && <Skeleton label="正在准备试跑预览…" rows={2} />}
+    {updating && <Skeleton variant="list" label="正在准备试跑预览…" rows={2} />}
     {spec && <><RenderPlan spec={spec} /><SpecCode spec={spec} /></>}
     {preview && <>
-      <p className="muted" role="status">
+      <p className="muted number studio-diagnostics" role="status">
         匹配 {preview.diagnostics.items_matched} 条 · 有效正文 {preview.diagnostics.items_parsed} 条
         {" · "}耗时 {preview.diagnostics.duration_ms} 毫秒
       </p>
