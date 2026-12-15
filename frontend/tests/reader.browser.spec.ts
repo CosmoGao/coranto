@@ -586,7 +586,7 @@ async function mockEditorialReader(page: Page) {
       content_markdown: [
         "## 核心工艺突破与能效评估",
         "",
-        "在最新的高密度数据中心互连测试中，硅光共封装模块在连续 72 小时满载工况下保持零误码，单通道延迟降至亚纳秒级。",
+        "在最新的高密度数据中心互连测试中，硅光共封装模块在连续 72 小时满载工况下保持零误码，单通道延迟降至亚纳秒级，详见 [官方评测报告](https://example.test/report)。",
         "",
         "### 热管理与良率控制",
         "",
@@ -621,8 +621,8 @@ async function mockEditorialReader(page: Page) {
         segments_json: [
           {
             index: 0,
-            original_md: "## Process Breakthrough\n\nIn the latest 72-hour rack-scale optical benchmark, co-packaged silicon photonics sustained zero bit errors with 42% lower energy per bit than copper traces.",
-            translated_md: "## 核心工艺突破\n\n在最新的 72 小时机架级光互连基准测试中，共封装硅光模块保持零误码运行，单比特传输能耗较铜缆方案降低 42%。",
+            original_md: "## Process Breakthrough\n\nIn the latest 72-hour rack-scale optical benchmark, co-packaged silicon photonics sustained zero bit errors with 42% lower energy per bit than copper traces; see the [official benchmark report](https://example.test/report).",
+            translated_md: "## 核心工艺突破\n\n在最新的 72 小时机架级光互连基准测试中，共封装硅光模块保持零误码运行，单比特传输能耗较铜缆方案降低 42%，详见 [官方评测报告](https://example.test/report)。",
           },
           {
             index: 1,
@@ -848,7 +848,11 @@ async function mockEditorialReader(page: Page) {
     }
     const relatedMatch = /^\/articles\/([^/]+)\/related$/.exec(path);
     if (relatedMatch) {
-      const items = relatedMatch[1] === MOCK_ARTICLE_1 ? [articles[1]] : [];
+      const items = relatedMatch[1] === MOCK_ARTICLE_1
+        ? [articles[1]]
+        : relatedMatch[1] === MOCK_ARTICLE_2
+          ? [articles[0]]
+          : [];
       return json({
         items,
         embedding_available: true,
@@ -927,6 +931,11 @@ test("Editorial Gazette 阅读器：三栏架构、首屏直达正文、双语�
     await expect(list.getByText("重要度 5/5")).toHaveAttribute("data-tone", "emphasis");
     await expect(list.getByText("重要度 4/5")).toHaveAttribute("data-tone", "warning");
 
+    // 正文内联链接保持下划线区分（WCAG 1.4.1 link-in-text-block）
+    const proseLink = detail.locator(".reader-content .article-markdown a").first();
+    await expect(proseLink).toBeVisible();
+    expect(await proseLink.evaluate((el) => getComputedStyle(el).textDecorationLine)).toContain("underline");
+
     // 轻量建议标签芯片
     const chip = detail.locator(".reader-suggestion-chip").first();
     await expect(chip).toHaveAttribute("aria-label", "采纳 硅光互连");
@@ -984,13 +993,27 @@ test("Editorial Gazette 阅读器：三栏架构、首屏直达正文、双语�
     await expect(list).toBeVisible();
     await expect(detail.getByRole("button", { name: "沉浸阅读", exact: true })).toBeFocused();
 
-    // 5. 多视口（1024/768/390/320）与移动端减负验证
-    for (const [width, height] of [[1024, 768], [768, 1024], [390, 844], [320, 800]] as const) {
+    // 回归验证：双语沉浸 -> 关联报道跳转文章 B -> 关联报道返回文章 A，自动退出沉浸态且列表保持可见
+    await detail.getByRole("button", { name: "沉浸阅读", exact: true }).click();
+    await expect(page.locator(".reader-grid")).toHaveAttribute("data-immersive", "true");
+    await expect(list).toBeHidden();
+    const relatedSection = detail.getByRole("region", { name: "关联事件与多源报道" });
+    await relatedSection.getByRole("link", { name: "北欧电网运营商调整高密度算力中心并网排队机制" }).click();
+    await expect(detail.getByRole("heading", { name: "北欧电网运营商调整高密度算力中心并网排队机制" })).toBeVisible();
+    await expect(page.locator(".reader-grid")).not.toHaveAttribute("data-immersive");
+    await expect(list).toBeVisible();
+    await relatedSection.getByRole("link", { name: "硅光互连芯片突破每毫米 4 Tbps 传输密度阈值" }).click();
+    await expect(detail.getByRole("heading", { name: "硅光互连芯片突破每毫米 4 Tbps 传输密度阈值" })).toBeVisible();
+    await expect(page.locator(".reader-grid")).not.toHaveAttribute("data-immersive");
+    await expect(list).toBeVisible();
+
+    // 5. 多视口（1200/1024/768/390/320）与移动端减负验证
+    for (const [width, height] of [[1200, 800], [1024, 768], [768, 1024], [390, 844], [320, 800]] as const) {
       await page.setViewportSize({ width, height });
-      await page.goto("/reader");
+      await page.goto(width >= 1200 ? `/reader?article=${MOCK_ARTICLE_1}` : "/reader");
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(list.getByText("共 12 篇")).toBeVisible();
-      await expect(page.locator(".reader-shortcuts")).toHaveCount(0);
+      if (width < 1200) await expect(page.locator(".reader-shortcuts")).toHaveCount(0);
       await checkLayout(page, true);
       await scan(page);
 

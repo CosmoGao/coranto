@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { User } from "../src/api/accounts";
 import type { ArticleDetail } from "../src/api/reader";
 import { FeedbackProvider } from "../src/components/ui/Feedback";
+import { ReaderArticleDetail } from "../src/features/reader/ArticleDetails";
 import { ReaderPage } from "../src/features/reader/ReaderPage";
 import { BasketProvider } from "../src/features/reports/Basket";
 
@@ -209,7 +210,9 @@ function setupFetch(articles: Record<string, ArticleDetail>, queries: string[]) 
       return Promise.resolve(Response.json({ items: list, total: list.length, page: 1, page_size: 20, has_next: false }));
     }
     if (path.startsWith("/articles/") && path.endsWith("/related")) {
-      return Promise.resolve(Response.json({ items: [], embedding_available: true, cluster: null }));
+      const id = path.split("/")[2];
+      const relatedItems = id === ARTICLE_1 ? [articles[ARTICLE_2]] : id === ARTICLE_2 ? [articles[ARTICLE_1]] : [];
+      return Promise.resolve(Response.json({ items: relatedItems, embedding_available: true, cluster: null }));
     }
     if (path.startsWith("/articles/") && path.endsWith("/tags") && method === "PUT") {
       const id = path.split("/")[2];
@@ -355,5 +358,65 @@ describe("ReaderPage Editorial Gazette 重塑", () => {
     const drawer = await screen.findByRole("dialog", { name: "筛选与来源" });
     expect(within(drawer).getByText("前沿半导体与 AI 观察")).toBeVisible();
     expect(within(drawer).getByRole("checkbox", { name: "合并近似重复" })).toBeVisible();
+  });
+
+  it("双语沉浸态经关联报道跳转他篇再返回原文章时自动退出沉浸且保留逃生按钮兜底", async () => {
+    mockMatchMedia(true);
+    const articles = makeArticles();
+    setupFetch(articles, []);
+    const user = userEvent.setup();
+
+    const { container, unmount } = renderReader(`/reader?article=${ARTICLE_1}`);
+    const detail = screen.getByRole("region", { name: "文章详情" });
+    await within(detail).findByRole("heading", { name: "下一代光互连芯片达成实验室里程碑" });
+
+    // 进入文章 1 双语对照沉浸阅读
+    await user.click(within(detail).getByRole("button", { name: "双语对照" }));
+    await user.click(within(detail).getByRole("button", { name: "沉浸阅读" }));
+    expect(container.querySelector(".reader-grid")).toHaveAttribute("data-immersive", "true");
+
+    // 经关联报道跳转文章 2：自动退出沉浸态
+    const relatedA = within(detail).getByRole("region", { name: "关联事件与多源报道" });
+    await user.click(await within(relatedA).findByRole("link", { name: "区域电网遥测复核报告" }));
+    await within(detail).findByRole("heading", { name: "区域电网遥测复核报告" });
+    expect(container.querySelector(".reader-grid")).not.toHaveAttribute("data-immersive");
+
+    // 再经关联报道返回文章 1：仍保持非沉浸态，不会困死在隐藏列表的原文视图
+    const relatedB = within(detail).getByRole("region", { name: "关联事件与多源报道" });
+    await user.click(await within(relatedB).findByRole("link", { name: "下一代光互连芯片达成实验室里程碑" }));
+    await within(detail).findByRole("heading", { name: "下一代光互连芯片达成实验室里程碑" });
+    expect(container.querySelector(".reader-grid")).not.toHaveAttribute("data-immersive");
+    unmount();
+
+    // 兜底验证：即使处于原文模式但 immersive=true，工具条依然保留「展开列表」退出入口
+    const onImmersiveChange = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <FeedbackProvider>
+            <BasketProvider userId={USER.id}>
+              <ReaderArticleDetail
+                user={USER}
+                article={articles[ARTICLE_1]}
+                updatingState={false}
+                canImmersive
+                immersive
+                onImmersiveChange={onImmersiveChange}
+                onState={vi.fn()}
+                onEditTags={vi.fn()}
+                onTags={vi.fn()}
+                onTranslation={vi.fn()}
+                onRelated={vi.fn()}
+              />
+            </BasketProvider>
+          </FeedbackProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const exitBtn = screen.getByRole("button", { name: "展开列表" });
+    expect(exitBtn).toBeVisible();
+    await user.click(exitBtn);
+    expect(onImmersiveChange).toHaveBeenCalledWith(false);
   });
 });

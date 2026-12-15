@@ -113,7 +113,8 @@ export function ReaderPage({ user }: { user: User }) {
   const [retrySelection, setRetrySelection] = useState<SelectedSummary[] | null>(null);
   const [retryReceipt, setRetryReceipt] = useState<EnrichmentBatchReceipt | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [immersiveArticle, setImmersiveArticle] = useState<string | null>(null);
+  const [immersive, setImmersive] = useState(false);
+  const [trackedArticle, setTrackedArticle] = useState(selectedArticle);
   const [editor, setEditor] = useState<string | null>(null);
   const articleButtons = useRef(new Map<string, HTMLButtonElement>());
   const articleList = useRef<HTMLElement>(null);
@@ -124,7 +125,11 @@ export function ReaderPage({ user }: { user: User }) {
   const filterTrigger = useRef<HTMLButtonElement>(null);
   const retryTrigger = useRef<HTMLButtonElement>(null);
 
-  const immersive = desktop && !!selectedArticle && immersiveArticle === selectedArticle;
+  if (trackedArticle !== selectedArticle) {
+    setTrackedArticle(selectedArticle);
+    if (immersive) setImmersive(false);
+  }
+  const activeImmersive = desktop && !!selectedArticle && immersive;
 
   const groups = useQuery(groupQuery(user.id));
   const sources = useQuery(readerSourcesQuery(user.id));
@@ -182,7 +187,7 @@ export function ReaderPage({ user }: { user: User }) {
 
   function chooseArticle(id: string) {
     if (id) detailOpener.current = articleButtons.current.get(id) ?? null;
-    if (id !== immersiveArticle) setImmersiveArticle(null);
+    if (id !== selectedArticle) setImmersive(false);
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       if (id) next.set("article", id);
@@ -255,7 +260,7 @@ export function ReaderPage({ user }: { user: User }) {
       event.preventDefault();
       const current = items.findIndex((item) => item.id === selectedArticle);
       const next = items[current < 0 ? 0 : Math.max(0, Math.min(current + (key === "j" ? 1 : -1), items.length - 1))];
-      const wasImmersive = immersive;
+      const wasImmersive = activeImmersive;
       chooseArticle(next.id);
       if (desktop) {
         if (wasImmersive) requestAnimationFrame(() => articleButtons.current.get(next.id)?.focus());
@@ -319,12 +324,12 @@ export function ReaderPage({ user }: { user: User }) {
     {detail.data && <ReaderArticleDetail key={detail.data.id} user={user} article={detail.data}
       updatingState={stateChange.isPending || batchChange.isPending}
       canImmersive={desktop}
-      immersive={immersive}
-      onImmersiveChange={(next) => setImmersiveArticle(next && detail.data ? detail.data.id : null)}
+      immersive={activeImmersive}
+      onImmersiveChange={setImmersive}
       onState={(values) => stateChange.mutate({ id: detail.data.id, values })}
       onEditTags={openEditor}
       onTags={(next) => updateTags(detail.data.id, next)}
-      onRelated={(id) => { relatedTarget.current = id; }}
+      onRelated={(id) => { relatedTarget.current = id; setImmersive(false); }}
       onTranslation={(translation) => updateArticle(detail.data.id, { translation })} />}
   </>;
 
@@ -341,7 +346,7 @@ export function ReaderPage({ user }: { user: User }) {
         </details>}
       </div>
     </header>
-    <div className="reader-grid" data-immersive={immersive ? "true" : undefined}>
+    <div className="reader-grid" data-immersive={activeImmersive ? "true" : undefined}>
       <section className="reader-list" ref={articleList} tabIndex={0} aria-label="文章列表">
         <div className="reader-scope-bar">
           <div className="reader-scope-group" role="group" aria-label="文章范围">

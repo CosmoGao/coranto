@@ -237,7 +237,7 @@ export function ReaderArticleDetail({
             <Bookmark aria-hidden="true" />{article.state.is_starred ? "取消收藏" : "收藏"}
           </Button>
           <BasketAction id={article.id} title={heading} inlineFeedback />
-          {canImmersive && displayMode === "parallel" && onImmersiveChange && (
+          {canImmersive && (displayMode === "parallel" || immersive) && onImmersiveChange && (
             <Button variant="secondary" size="compact" aria-pressed={immersive}
               onClick={() => onImmersiveChange(!immersive)}>
               {immersive ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
@@ -255,7 +255,7 @@ export function ReaderArticleDetail({
           <div className="reader-masthead-meta">
             <span className="reader-kicker">{article.source_title}</span>
             <span className="reader-meta">
-              {" · "}{formatTime(article.published_at ?? article.fetched_at)}
+              {formatTime(article.published_at ?? article.fetched_at)}
               {article.author && <span> · {article.author}</span>}
             </span>
           </div>

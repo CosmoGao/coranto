@@ -63,7 +63,7 @@
 .reader-detail {
   background: var(--color-surface);
   padding: 0;
-  scroll-padding-top: calc(var(--control-h) + var(--space-5));
+  scroll-padding-top: calc(2 * var(--control-h) + var(--space-6));
 }
 .reader-detail-status { padding: var(--space-5); }
 .reader-list, .reader-detail, .reader-filter-popover, .tag-row, .llm-results { overflow-wrap: anywhere; }
@@ -342,7 +342,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-1);
+  column-gap: var(--space-2);
+  row-gap: 2px;
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
 }
@@ -408,6 +409,10 @@
   line-height: var(--line-height-small);
 }
 .reader-content .article-markdown { max-width: var(--reading-measure); }
+.reader-content .article-markdown a {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
 .reader-alignment .article-markdown { max-width: none; }
 .reader-section-heading h3, .reader-segment > div > h3 { font-size: var(--font-size-title-sm); line-height: var(--line-height-title-sm); }
 .reader-article-tags, .reader-related {
@@ -485,6 +490,7 @@
 .reader-segment > :nth-child(2) { padding-inline-start: var(--space-4); border-inline-start: 1px solid var(--color-border); }
 .reader-segment > div > h3 { margin-block-end: var(--space-2); }
 .reader-detail-drawer .overlay-body.reader-detail { padding: 0; }
+.reader-detail-drawer .reader-canvas-bar { position: static; }
 
 .tags-page, .tag-preferences, .tag-list, .llm-results, .usage-results { display: grid; gap: var(--space-4); min-width: 0; }
 .tag-preferences, .tag-list, .llm-results { padding: var(--space-4); }
@@ -582,6 +588,7 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
   .reader-detail-status { padding: var(--space-4); }
   .reader-detail-drawer.drawer[data-side="right"] { width: 100%; border-radius: 0; }
   .reader-detail-drawer .overlay-body.reader-detail { padding: 0; }
+.reader-detail-drawer .reader-canvas-bar { position: static; }
   .reader-article-header h2 { font-size: var(--font-size-title-md); line-height: 1.35; }
   .reader-segment { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .reader-segment > :nth-child(2) { padding: var(--space-2) 0 0; border-inline-start: 0; border-block-start: 1px solid var(--color-border); }
