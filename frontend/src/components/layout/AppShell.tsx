@@ -25,17 +25,23 @@ const navigation = [
   { label: "系统管理", path: "/admin", icon: Settings, admin: true },
 ];
 
+export function BrandMark({ className = "brand-mark" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+      <rect x="4" y="4" width="56" height="56" rx="12" fill="var(--color-brand-seal)" />
+      <rect x="12" y="12" width="40" height="8" rx="2" fill="var(--color-brand-seal-fg)" />
+      <rect x="12" y="24" width="16" height="28" rx="2" fill="var(--color-brand-seal-fg)" />
+      <rect x="32" y="24" width="20" height="12" rx="2" fill="var(--color-brand-seal-fg)" />
+      <rect x="32" y="40" width="20" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
+      <rect x="32" y="48" width="12" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
+    </svg>
+  );
+}
+
 export function Brand() {
   return (
     <span className="brand">
-      <svg className="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-        <rect x="4" y="4" width="56" height="56" rx="12" fill="var(--color-brand-seal)" />
-        <rect x="12" y="12" width="40" height="8" rx="2" fill="var(--color-brand-seal-fg)" />
-        <rect x="12" y="24" width="16" height="28" rx="2" fill="var(--color-brand-seal-fg)" />
-        <rect x="32" y="24" width="20" height="12" rx="2" fill="var(--color-brand-seal-fg)" />
-        <rect x="32" y="40" width="20" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
-        <rect x="32" y="48" width="12" height="4" rx="2" fill="var(--color-brand-seal-fg)" />
-      </svg>
+      <BrandMark />
       <span className="brand-name">{brand.nameZh}</span>
       <span className="brand-subtitle" lang="en">{brand.nameEn}</span>
     </span>
@@ -284,7 +290,10 @@ export function PublicShell({ children }: { children: ReactNode }) {
   return (
     <div className="public-shell">
       <SkipLink />
-      <header className="public-header"><Brand /><ThemeControl /></header>
+      <header className="public-header">
+        <Brand />
+        <ThemeControl compact popoverSide="bottom" />
+      </header>
       <main id="main-content" className="public-main" tabIndex={-1}>{children}</main>
       <footer className="build-version public-build-version" data-testid="public-build-version" lang="en">{versionLabel}</footer>
     </div>
