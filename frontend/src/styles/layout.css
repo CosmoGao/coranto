@@ -244,6 +244,8 @@
   align-items: center;
   padding: var(--space-5) var(--space-4);
   overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-3);
   background:
     radial-gradient(
       ellipse 78% 52% at 50% 0%,
@@ -254,12 +256,11 @@
 }
 .auth-form {
   width: min(100%, 464px);
-  max-height: 100%;
-  min-height: min(244px, 100%);
+  flex: none;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
   margin-block: auto;
-  overflow: hidden;
+  overflow: visible;
   border-top: 3px solid var(--color-brand-seal);
 }
 .auth-heading {
@@ -339,10 +340,10 @@
   margin-top: var(--space-1);
 }
 .auth-fields {
-  min-height: 0;
   padding: var(--space-3) var(--space-5) var(--space-5);
-  overflow: auto;
-  overscroll-behavior: contain;
+}
+.auth-actions {
+  border-radius: 0 0 calc(var(--radius-card) - var(--border-width)) calc(var(--radius-card) - var(--border-width));
 }
 .auth-actions .button { width: 100%; }
 .auth-actions[data-external-login] {
@@ -373,7 +374,7 @@
 .auth-external {
   display: grid;
   gap: var(--space-2);
-  max-height: max(3.5rem, 26dvh);
+  max-height: max(5.5rem, 26dvh);
   overflow: auto;
   padding: var(--space-1);
   overscroll-behavior: contain;
@@ -429,18 +430,24 @@
 @media (max-width: 1199px), (pointer: coarse) {
   .sidebar-account { min-height: var(--control-h-touch); }
 }
-@media (max-height: 430px) {
-  .public-main { padding-block: var(--space-2); }
-  .auth-heading { padding: var(--space-2) var(--space-4) var(--space-1); gap: 2px; }
+@media (max-height: 580px) {
+  .public-main { padding-block: var(--space-3); }
+  .auth-heading { padding: var(--space-3) var(--space-4) var(--space-1); gap: 2px; }
   .auth-masthead,
-  .auth-rule,
-  .auth-external-divider { display: none; }
+  .auth-rule { display: none; }
   .auth-heading h1 {
     font-size: var(--font-size-title-md);
     line-height: var(--line-height-title-md);
   }
   .auth-fields { padding: var(--space-2) var(--space-4) var(--space-3); gap: var(--space-3); }
-  .auth-actions { padding-block: var(--space-2) calc(var(--space-2) + env(safe-area-inset-bottom, 0px)); }
+  .auth-actions {
+    padding: var(--space-2) var(--space-4) calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (max-height: 430px) {
+  .public-main { padding-block: var(--space-2); }
+  .auth-heading { padding-top: var(--space-2); }
+  .auth-external-divider { display: none; }
   .auth-actions[data-external-login] { gap: var(--space-2); }
   .auth-external {
     padding-top: var(--space-2);

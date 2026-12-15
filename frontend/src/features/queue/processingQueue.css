@@ -33,19 +33,6 @@
 .queue-trigger-mobile .queue-trigger-count {
   margin-inline-start: 0;
 }
-@media (forced-colors: active) {
-  .queue-trigger-failed-dot {
-    background: Highlight;
-    border: 1px solid CanvasText;
-  }
-  .queue-item[data-selected="true"] {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
-  .queue-item[data-selected="true"]::before {
-    background: Highlight;
-  }
-}
 
 .queue-drawer.drawer {
   width: min(100%, 540px);
@@ -397,5 +384,18 @@
 @media (prefers-reduced-motion: reduce) {
   .queue-item {
     transition-duration: 0ms;
+  }
+}
+@media (forced-colors: active) {
+  .queue-trigger-failed-dot {
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
+  .queue-item[data-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .queue-item[data-selected="true"]::before {
+    background: Highlight;
   }
 }
