@@ -1,4 +1,10 @@
-import type { WallLayoutConfig, WallLayoutView, WallSpan, WallWidget, WallWidgetType } from "../../api/wall";
+import type { WallLayoutConfig, WallLayoutView, WallSpan, WallWidget, WallWidgetType, WallWidgetView } from "../../api/wall";
+
+export type WallBand =
+  | { kind: "full"; widget: WallWidgetView }
+  | { kind: "split"; main: WallWidgetView[]; aside: WallWidgetView[] }
+  | { kind: "wide-only"; widgets: WallWidgetView[] }
+  | { kind: "narrow-only"; widgets: WallWidgetView[] };
 
 export const WALL_WIDGET_LABELS = {
   overview: "情报概览",
@@ -56,6 +62,38 @@ export function moveWallWidget(widgets: WallWidget[], from: number, to: number) 
   const [moved] = ordered.splice(from, 1);
   ordered.splice(to, 0, moved);
   return ordered;
+}
+
+export function groupWallBands(widgets: readonly WallWidgetView[]): WallBand[] {
+  const bands: WallBand[] = [];
+  let main: WallWidgetView[] = [];
+  let aside: WallWidgetView[] = [];
+
+  function flush() {
+    if (main.length && aside.length) {
+      bands.push({ kind: "split", main, aside });
+    } else if (main.length) {
+      bands.push({ kind: "wide-only", widgets: main });
+    } else if (aside.length) {
+      bands.push({ kind: "narrow-only", widgets: aside });
+    }
+    main = [];
+    aside = [];
+  }
+
+  for (const widget of widgets) {
+    if (!widget.visible) continue;
+    if (widget.span === "full") {
+      flush();
+      bands.push({ kind: "full", widget });
+    } else if (widget.span === "wide") {
+      main.push(widget);
+    } else {
+      aside.push(widget);
+    }
+  }
+  flush();
+  return bands;
 }
 
 export function layoutErrors({ widgets }: WallLayoutConfig) {

@@ -9,6 +9,7 @@ const ARTICLE = "港区新增夜间货运班次";
 const SECRET_FIXTURE_TEXT = "验收用上游错误";
 const viewportSizes = [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 720]] as const;
 const metrics = (page: Page) => page.getByRole("region", { name: "情报概览" });
+const clusters = (page: Page) => page.getByRole("region", { name: "热点事件" });
 const board = (page: Page) => page.getByRole("region", { name: "卡片墙" });
 const stream = (page: Page) => page.getByRole("region", { name: "实时新情报" });
 const trends = (page: Page) => page.getByRole("region", { name: "热门标签趋势" });
@@ -175,8 +176,8 @@ async function checkPresentationReflow(page: Page) {
 
 async function checkColumnSelection(page: Page) {
   const options = page.getByRole("group", { name: "卡片分栏方式" });
-  const light = ["rgb(29, 78, 216)", "rgb(239, 246, 255)"];
-  const dark = ["rgb(191, 219, 254)", "rgb(30, 58, 138)"];
+  const light = ["rgb(24, 51, 84)", "rgb(230, 238, 246)"];
+  const dark = ["rgb(185, 211, 240)", "rgb(33, 45, 60)"];
   for (const name of ["信息源", "主题标签"]) {
     const button = options.getByRole("button", { name, exact: true });
     await button.press("Space");
@@ -199,6 +200,64 @@ async function checkColumnSelection(page: Page) {
     });
     expect(colors).toEqual([light, dark, light]);
   }
+}
+
+async function checkEditorialSignals(page: Page) {
+  // KPI 字号升级至 28-32px（30px），保留 tabular-nums，异常信息源卡片高亮
+  const kpiStyles = await metrics(page).locator(".wall-metric").evaluateAll((cards) =>
+    cards.map((card) => {
+      const value = card.querySelector<HTMLElement>(".wall-metric-value")!;
+      const style = getComputedStyle(value);
+      return {
+        alert: card.getAttribute("data-alert"),
+        fontSize: parseFloat(style.fontSize),
+        fontWeight: Number(style.fontWeight),
+        tabular: style.fontVariantNumeric,
+        color: style.color,
+      };
+    }),
+  );
+  expect(kpiStyles).toHaveLength(4);
+  for (const item of kpiStyles) {
+    expect(item.fontSize).toBeGreaterThanOrEqual(28);
+    expect(item.fontSize).toBeLessThanOrEqual(32);
+    expect(item.fontWeight).toBeGreaterThanOrEqual(700);
+    expect(item.tabular).toContain("tabular-nums");
+  }
+  expect(kpiStyles[3].alert).toBe("true");
+  expect(kpiStyles[3].color).not.toBe(kpiStyles[0].color);
+
+  // 热点事件卡片为单一整卡按钮，无嵌套按钮且包含来源徽标、报道数、标题与摘要
+  const clusterCards = clusters(page).locator("button.wall-cluster-card");
+  await expect(clusterCards.first()).toBeVisible();
+  expect(await clusterCards.first().locator("button").count()).toBe(0);
+  await expect(clusterCards.first().locator(".wall-cluster-meta")).toContainText("2 个来源");
+  await expect(clusterCards.first().locator(".wall-cluster-title")).toBeVisible();
+
+  // 高重要度 5/5（emphasis）与 4/5（warning）清晰区别于普通中性标签
+  const badgeStyles = await page.evaluate(() => {
+    const pick = (selector: string) => {
+      const node = document.querySelector<HTMLElement>(selector);
+      if (!node) return null;
+      const style = getComputedStyle(node);
+      return { bg: style.backgroundColor, color: style.color, text: node.textContent?.trim() ?? "" };
+    };
+    return {
+      streamFive: pick('section:has(h2 svg.lucide-radio) .badge[data-tone="emphasis"]'),
+      streamFour: pick('section:has(h2 svg.lucide-radio) .badge[data-tone="warning"]'),
+      boardFive: pick('section.wall-board .badge[data-tone="emphasis"]'),
+      boardFour: pick('section.wall-board .badge[data-tone="warning"]'),
+      boardNeutral: pick('section.wall-board .badge[data-tone="neutral"]'),
+    };
+  });
+  expect(badgeStyles.streamFive?.text).toContain("高重要度 5/5");
+  expect(badgeStyles.streamFour?.text).toContain("高重要度 4/5");
+  expect(badgeStyles.boardFive?.text).toContain("高重要度 5/5");
+  expect(badgeStyles.boardFour?.text).toContain("高重要度 4/5");
+  expect(badgeStyles.boardNeutral).not.toBeNull();
+  expect(badgeStyles.boardFive!.bg).not.toBe(badgeStyles.boardNeutral!.bg);
+  expect(badgeStyles.boardFour!.bg).not.toBe(badgeStyles.boardNeutral!.bg);
+  expect(badgeStyles.boardFive!.bg).not.toBe(badgeStyles.boardFour!.bg);
 }
 
 async function nativeZoom(page: Page, baseURL: string, info: TestInfo) {
@@ -399,6 +458,7 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
     await page.setViewportSize({ width: 1440, height: 900 });
     await theme(page, mode);
     await checkAxe(page);
+    await checkEditorialSignals(page);
     for (const [width, height] of viewportSizes) {
       await page.setViewportSize({ width, height });
       await checkReflow(page);
@@ -409,9 +469,37 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
         await health(page).scrollIntoViewIfNeeded();
         await screenshot(page, info, "wall-" + mode + "-" + width + "-health");
       }
-      const spans = await page.locator(".wall-grid-item").evaluateAll((items) => items.map((item) => getComputedStyle(item).gridColumnStart));
-      if (width >= 1000) expect(spans).toEqual(["span 12", "span 8", "span 4", "span 8", "span 4", "span 4"]);
-      else expect(spans).toEqual(Array.from({ length: 6 }, () => "auto"));
+      const spans = await page.locator(".wall-grid-item").evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-span")),
+      );
+      expect(spans).toEqual(["full", "wide", "wide", "narrow", "narrow", "narrow"]);
+      const splitGeometry = await page.locator(".wall-band-split").evaluate((split) => {
+        const main = split.querySelector(".wall-band-main")!;
+        const aside = split.querySelector(".wall-band-aside")!;
+        const mainRect = main.getBoundingClientRect();
+        const asideRect = aside.getBoundingClientRect();
+        return {
+          columns: getComputedStyle(split).gridTemplateColumns.trim().split(/\s+/).length,
+          mainRight: mainRect.right,
+          asideLeft: asideRect.left,
+          mainBottom: mainRect.bottom,
+          asideTop: asideRect.top,
+        };
+      });
+      if (width >= 1000) {
+        expect(splitGeometry.columns).toBe(2);
+        expect(splitGeometry.asideLeft).toBeGreaterThanOrEqual(splitGeometry.mainRight - 1);
+      } else {
+        expect(splitGeometry.columns).toBe(1);
+        expect(splitGeometry.asideTop).toBeGreaterThanOrEqual(splitGeometry.mainBottom - 1);
+      }
+      if (width === 1440) {
+        const clusterBox = (await clusters(page).boundingBox())!;
+        const boardBox = (await board(page).boundingBox())!;
+        const gap = boardBox.y - (clusterBox.y + clusterBox.height);
+        expect(gap).toBeGreaterThanOrEqual(0);
+        expect(gap).toBeLessThanOrEqual(48);
+      }
       await openLayout(page);
       await checkLayoutReflow(page);
       if (width === 1440 || width === 390) await checkAxe(page);
@@ -438,6 +526,11 @@ test("浅深同数据、五档视口、原生浏览器缩放与无障碍", async
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkColumnSelection(page);
   await page.emulateMedia({ forcedColors: "active" });
+  const clusterCard = clusters(page).locator("button.wall-cluster-card").first();
+  await expect(clusterCard).toHaveCSS("border-top-style", "solid");
+  await expect(clusterCard).toHaveCSS("border-top-width", "1px");
+  await expect(metrics(page).locator('.wall-metric[data-alert="true"]')).toHaveCSS("border-left-width", "3px");
+  await expect(board(page).locator('.badge[data-tone="emphasis"]').first()).toHaveCSS("border-top-style", "solid");
   await openLayout(page);
   const close = layoutDrawer(page).getByRole("button", { name: "关闭", exact: true });
   await expect(close).toHaveCSS("outline-style", "solid");
@@ -569,6 +662,8 @@ test("布局支持键盘和指针排序、聚焦筛选、保存、重载和确�
     await expect(stream(page)).toHaveCount(0);
     await expect(board(page)).toHaveCount(0);
     await expect(tags.locator("..")).toHaveAttribute("data-span", "full");
+    await expect(page.locator(".wall-band-wide")).toHaveCount(1);
+    await expect(page.locator(".wall-band-narrow")).toHaveCount(2);
     await tags.scrollIntoViewIfNeeded();
     await screenshot(page, info, "wall-custom-feeds");
 
@@ -628,6 +723,8 @@ test("投屏统一轮询八类组件、保留旧数据、后台停刷并快捷�
     const status = bar.locator(".wall-sync");
     await expect(bar.locator("time")).toHaveCount(0);
     await expect(page.locator(".wall-page")).toHaveAttribute("data-density", "compact");
+    await expect(page.locator(".wall-bands")).toHaveCSS("row-gap", "12px");
+    await expect(page.locator(".wall-band-split")).toHaveCSS("column-gap", "12px");
     await expect(status).toHaveText(/每 15 秒静默刷新 · 上次同步 \d{2}:\d{2}:\d{2}/);
     await expect(status).toHaveCSS("animation-name", "none");
 
