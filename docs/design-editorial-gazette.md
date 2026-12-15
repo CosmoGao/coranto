@@ -107,3 +107,44 @@ python3 frontend/scripts/validate-brand-overrides.py
 | `frontend/public/icon-192.png` | `192×192` 透明 PNG | Web App Manifest 标准图标 |
 | `frontend/public/icon-512.png` | `512×512` 透明 PNG | Web App Manifest 高清应用图标 |
 | `frontend/public/site.webmanifest` | JSON | Web App 清单（`name: "邸报 Coranto"`、`short_name: "Coranto"`） |
+
+## 5. 一期（`v0.7.0`）`CHECKLIST.md` 验收证据汇总
+
+以下依据 [`docs/frontend-standard/CHECKLIST.md`](./frontend-standard/CHECKLIST.md) 汇总 Editorial Gazette 一期的真实路由、视口、浅/深双主题与无障碍验收证据；未在当前离线浏览器套件内执行的项均如实标为「未验证」，不将静态令牌脚本通过视为整站认证。
+
+### 自动化与容器门禁复现命令
+
+```bash
+python3 docs/frontend-standard/validate.py
+git diff --exit-code -- docs/frontend-standard/
+python3 frontend/scripts/validate-brand-overrides.py
+cd frontend && npm run typecheck && npm run lint && npm run test && npm run build
+CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test editorial-phase1.browser.spec.ts
+docker build -f frontend/Dockerfile -t coranto-web .
+docker run --rm coranto-web nginx -t
+```
+
+### `CHECKLIST.md` 分项核对结论
+
+| 核对维度 | 结论 | 一期验收证据与范围边界 |
+| --- | --- | --- |
+| 开工前与品牌基线 | 通过 | 保留 `docs/frontend-standard/` 只读基线；原创 Apache-2.0 品牌印徽与 4 项规范覆盖已登记于 `project-brand.json`（`overrideApprovalReference: "V2RI-239"`）；未更换既有框架与路由协议 |
+| 令牌、对比度与排版 | 通过 | `validate.py` `166/166` 对比度 + `272/272` 结构全绿；`validate-brand-overrides.py` `179/179` 结构资产 + `372/372` 对比度全绿；UI 控件维持 `14/22px`（窄屏 `16/24px`），`.badge` 为 `12/18px`，长文 `.article-markdown` `h2/h3/h4` 字号严格递减（`22px > 18px > 16px`），零外部 CDN 请求 |
+| 控件状态（浅/深） | 通过 | `primary`/`danger` 浅色实心无灰边、`ghost`/`text` 悬停保持透明边框、`danger-ghost`/`danger-text` 浅深状态完整；桌面侧栏底部高度落在 `100–140px`；`.reader-count` 两位数（`11`/`24`）单行不折行；窄屏主要按钮与移动端引用热区 `≥44×44px` |
+| 布局与滚动断言 | 通过 | 固定壳 `html`/`body` 保持 `overflow-y: hidden`，滚动内容区时侧栏品牌与移动端顶栏零偏移；五档视口零横向溢出；`/reader` 1440px 阅读画布占比 `≥55%` 且首屏直达正文；`/reports/:id` 正文置顶且居中 `68ch–72ch`；`/wall` 热点事件与卡片墙间距 `≤48px` |
+| 页面与数据状态 | 通过 | 一期三大核心页（`/reader`、`/reports`、`/reports/:id`、`/wall`）及五项未改次级页（`/sources`、`/tags`、`/settings`、`/admin`、`/login`）均以同数据中英文模拟夹具完成浅/深双主题抽查，深色零漏白、零控制台/运行期报错 |
+| 键盘与无障碍 | 通过（自动化） / 人工读屏未验证 | `editorial-phase1.browser.spec.ts` 覆盖全页 `axe-core` WCAG 2.1 AA（含 `failed > 0` 时的桌面侧栏与移动顶栏 `ProcessingQueueTrigger`，`label-content-name-mismatch` 为 0）、`Tab`/`Enter`/`Escape` 弹窗与焦点回焦及 `forced-colors: active` 系统轮廓；**真人读屏（NVDA / VoiceOver）语音听测：未验证** |
+| 容器打包与静态直出 | 通过 | `docker build -f frontend/Dockerfile -t coranto-web .` 与 `nginx -t` 通过；全部 10 项品牌 SVG/PNG 与 `site.webmanifest` 均随容器直出且返回 `200`（非 `text/html`），内联主题脚本 CSP SHA-256 哈希与 `docker/nginx.conf` 一致 |
+
+### 五档视口 × 浅/深双主题对照矩阵（`editorial-phase1.browser.spec.ts`）
+
+| 主题 | 视口（CSS px） | 缩放 | 实测路由与状态 | 结论与证据 |
+| --- | --- | --- | --- | --- |
+| 浅色 / 深色 | `1440×900` | `100%` | `/reader`（含双语对照与沉浸阅读）、`/reports`、`/reports/:id`、`/wall`、`/sources`、`/tags`、`/settings`、`/admin`、`/login`（含失败队列 `failed > 0`） | 通过：`axe-core` 0 违规、零横向溢出、同数据浅/深对比截图通过复核 |
+| 浅色 / 深色 | `1024×768` | `100%` | `/reader`、`/reports`、`/reports/:id`、`/wall` | 通过：固定顶栏与内容滚动不偏移、零横向溢出 |
+| 浅色 / 深色 | `768×1024` | `100%` | `/reader`、`/reports`、`/reports/:id`、`/wall` | 通过：`axe-core` 0 违规、折叠断点无溢出 |
+| 浅色 / 深色 | `390×844` | `100%` | `/reader`（隐藏快捷键、首屏可见文章列表）、`/reports`、`/reports/:id`、`/wall`（含移动顶栏失败队列入口） | 通过：`axe-core` 0 违规、单列布局与触控区达标 |
+| 浅色 / 深色 | `320×720` | `100%` | `/reader`、`/reports`、`/reports/:id`、`/wall` 及 `/sources`、`/tags`、`/settings`、`/admin`、`/login`（深色抽查） | 通过：`axe-core` 0 违规、320px 窄屏零横向溢出 |
+| 浅色 / 深色 | 桌面 `200%` / `400%` | 原生缩放 | 独立自包含 Mock 套件内**未验证** | 原生浏览器缩放由专项全栈用例（`frontend/tests/reader.browser.spec.ts`、`frontend/tests/wall.browser.spec.ts`）覆盖；本离线套件仅以 `320×720` 模拟等效窄屏重排 |
+
+> **二期范围说明**：未改次级页（`/sources`、`/tags`、`/settings`、`/admin`、`/login` 及抽屉交互）在一期仅完成 Editorial Gazette 新色板适配与零视觉/无障碍回归抽查；其深度排版统一、动效/骨架屏收口与冗余依赖清理归属后续二期迭代。

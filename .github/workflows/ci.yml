@@ -154,14 +154,14 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
-      - name: 在 Chromium 验证对话与向量服务管理
+      - name: 在 Chromium 验证核心界面、Editorial Gazette 一期验收与模型服务管理
         run: |
           npx playwright install --with-deps chromium --only-shell
           node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort &
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
-          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts editorial-phase1.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest
