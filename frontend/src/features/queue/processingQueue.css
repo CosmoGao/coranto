@@ -1,29 +1,41 @@
-.queue-trigger {
+.button.queue-trigger:not([data-icon-only]) {
   justify-items: start;
   text-align: start;
-  padding-inline: var(--space-2);
+  padding-inline: 6px;
 }
 .queue-trigger .button-content {
   width: 100%;
   justify-content: flex-start;
-  gap: var(--space-1);
+  gap: 3px;
   white-space: nowrap;
 }
+.queue-trigger svg.lucide {
+  width: 14px;
+  height: 14px;
+}
 .queue-trigger-label {
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .queue-trigger-count {
+  flex: none;
   margin-inline-start: auto;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
   font-weight: var(--font-weight-heading);
+  white-space: nowrap;
 }
 .queue-trigger-failed-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 50%;
   background: var(--color-danger);
 }
-.queue-trigger-mobile {
+.button.queue-trigger-mobile:not([data-icon-only]) {
   padding-inline: var(--space-2);
 }
 .queue-trigger-mobile .button-content {

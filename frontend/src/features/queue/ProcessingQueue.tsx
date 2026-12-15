@@ -35,6 +35,7 @@ import {
 import { readerDetails, readerLists } from "../../api/reader";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
+import { COMPACT_COUNT_MAX, formatCompactCount } from "../../components/ui/compactCount";
 import { Checkbox, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
 import { Badge, EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
@@ -198,15 +199,21 @@ export function ProcessingQueueTrigger({
   const { summary } = useProcessingQueue();
   const active = summary ? summary.counts.active : null;
   const failed = summary ? summary.counts.failed : 0;
-  const label = active === null
+  const displayCount = formatCompactCount(active);
+  const capped = active !== null && Number.isFinite(active) && Math.floor(active) > COMPACT_COUNT_MAX;
+  const exactLabel = active === null
     ? "加工队列"
     : `加工队列，${active} 项活跃${failed > 0 ? `，${failed} 项失败` : ""}`;
+  const label = capped && displayCount !== null
+    ? `加工队列 ${displayCount}，共 ${active} 项活跃${failed > 0 ? `，${failed} 项失败` : ""}`
+    : exactLabel;
   return (
     <Button
       variant="secondary"
       size="compact"
       className={mobile ? "queue-trigger-mobile" : "queue-trigger"}
       aria-label={label}
+      title={active !== null ? exactLabel : undefined}
       aria-haspopup="dialog"
       data-has-failed={failed > 0 || undefined}
       data-testid={mobile ? "queue-trigger-mobile" : "queue-trigger-sidebar"}
@@ -214,7 +221,7 @@ export function ProcessingQueueTrigger({
     >
       <Activity aria-hidden="true" />
       {!mobile && <span className="queue-trigger-label">队列</span>}
-      {active !== null && <span className="queue-trigger-count number">{active}</span>}
+      {displayCount !== null && <span className="queue-trigger-count number">{displayCount}</span>}
       {failed > 0 && <span className="queue-trigger-failed-dot" aria-hidden="true" />}
     </Button>
   );
