@@ -112,7 +112,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在同页「原生 CLI 运行环境」点击「检查更新」可查看四款程序的当前版本和官方稳定版。「升级 CLI」会在后台下载、校验并切换程序，随后刷新服务卡片。原账号凭据继续保存在服务专属目录，升级失败可直接重试。
 
-v0.7.0 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+v0.7.1 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
 
 从 [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) 起，手动和定时报告、测试连接、采集漂移诊断及 AI 抓取器工作室与摘要、翻译共用 Redis 管理的 CLI 槽位。打开「加工队列」即可查看文章任务的排队状态和 CLI 并发占用。[从 v0.5.2 升级与回退](#从-v052-升级到-v060)
 
@@ -254,6 +254,14 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 ```
 
 启用了 CLI 的部署还须在同一停写窗口停止 Runner，归档 `cli_homes` 并保留其所有权和权限。将凭据卷、逻辑备份和数据卷归档加密存放，并保留它们与原配置的对应关系。
+
+#### 从 v0.7.0 升级到 v0.7.1
+
+Editorial Gazette 二期更新了信息源、管理台、设置、登录页和全局抽屉，统一了动效与骨架屏。**无需数据库迁移，无后端 API 与环境变量变更。**
+
+1. 核验同一恢复点的备份，保留原应用密钥、Runner 共享密钥和已有的 `cli_homes` 凭据卷。将 Backend、Worker、Web、Sandbox 及已启用的 Runner 一起切换至 [v0.7.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1)。按标签部署时设置 `CORANTO_VERSION=v0.7.1`。沿用原 Compose 项目和 profile，重新创建应用容器。
+2. 确认 `/api/v1/version` 返回 `v0.7.1 / 05f036e`，`docker compose exec backend alembic current` 仍为 `0021_processing_queue_cancel_states`。检查服务健康状态，确认 `/site.webmanifest` 返回 HTTP 200 和 `Content-Type: application/manifest+json`，并保留 `Content-Security-Policy`。登录后抽查信息源菜单、加工队列和系统管理选项卡。
+3. **回退至 v0.7.0** 时暂停入口，等待在途任务完成。直接切回[原固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.7.0)和配置，保留原密钥和所有数据卷，重新创建应用容器。无需数据库降级。确认版本为 `v0.7.0 / 8928e5f` 且服务健康后恢复流量。
 
 #### 从 v0.6.0 升级到 v0.7.0
 
