@@ -285,9 +285,15 @@ it("全局入口展示实时活跃角标、温和失败提示、CLI 并发条与
   const navLinks = within(screen.getByRole("navigation", { name: "主导航" })).getAllByRole("link");
   expect(navLinks).toHaveLength(6);
 
-  // 侧栏入口角标与温和失败提示
+  // 侧栏入口角标与温和失败圆点（可见文案与 aria-label 严格子串匹配，无 !N / N 失败 违规文本）
+  const sidebar = screen.getByRole("complementary", { name: "应用侧栏" });
   const trigger = await screen.findByTestId("queue-trigger-sidebar");
   await waitFor(() => expect(trigger).toHaveAccessibleName("加工队列，3 项活跃，2 项失败"));
+  expect(trigger).toHaveTextContent("队列3");
+  expect(trigger).not.toHaveTextContent("失败");
+  expect(trigger.querySelector(".queue-trigger-failed-dot")).not.toBeNull();
+  expect(within(sidebar).getByRole("button", { name: "报告选材篮 0 篇" })).toHaveTextContent("选材篮0");
+  expect(within(sidebar).getByRole("combobox", { name: "界面主题" })).toBeVisible();
   await user.click(trigger);
 
   const drawer = await screen.findByRole("dialog", { name: "加工队列" });
@@ -512,4 +518,60 @@ it("阅读器触发摘要/翻译后提示已加入加工队列并可直达加工
   expect(openButtons.length).toBeGreaterThanOrEqual(2);
   await user.click(openButtons[0]);
   expect(await screen.findByRole("dialog", { name: "加工队列" })).toBeVisible();
+});
+
+it("桌面侧栏紧凑主题保存失败时，错误渲染在账号行下方的独立通栏且重试成功后自动清除", async () => {
+  let shouldFail = true;
+  HTMLElement.prototype.hasPointerCapture = vi.fn(() => false);
+  HTMLElement.prototype.setPointerCapture = vi.fn();
+  HTMLElement.prototype.releasePointerCapture = vi.fn();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/version")) return Promise.resolve(Response.json({ version: "dev", commit: "" }));
+    if (url.endsWith("/basket")) return Promise.resolve(Response.json({ items: [], limit: 200 }));
+    if (url.endsWith("/processing-queue/summary")) return Promise.resolve(Response.json(makeSummary()));
+    if (url.endsWith("/auth/me/preferences") && method === "PATCH") {
+      if (shouldFail) {
+        return Promise.resolve(Response.json(
+          { error: { code: "INTERNAL_ERROR", message: "服务暂不可用，请稍后重试。" } },
+          { status: 500 },
+        ));
+      }
+      return Promise.resolve(Response.json({ ...ADMIN_USER, theme_preference: "dark" }));
+    }
+    return Promise.resolve(Response.json([]));
+  }));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={["/reader"]}>
+      <QueryClientProvider client={client}>
+        <FeedbackProvider>
+          <AppShell user={ADMIN_USER}>
+            <h1>测试页</h1>
+          </AppShell>
+        </FeedbackProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+
+  const sidebar = screen.getByRole("complementary", { name: "应用侧栏" });
+  const themeTrigger = within(sidebar).getByRole("combobox", { name: "界面主题" });
+  await user.click(themeTrigger);
+  await user.click(await screen.findByRole("option", { name: "深色" }));
+
+  const alert = await within(sidebar).findByRole("alert");
+  expect(alert).toHaveTextContent("服务暂不可用，请稍后重试。");
+  // 错误提示必须渲染在 .sidebar-account-row 外部（同级下方通栏），不可嵌套在横向控件组内
+  expect(alert.closest(".sidebar-account-row")).toBeNull();
+  expect(alert.closest(".account-actions-compact")).not.toBeNull();
+
+  // 恢复接口后重试成功，错误自动清除
+  shouldFail = false;
+  await user.click(themeTrigger);
+  await user.click(await screen.findByRole("option", { name: "深色" }));
+  await waitFor(() => expect(within(sidebar).queryByRole("alert")).toBeNull());
 });

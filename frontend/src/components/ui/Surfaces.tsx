@@ -7,7 +7,7 @@ export function Card({ className = "", ...props }: ComponentPropsWithRef<"div">)
 
 export function Badge({
   tone = "neutral", children,
-}: { tone?: "neutral" | "info" | "success" | "warning" | "danger"; children: ReactNode }) {
+}: { tone?: "neutral" | "info" | "success" | "warning" | "danger" | "emphasis"; children: ReactNode }) {
   return <span className="badge" data-tone={tone}>{children}</span>;
 }
 

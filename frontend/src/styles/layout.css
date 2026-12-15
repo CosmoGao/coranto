@@ -7,15 +7,29 @@
 .app-shell { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .brand {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
-  font-size: var(--font-size-title-sm);
-  line-height: var(--line-height-title-sm);
-  font-weight: var(--font-weight-heading);
+  min-height: 28px;
   white-space: nowrap;
 }
-.brand span {
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: block;
+  border-radius: 6px;
+}
+.brand-name {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  line-height: 1.3;
+  font-weight: var(--font-weight-heading);
+  color: var(--color-text);
+  letter-spacing: 0.02em;
+}
+.brand-subtitle {
   color: var(--color-text-muted);
+  font-family: var(--font-sans);
   font-weight: var(--font-weight-label);
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
@@ -24,10 +38,10 @@
   display: grid;
   grid-template-rows: var(--header-h) minmax(0, 1fr) auto auto;
   min-height: 0;
-  background: var(--color-surface);
+  background: var(--color-rail);
   border-right: 1px solid var(--color-border);
 }
-.sidebar-brand { display: flex; align-items: center; padding-inline: var(--space-5); border-bottom: 1px solid var(--color-border); }
+.sidebar-brand { display: flex; align-items: center; padding-inline: var(--space-4); border-bottom: 1px solid var(--color-border); }
 .navigation { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-4) var(--space-3); overflow: auto; min-height: 0; }
 .navigation a {
   display: flex;
@@ -52,9 +66,9 @@
   position: absolute;
   inset-block: var(--space-2);
   inset-inline-start: 0;
-  width: var(--focus-width);
+  width: 3px;
   border-radius: var(--radius-control);
-  background: currentColor;
+  background: var(--color-selected-indicator);
 }
 .navigation svg { height: var(--icon-md); width: var(--icon-md); }
 .account-actions {
@@ -65,9 +79,45 @@
   max-height: 50dvh;
   overflow: auto;
 }
+.account-actions-compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-2);
+  max-height: 50dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sidebar-footer-error {
+  margin: 0;
+  min-width: 0;
+}
+.sidebar-utility-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+  min-width: 0;
+}
+.sidebar-account-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.sidebar-account-row .sidebar-account {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px var(--space-1);
+  gap: 6px;
+}
+.sidebar-account-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
 .build-version {
   min-width: 0;
-  padding: var(--space-2) var(--space-3) max(var(--space-2), env(safe-area-inset-bottom, 0px));
+  padding: var(--space-1) var(--space-3) max(var(--space-1), env(safe-area-inset-bottom, 0px));
   border-top: var(--border-width) solid var(--color-border);
   color: var(--color-text-muted);
   font-size: var(--font-size-small);
@@ -83,12 +133,20 @@
   padding: var(--space-1);
   color: var(--color-text);
   border-radius: var(--radius-control);
+  text-decoration: none;
   overflow-wrap: anywhere;
 }
 .sidebar-account:hover { color: var(--color-text); background: var(--color-surface-hover); }
 .sidebar-account:active { color: var(--color-text); background: var(--color-surface-active); }
-.sidebar-account p { font-weight: var(--font-weight-label); }
-.sidebar-account div > span { color: var(--color-text-muted); }
+.sidebar-account-info { min-width: 0; flex: 1 1 auto; }
+.sidebar-account p { font-weight: var(--font-weight-label); line-height: 1.3; }
+.sidebar-account div > span { display: block; color: var(--color-text-muted); font-size: var(--font-size-small); line-height: 1.35; }
+.account-actions-compact .sidebar-account p,
+.account-actions-compact .sidebar-account div > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sidebar-account[aria-current="page"] {
   color: var(--color-selected-fg);
   background: var(--color-selected-bg);
@@ -105,8 +163,16 @@
   background: var(--color-surface-hover);
   flex: none;
 }
+.account-actions-compact .account-icon {
+  width: 28px;
+  height: 28px;
+}
 .logout-action { justify-items: start; text-align: start; }
+.account-actions-compact .logout-action { justify-items: center; text-align: center; }
 .theme-control { min-width: 0; }
+.theme-control-compact { flex: none; }
+.theme-select-compact { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+.theme-select-popover { min-width: 132px; }
 .theme-control .field-error { margin-top: var(--space-1); }
 .mobile-header { display: none; }
 .mobile-header-actions {
@@ -116,9 +182,22 @@
   margin-inline-start: auto;
   flex: none;
 }
-.basket-trigger { justify-items: start; text-align: start; }
+.basket-trigger {
+  justify-items: start;
+  text-align: start;
+  padding-inline: var(--space-2);
+}
+.basket-trigger .button-content {
+  width: 100%;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.basket-trigger-label { min-width: 0; }
 .basket-trigger-mobile { padding-inline: var(--space-2); }
-.basket-count { font-weight: var(--font-weight-heading); }
+.basket-trigger-mobile .button-content { gap: var(--space-1); white-space: nowrap; }
+.basket-count { margin-inline-start: auto; font-weight: var(--font-weight-heading); }
+.basket-trigger-mobile .basket-count { margin-inline-start: 0; }
 .mobile-navigation-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
 .mobile-navigation-scroll { display: flex; flex-direction: column; overflow: auto; }
 .mobile-navigation-scroll .navigation { flex: 1 0 auto; overflow: visible; }
@@ -228,7 +307,12 @@
 }
 @media (max-width: 379px) {
   .mobile-header { padding-inline: var(--space-3); }
-  .mobile-header .brand span[lang="en"] { display: none; }
+  .mobile-header .brand-mark { width: 24px; height: 24px; }
+  .mobile-header .brand span[lang="en"],
+  .public-header .brand span[lang="en"] { display: none; }
+}
+@media (forced-colors: active) {
+  .brand-mark { outline: 1px solid CanvasText; }
 }
 @media (max-width: 1199px), (pointer: coarse) {
   .sidebar-account { min-height: var(--control-h-touch); }

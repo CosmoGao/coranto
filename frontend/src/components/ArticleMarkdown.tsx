@@ -14,15 +14,28 @@ export function safeArticleLink(url: string, base?: string): string {
 export function ArticleMarkdown({ value, base, preview = false, rehypePlugins, textSpan }: {
   value: string; base?: string; preview?: boolean; rehypePlugins?: Options["rehypePlugins"]; textSpan?: Components["span"];
 }) {
-  const Heading = preview ? "h4" : "h3";
-  const renderHeading: Components["h1"] = ({ children }) => <Heading>{children}</Heading>;
+  const headings: Components = preview
+    ? {
+        h1: ({ children }) => <h4>{children}</h4>,
+        h2: ({ children }) => <h4>{children}</h4>,
+        h3: ({ children }) => <h5>{children}</h5>,
+        h4: ({ children }) => <h6>{children}</h6>,
+        h5: ({ children }) => <h6>{children}</h6>,
+        h6: ({ children }) => <h6>{children}</h6>,
+      }
+    : {
+        h1: ({ children }) => <h2>{children}</h2>,
+        h2: ({ children }) => <h2>{children}</h2>,
+        h3: ({ children }) => <h3>{children}</h3>,
+        h4: ({ children }) => <h4>{children}</h4>,
+        h5: ({ children }) => <h5>{children}</h5>,
+        h6: ({ children }) => <h6>{children}</h6>,
+      };
   return <div className="article-markdown">
     <Markdown skipHtml remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} urlTransform={(url) => safeArticleLink(url, base)}
       components={{
         ...(textSpan && { span: textSpan }),
-        h1: renderHeading,
-        h2: renderHeading,
-        ...(preview && { h3: renderHeading }),
+        ...headings,
         a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>,
         img: ({ src, alt }) => src ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || "打开原文图片"}</a> : <span>{alt}</span>,
         table: ({ children }) => <div className="article-table" role="region" aria-label="正文表格" tabIndex={0}><table>{children}</table></div>,

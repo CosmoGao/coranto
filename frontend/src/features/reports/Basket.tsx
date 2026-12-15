@@ -153,12 +153,14 @@ export function BasketContents({ close, compact = false }: { close?: () => void;
 
 export function BasketTrigger({ mobile = false, onClick }: { mobile?: boolean; onClick: (e: HTMLButtonElement) => void }) {
   const { query, ids } = useBasket();
-  const count = query.data ? ids.size : "—";
-  return <Button variant="secondary" className={mobile ? "basket-trigger-mobile" : "basket-trigger"}
-    aria-label={"报告选材篮 " + count + (query.data ? " 篇" : "")}
+  const count = query.data ? ids.size : null;
+  const label = count === null ? "报告选材篮" : `报告选材篮 ${count} 篇`;
+  return <Button variant="secondary" size="compact" className={mobile ? "basket-trigger-mobile" : "basket-trigger"}
+    aria-label={label}
     aria-haspopup="dialog" onClick={(event) => onClick(event.currentTarget)}>
     <ShoppingBasket aria-hidden="true" />
-    {!mobile && "报告选材篮"}<span className="basket-count number" aria-hidden="true">{count}</span>
+    {!mobile && <span className="basket-trigger-label">选材篮</span>}
+    {count !== null && <span className="basket-count number">{count}</span>}
   </Button>;
 }
 

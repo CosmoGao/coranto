@@ -5,7 +5,7 @@ import type { ReportStatus } from "../src/api/reports";
 import type { Health } from "../src/api/sources";
 import { Button } from "../src/components/ui/Button";
 import { Field, Input } from "../src/components/ui/Fields";
-import { FormError } from "../src/components/ui/Surfaces";
+import { Badge, FormError } from "../src/components/ui/Surfaces";
 import { ReportStatusBadge } from "../src/features/reports/ReportControls";
 import { SourceHealthBadge } from "../src/features/sources/SourceHealthBadge";
 
@@ -29,6 +29,26 @@ describe("语义控件", () => {
 
     rerender(<Button onClick={onClick} disabled variant="danger">重置</Button>);
     expect(screen.getByRole("button", { name: "重置" })).toBeDisabled();
+  });
+
+  it("支持全部按钮语义变体（含 danger-ghost 与 danger-text）和 Badge emphasis 强调态", () => {
+    const variants = ["primary", "secondary", "ghost", "text", "danger", "danger-ghost", "danger-text"] as const;
+    const tones = ["neutral", "info", "success", "warning", "danger", "emphasis"] as const;
+    render(<>
+      {variants.map((variant) => (
+        <Button key={variant} variant={variant}>{`按钮-${variant}`}</Button>
+      ))}
+      {tones.map((tone) => (
+        <Badge key={tone} tone={tone}>{`徽标-${tone}`}</Badge>
+      ))}
+    </>);
+
+    for (const variant of variants) {
+      expect(screen.getByRole("button", { name: `按钮-${variant}` })).toHaveAttribute("data-variant", variant);
+    }
+    for (const tone of tones) {
+      expect(screen.getByText(`徽标-${tone}`)).toHaveAttribute("data-tone", tone);
+    }
   });
 
   it("输入框将名称、帮助和错误关联到原生控件", () => {

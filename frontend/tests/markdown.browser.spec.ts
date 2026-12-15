@@ -47,6 +47,18 @@ const responses: Record<string, unknown> = {
   "/auth/me": user,
   "/version": { version: "fixture", commit: "fixture" },
   "/basket": { items: [], limit: 100 },
+  "/processing-queue/summary": {
+    counts: {
+      pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0,
+      by_type: {
+        enrich: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
+        translate: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
+        embed: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
+      },
+    },
+    runtime: { provider_mode: "openai_compatible", embedding_configured: false, cli_slots: null },
+    can_write: true,
+  },
   "/subscription-groups": [],
   "/sources": pageOf(),
   "/tags": [],
@@ -76,8 +88,15 @@ test("阅读器原文和历史报告详情正常渲染三级标题，控制台�
 
   await page.goto("/reader");
   await page.getByRole("region", { name: "文章列表" }).getByRole("button", { name: /公开观测日记/ }).click();
+  const h2 = page.getByRole("heading", { name: "二级", level: 2 });
   const heading = page.getByRole("heading", { name: "三级", level: 3 });
+  const h4 = page.getByRole("heading", { name: "四级", level: 4 });
+  await expect(h2).toBeVisible();
   await expect(heading).toBeVisible();
+  await expect(h4).toBeVisible();
+  const sizes = await Promise.all([h2, heading, h4].map((el) => el.evaluate((node) => parseFloat(getComputedStyle(node).fontSize))));
+  expect(sizes[0]).toBeGreaterThan(sizes[1]);
+  expect(sizes[1]).toBeGreaterThan(sizes[2]);
   await expect(page.getByText("原始标签内的文字", { exact: false })).toBeVisible();
   await heading.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("reader-markdown.png"), animations: "disabled" });
@@ -85,7 +104,9 @@ test("阅读器原文和历史报告详情正常渲染三级标题，控制台�
   await page.goto("/reports?tab=history");
   await page.getByRole("link", { name: report.title, exact: true }).click();
   await expect(page).toHaveURL(reportPath);
+  await expect(h2).toBeVisible();
   await expect(heading).toBeVisible();
+  await expect(h4).toBeVisible();
   await heading.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("report-markdown.png"), animations: "disabled" });
   await page.getByRole("button", { name: "查看引用 [1]" }).press("Enter");

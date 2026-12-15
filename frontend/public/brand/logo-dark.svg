@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 48" width="216" height="48" role="img" aria-label="邸报 Coranto">
+  <title>邸报 Coranto</title>
+  <g transform="translate(8 8) scale(0.5)">
+    <rect x="4" y="4" width="56" height="56" rx="12" fill="#D96B5F" />
+    <rect x="12" y="12" width="40" height="8" rx="2" fill="#1B0C0A" />
+    <rect x="12" y="24" width="16" height="28" rx="2" fill="#1B0C0A" />
+    <rect x="32" y="24" width="20" height="12" rx="2" fill="#1B0C0A" />
+    <rect x="32" y="40" width="20" height="4" rx="2" fill="#1B0C0A" />
+    <rect x="32" y="48" width="12" height="4" rx="2" fill="#1B0C0A" />
+  </g>
+  <text x="50" y="31" fill="#EDEAE3" font-family="'Songti SC', 'STSong', 'Noto Serif SC', 'Source Han Serif SC', Georgia, serif" font-size="22" font-weight="600">邸报</text>
+  <text x="102" y="30" fill="#9E998F" font-family="system-ui, -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif" font-size="16" font-weight="500" letter-spacing="0.02em">Coranto</text>
+</svg>

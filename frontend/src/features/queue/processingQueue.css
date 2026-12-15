@@ -1,37 +1,43 @@
 .queue-trigger {
   justify-items: start;
   text-align: start;
+  padding-inline: var(--space-2);
 }
 .queue-trigger .button-content {
   width: 100%;
   justify-content: flex-start;
-}
-.queue-trigger-badges {
-  display: inline-flex;
-  align-items: center;
   gap: var(--space-1);
-  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.queue-trigger-label {
+  min-width: 0;
 }
 .queue-trigger-count {
+  margin-inline-start: auto;
   font-weight: var(--font-weight-heading);
 }
-.queue-trigger-failed {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-badge);
-  background: var(--color-warning-subtle);
-  color: var(--color-warning-on-subtle);
-  font-size: var(--font-size-small);
-  line-height: var(--line-height-small);
-  font-weight: var(--font-weight-label);
+.queue-trigger-failed-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-danger);
 }
 .queue-trigger-mobile {
   padding-inline: var(--space-2);
 }
-.queue-trigger-mobile .queue-trigger-badges {
+.queue-trigger-mobile .button-content {
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.queue-trigger-mobile .queue-trigger-count {
   margin-inline-start: 0;
+}
+@media (forced-colors: active) {
+  .queue-trigger-failed-dot {
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
 }
 
 .queue-drawer.drawer {

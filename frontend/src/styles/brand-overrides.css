@@ -1,0 +1,152 @@
+/* Editorial Gazette（现代邸报）项目级语义令牌与阅读排版覆盖。
+ * 批准依据：V2RI-239；基线规范：docs/frontend-standard/FRONTEND-SPEC.md (v1.0.0)。
+ * 仅覆盖项目授权的视觉语义变量与长文阅读专属变量，保持 body 默认 14/22px（移动端 16/24px）。
+ */
+:root {
+  --font-serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", Georgia, "Times New Roman", serif;
+  --font-size-reading: 0.9375rem;
+  --line-height-reading: 1.75;
+  --reading-measure: 70ch;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :root {
+    --font-size-reading: 1rem;
+  }
+}
+
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #F6F4EF;
+  --color-rail: #EFECE5;
+  --color-surface: #FCFBF8;
+  --color-surface-subtle: #F4F1EA;
+  --color-surface-hover: #ECE8DF;
+  --color-surface-active: #E6E1D6;
+  --color-selected-surface: #F2EFE8;
+  --color-border: #DDD7CC;
+  --color-text: #171614;
+  --color-text-muted: #655E54;
+  --color-primary: #1E3A5F;
+  --color-primary-hover: #172E4D;
+  --color-primary-active: #11233B;
+  --color-primary-fg: #FCFBF8;
+  --color-selected-bg: #E6EEF6;
+  --color-selected-fg: #183354;
+  --color-selected-indicator: #1E3A5F;
+  --color-brand-seal: #A93226;
+  --color-brand-seal-fg: #FCFBF8;
+  --color-brand-seal-subtle: #F9E9E7;
+  --color-brand-seal-on-subtle: #882218;
+  --color-brand-seal-text: #9E2A1E;
+  --color-focus: #1E3A5F;
+  --color-link: #1E3A5F;
+  --color-link-hover: #152B47;
+  --color-link-active: #0E1E33;
+  --color-control-border: #857E73;
+  --color-control-border-hover: #655E54;
+  --color-control-border-active: #443F38;
+  --color-disabled-bg: #EFECE5;
+  --color-disabled-fg: #7A7368;
+  --color-disabled-border: #CFC9BC;
+  --color-overlay: #17161466;
+  --color-success: #1E6B43;
+  --color-success-fg: #FCFBF8;
+  --color-success-subtle: #E6F3EC;
+  --color-success-on-subtle: #144D30;
+  --color-success-text: #195E3A;
+  --color-warning: #944E0A;
+  --color-warning-fg: #FCFBF8;
+  --color-warning-subtle: #FBF1E1;
+  --color-warning-on-subtle: #733A05;
+  --color-warning-text: #854406;
+  --color-danger: #B52323;
+  --color-danger-fg: #FCFBF8;
+  --color-danger-hover: #961B1B;
+  --color-danger-active: #7B1414;
+  --color-danger-subtle: #FCEAEA;
+  --color-danger-subtle-active: #F6D5D5;
+  --color-danger-on-subtle: #871717;
+  --color-danger-text: #A31C1C;
+  --color-danger-text-hover: #871717;
+  --color-danger-text-active: #6B1111;
+  --color-info: #135D82;
+  --color-info-fg: #FCFBF8;
+  --color-info-subtle: #E6F1F7;
+  --color-info-on-subtle: #0C425E;
+  --color-info-text: #105375;
+  --color-chart-1: #1E3A5F;
+  --color-chart-2: #1A6B62;
+  --color-chart-3: #6D3B8E;
+  --color-chart-4: #944E0A;
+  --color-chart-5: #A93226;
+  --color-chart-6: #5E584F;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #121316;
+  --color-rail: #16181C;
+  --color-surface: #1A1C21;
+  --color-surface-subtle: #202329;
+  --color-surface-hover: #252931;
+  --color-surface-active: #2B303A;
+  --color-selected-surface: #232730;
+  --color-border: #2E323B;
+  --color-text: #EDEAE3;
+  --color-text-muted: #9E998F;
+  --color-primary: #7BA4D9;
+  --color-primary-hover: #91B5E3;
+  --color-primary-active: #A8C6EC;
+  --color-primary-fg: #0E141C;
+  --color-selected-bg: #212D3C;
+  --color-selected-fg: #B9D3F0;
+  --color-selected-indicator: #7BA4D9;
+  --color-brand-seal: #D96B5F;
+  --color-brand-seal-fg: #1B0C0A;
+  --color-brand-seal-subtle: #36201E;
+  --color-brand-seal-on-subtle: #F4B4AC;
+  --color-brand-seal-text: #EB9187;
+  --color-focus: #7BA4D9;
+  --color-link: #8BB2E2;
+  --color-link-hover: #A7C5EA;
+  --color-link-active: #C4DAF2;
+  --color-control-border: #807C74;
+  --color-control-border-hover: #A39E94;
+  --color-control-border-active: #CFCAC0;
+  --color-disabled-bg: #202329;
+  --color-disabled-fg: #747068;
+  --color-disabled-border: #2E323B;
+  --color-overlay: #090A0CB3;
+  --color-success: #4EA572;
+  --color-success-fg: #09170F;
+  --color-success-subtle: #173022;
+  --color-success-on-subtle: #A8E0BD;
+  --color-success-text: #98D9B0;
+  --color-warning: #DFA24C;
+  --color-warning-fg: #1B1205;
+  --color-warning-subtle: #362814;
+  --color-warning-on-subtle: #F2CF96;
+  --color-warning-text: #EBC280;
+  --color-danger: #DE6F6F;
+  --color-danger-fg: #1B0A0A;
+  --color-danger-hover: #E68787;
+  --color-danger-active: #EE9E9E;
+  --color-danger-subtle: #381B1B;
+  --color-danger-subtle-active: #472222;
+  --color-danger-on-subtle: #F5B8B8;
+  --color-danger-text: #F2A5A5;
+  --color-danger-text-hover: #F8C2C2;
+  --color-danger-text-active: #FCDADA;
+  --color-info: #62A5CA;
+  --color-info-fg: #071219;
+  --color-info-subtle: #182E3D;
+  --color-info-on-subtle: #B8DCF0;
+  --color-info-text: #A5D2EB;
+  --color-chart-1: #7BA4D9;
+  --color-chart-2: #4DBFA8;
+  --color-chart-3: #BA8AE8;
+  --color-chart-4: #DFA24C;
+  --color-chart-5: #D96B5F;
+  --color-chart-6: #B5B0A6;
+}
