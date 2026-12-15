@@ -95,7 +95,7 @@ export function ProfileSettings({ user }: { user: User }) {
         focusOnOpen={() => editing.current} focusOnClose={() => nameInput.current}>
         <div className="form-actions">
           <Button variant="secondary" ref={editing} onClick={() => navigation.reset?.()}>继续编辑</Button>
-          <Button onClick={() => navigation.proceed?.()}>放弃修改并离开</Button>
+          <Button variant="danger" onClick={() => navigation.proceed?.()}>放弃修改并离开</Button>
         </div>
       </Dialog>
     </div>

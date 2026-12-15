@@ -83,14 +83,14 @@ export function SearchProviders({ userId }: { userId: string }) {
   return (
     <section className="admin-page" aria-labelledby="providers-title">
       <header className="page-header">
-        <div><h1 id="providers-title">Search Provider 配置</h1><p>管理网页搜索源可用的搜索服务。</p></div>
+        <div><h2 id="providers-title">Search Provider 配置</h2><p>管理网页搜索源可用的搜索服务。</p></div>
         <Button ref={add} onClick={(event) => open(event, "edit")}><Plus aria-hidden="true" />新增搜索服务</Button>
       </header>
       <Card>
-        {list.isPending && <Skeleton label="正在读取搜索服务…" />}
-        {list.isError && <EmptyState icon={CircleAlert} title="无法读取搜索服务" description={errorMessage(list.error)}
+        {list.isPending && <Skeleton label="正在读取搜索服务…" variant="list" />}
+        {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法读取搜索服务" description={errorMessage(list.error)}
           action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
-        {list.data?.length === 0 && <EmptyState icon={Search} title="暂无搜索服务"
+        {list.data?.length === 0 && <EmptyState heading="h3" icon={Search} title="暂无搜索服务"
           description="配置并启用 SearXNG、Tavily 或 Brave 后，成员即可创建网页搜索源。" />}
         {(list.data?.length ?? 0) > 0 && <ul className="provider-list" aria-label="搜索服务列表">
           {list.data?.map((provider) => {
@@ -98,23 +98,25 @@ export function SearchProviders({ userId }: { userId: string }) {
             return (
               <li key={provider.id}>
                 <div className="provider-info">
-                  <div className="source-actions">
-                    <h2>{provider.name}</h2>
+                  <div className="provider-heading">
+                    <h3>{provider.name}</h3>
                     <Badge tone={provider.is_enabled ? "success" : "neutral"}>
                       {provider.is_enabled ? <CircleCheck aria-hidden="true" /> : <CircleMinus aria-hidden="true" />}
                       {provider.is_enabled ? "已启用" : "已停用"}
                     </Badge>
                     {provider.is_default && <Badge tone="info">默认</Badge>}
                   </div>
-                  <p className="muted">{providerNames[provider.provider_type]} · {provider.base_url}</p>
-                  <p>{provider.credential_configured ? "凭据已配置 · " + formatTime(provider.credential_updated_at) : "凭据未配置"}</p>
-                  {test?.result && <p className={test.error ? "source-error" : "source-success"} role="status">{test.result}</p>}
+                  <p className="muted provider-meta">{providerNames[provider.provider_type]} · {provider.base_url}</p>
+                  <p className="muted provider-meta number">{provider.credential_configured ? "凭据已配置 · " + formatTime(provider.credential_updated_at) : "凭据未配置"}</p>
                 </div>
-                <div className="source-actions">
-                  <Button variant="secondary" aria-label={"测试连接 " + provider.name} loading={test?.busy}
-                    loadingLabel="正在测试…" onClick={() => void probe(provider)}>测试连接</Button>
-                  <Button variant="ghost" aria-label={"编辑 " + provider.name} onClick={(event) => open(event, "edit", provider)}>编辑</Button>
-                  <Button variant="text" aria-label={"删除 " + provider.name} onClick={(event) => open(event, "delete", provider)}>删除</Button>
+                <div className="provider-row-actions">
+                  <div className="source-actions">
+                    <Button variant="secondary" size="compact" aria-label={"测试连接 " + provider.name} loading={test?.busy}
+                      loadingLabel="正在测试…" onClick={() => void probe(provider)}>测试连接</Button>
+                    <Button variant="ghost" size="compact" aria-label={"编辑 " + provider.name} onClick={(event) => open(event, "edit", provider)}>编辑</Button>
+                    <Button variant="danger-ghost" size="compact" aria-label={"删除 " + provider.name} onClick={(event) => open(event, "delete", provider)}>删除</Button>
+                  </div>
+                  {test?.result && <p className={`${test.error ? "source-error" : "source-success"} number`} role="status">{test.result}</p>}
                 </div>
               </li>
             );

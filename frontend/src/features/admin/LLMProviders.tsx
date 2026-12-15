@@ -314,7 +314,7 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
           {cli ? <>
             <div className="cli-concurrency-field">
               <Field label="并发上限" help={concurrencyHelp} error={fields.max_concurrency}>
-                {(props) => <Input {...props} type="number" min={1} max={8} step={1} required
+                {(props) => <Input {...props} className="number" type="number" min={1} max={8} step={1} required
                   value={draft.max_concurrency} onChange={(event) => edit("max_concurrency", event.target.value)} />}
               </Field>
               {exceedsRunnerConcurrency && <div className="cli-concurrency-notice" role="status">
@@ -330,7 +330,7 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
               ["daily_call_limit", "每日调用上限（UTC）", 0, 100000],
             ] as const).map(([key, label, min, max]) => <Field key={key} label={label}
               help={key === "daily_call_limit" ? "留空或填 0 表示不限次数。" : undefined}>
-              {(props) => <Input {...props} type="number" min={min} max={max} step={1} required={key !== "daily_call_limit"}
+              {(props) => <Input {...props} className="number" type="number" min={min} max={max} step={1} required={key !== "daily_call_limit"}
                 value={draft[key]} onChange={(event) => edit(key, event.target.value)} />}
             </Field>)}
             <CatalogAction refresh disabled={busy} fetchModels={() => void accountModels.refetch()}
@@ -352,7 +352,7 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
             setMode={(value) => edit("reasoning_thinking_mode", value)}
             setEffort={(value) => edit("reasoning_reasoning_effort", value)} />
           <Field label="上下文窗口（Token）" required error={fields.max_context_tokens}>
-            {(props) => <Input {...props} required type="number" min={4096} max={2147483647} step={1}
+            {(props) => <Input {...props} className="number" required type="number" min={4096} max={2147483647} step={1}
               value={draft.max_context_tokens} onChange={(event) => edit("max_context_tokens", event.target.value)} />}
           </Field>
           <Checkbox label="启用模型服务" checked={draft.is_enabled} onCheckedChange={(value) => {
@@ -404,8 +404,8 @@ function EnrichmentPolicy({ userId }: { userId: string }) {
     },
   });
   return <Card className="llm-results">
-    <h2>AI 摘要策略</h2>
-    {settings.isPending && <Skeleton label="正在读取摘要策略…" rows={1} />}
+    <h3>AI 摘要策略</h3>
+    {settings.isPending && <Skeleton label="正在读取摘要策略…" rows={1} variant="list" />}
     {settings.data && <Checkbox label="新入库文章自动生成 AI 摘要" aria-describedby="enrich-policy-help"
       checked={settings.data.auto_enrich_enabled} disabled={save.isPending}
       onCheckedChange={(value) => save.mutate(value === true)} />}
@@ -475,7 +475,7 @@ export function LLMProviders({ userId }: { userId: string }) {
 
   return <section className="admin-page" aria-labelledby="llm-providers-title">
     <header className="page-header">
-      <div><h1 id="llm-providers-title">LLM Provider 配置</h1><p>分别设置对话与推理、向量化任务使用的全局默认服务。</p></div>
+      <div><h2 id="llm-providers-title">LLM Provider 配置</h2><p>分别设置对话与推理、向量化任务使用的全局默认服务。</p></div>
     </header>
     <EnrichmentPolicy userId={userId} />
     {runner.data?.enabled && (
@@ -483,48 +483,52 @@ export function LLMProviders({ userId }: { userId: string }) {
     )}
     <Card className="llm-results">
       <div className="llm-section-header">
-        <div><h2>对话与推理模型服务</h2>
+        <div><h3>对话与推理模型服务</h3>
           <p className="muted">用于摘要、翻译、抓取器生成和报告。可接入 OpenAI 兼容 HTTP 服务或原生 CLI 订阅。</p></div>
         <Button ref={add} onClick={(event) => open(event, { kind: "edit" })}><Plus aria-hidden="true" />新建对话模型服务</Button>
       </div>
-      {list.isPending && <Skeleton label="正在加载对话模型服务…" />}
-      {list.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载对话模型服务" description={errorMessage(list.error)}
+      {list.isPending && <Skeleton label="正在加载对话模型服务…" variant="list" />}
+      {list.isError && <EmptyState heading="h4" icon={CircleAlert} title="无法加载对话模型服务" description={errorMessage(list.error)}
         action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />}
-      {list.data?.length === 0 && <EmptyState heading="h3" icon={Plug} title="暂无对话模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
+      {list.data?.length === 0 && <EmptyState heading="h4" icon={Plug} title="暂无对话模型服务" description="新建并设为全局默认后，待处理文章将进入加工队列。" />}
       {!!list.data?.length && <ul className="provider-list llm-provider-list" aria-label="对话模型服务列表">
         {list.data.map((provider) => {
           const probe = probes[provider.id];
           return <li key={provider.id}>
-          <div>
+          <div className="llm-provider-identity">
             <strong>{provider.name}</strong>
             <div className="muted">{provider.provider_type === "cli_native" ? `原生 CLI · ${provider.cli_engine}` : provider.base_url}</div>
-            <div className="llm-actions"><Badge>{pendingSetup(provider) ? "待配置" : provider.is_enabled ? "已启用" : "已停用"}</Badge>
-              {provider.is_default && <Badge tone="info">全局默认</Badge>}</div>
+            <div className="llm-actions">
+              <Badge tone={pendingSetup(provider) ? "warning" : provider.is_enabled ? "success" : "neutral"}>
+                {pendingSetup(provider) ? "待配置" : provider.is_enabled ? "已启用" : "已停用"}
+              </Badge>
+              {provider.is_default && <Badge tone="info">全局默认</Badge>}
+            </div>
           </div>
-          <div className="llm-model-summary">{pendingSetup(provider) ? <p>编辑服务以继续配置模型。</p> : <>
+          <div className="llm-model-summary">{pendingSetup(provider) ? <p className="muted">编辑服务以继续配置模型。</p> : <>
             <div><p>轻量 · {provider.light_model}</p>
               <p className="muted">{thinkingSummary(provider.light_thinking_mode, provider.light_reasoning_effort)}</p></div>
             <div><p>推理 · {provider.reasoning_model}</p>
               <p className="muted">{thinkingSummary(provider.reasoning_thinking_mode, provider.reasoning_reasoning_effort)}</p></div>
           </>}
           </div>
-          <div>{pendingSetup(provider) ? null : provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
+          <div className="llm-provider-auth">{pendingSetup(provider) ? null : provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
             offline={runner.data?.healthy === false} refreshRunner={() => void runner.refetch()}
             test={() => void testProvider(provider)} probe={probe} /> : <p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>}
-            {provider.credential_updated_at && <p className="muted">{formatTime(provider.credential_updated_at)}</p>}
+            {provider.credential_updated_at && <p className="muted number">{formatTime(provider.credential_updated_at)}</p>}
           </div>
-          <div>
+          <div className="provider-row-actions">
             <div className="llm-actions">
               <Button variant="secondary" size="compact" loading={probe?.busy} loadingLabel="正在测试…"
                 disabled={pendingSetup(provider)} onClick={() => void testProvider(provider)}>测试连接</Button>
               <Button variant="ghost" size="compact" aria-label={`编辑 ${provider.name}`} disabled={probe?.busy}
                 onClick={(event) => open(event, { kind: "edit", provider })}>编辑</Button>
-              <Button variant="text" size="compact" aria-label={`删除 ${provider.name}`} disabled={probe?.busy}
+              <Button variant="danger-ghost" size="compact" aria-label={`删除 ${provider.name}`} disabled={probe?.busy}
                 onClick={(event) => open(event, { kind: "delete", provider })}>删除</Button>
             </div>
             {probe?.error && <p className="field-error" role="status">{probe.error}</p>}
             {probe?.result && <div role="status">
-              <p className="llm-probe-ok">聊天模型连接成功 · {probe.result.latency_ms} ms</p>
+              <p className="llm-probe-ok number">聊天模型连接成功 · {probe.result.latency_ms} ms</p>
             </div>}
           </div>
         </li>;

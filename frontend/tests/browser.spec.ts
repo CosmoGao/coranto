@@ -284,7 +284,8 @@ test("从首次初始化到成员越权拒绝，覆盖主题、视口、滚动�
     await tabTo(page, submit);
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/admin$/);
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("用户与日配额");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("系统管理");
+    await expect(page.getByRole("heading", { level: 2, name: "用户与日配额" })).toBeVisible();
 
     const repeated = await page.request.post("/api/v1/auth/setup", { headers: { Origin: origin }, data: founder });
     expect(repeated.status()).toBe(403);

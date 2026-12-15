@@ -25,7 +25,7 @@ const keyStatuses = {
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
 function KeyTime({ value, empty = "—" }: { value: string | null; empty?: string }) {
-  return value ? <time dateTime={value}>{dateTime.format(new Date(value))}</time> : empty;
+  return value ? <time className="number" dateTime={value}>{dateTime.format(new Date(value))}</time> : empty;
 }
 
 export function ApiKeysPanel({ userId }: { userId: string }) {
@@ -73,7 +73,7 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
           </div>
           <CreateKeyDialog onCreated={refresh} />
         </div>
-        {keys.isPending && <Card><Skeleton label="正在读取 API Key…" rows={2} /></Card>}
+        {keys.isPending && <Skeleton label="正在读取 API Key…" rows={2} variant="cards" />}
         {keys.isError && <Card>
           <EmptyState icon={CircleAlert} heading="h3" title="无法读取 API Key" description={errorMessage(keys.error)}
             action={<Button variant="secondary" onClick={() => void keys.refetch()}>重试</Button>} />
@@ -82,37 +82,39 @@ export function ApiKeysPanel({ userId }: { userId: string }) {
           <div className="visually-hidden" role="status">{keys.isFetching ? "正在更新 API Key 列表…" : ""}</div>
           {keys.data.length === 0 ? <Card>
             <EmptyState icon={KeyRound} heading="h3" title="暂无 API Key" description="创建密钥后，可在此查看权限、使用记录和有效期。" />
-          </Card> : <ul className="settings-key-list" aria-label="我的 API Key">
-            {keys.data.map((key) => {
-              const status = keyStatuses[key.status];
-              return <li key={key.id}>
-                <Card className="settings-card">
+          </Card> : <Card className="settings-list-card">
+            <ul className="settings-key-list" aria-label="我的 API Key">
+              {keys.data.map((key) => {
+                const status = keyStatuses[key.status];
+                return <li key={key.id} className="settings-key-item">
                   <div className="settings-key-header">
-                    <div>
-                      <h3>{key.name}</h3>
-                      <code className="settings-code">{key.key_prefix}…</code>
+                    <div className="settings-key-identity">
+                      <div className="settings-key-title-row">
+                        <h3>{key.name}</h3>
+                        <Badge tone={status.tone}>{status.label}</Badge>
+                      </div>
+                      <code className="settings-code muted">{key.key_prefix}…</code>
                     </div>
-                    <Badge tone={status.tone}>{status.label}</Badge>
+                    {key.status === "active" && <div className="settings-actions">
+                      <Button variant="danger-ghost" size="compact" aria-label={`吊销 ${key.name}`} onClick={(event) => {
+                        revokeOpener.current = event.currentTarget;
+                        setSelected(key);
+                      }}>吊销</Button>
+                    </div>}
                   </div>
-                  <div className="settings-key-scopes" role="group" aria-label="权限范围">
-                    {key.scopes.map((scope) => <Badge key={scope}>{apiKeyScopes[scope]}</Badge>)}
-                  </div>
+                  <p className="settings-key-scopes muted" role="group" aria-label="权限范围">
+                    {key.scopes.map((scope) => apiKeyScopes[scope]).join(" · ")}
+                  </p>
                   <dl className="settings-key-details">
                     <div><dt>创建时间</dt><dd><KeyTime value={key.created_at} /></dd></div>
                     <div><dt>过期时间</dt><dd><KeyTime value={key.expires_at} empty="永不过期" /></dd></div>
                     <div><dt>最近使用</dt><dd><KeyTime value={key.last_used_at} empty="尚未使用" /></dd>
                       {key.last_used_ip && <dd><code className="settings-code">{key.last_used_ip}</code></dd>}</div>
                   </dl>
-                  {key.status === "active" && <div className="settings-actions">
-                    <Button variant="secondary" aria-label={`吊销 ${key.name}`} onClick={(event) => {
-                      revokeOpener.current = event.currentTarget;
-                      setSelected(key);
-                    }}>吊销</Button>
-                  </div>}
-                </Card>
-              </li>;
-            })}
-          </ul>}
+                </li>;
+              })}
+            </ul>
+          </Card>}
         </>}
       </section>
       <ConnectionHints />
@@ -266,7 +268,7 @@ function CreateKeyDialog({ onCreated }: { onCreated: () => void }) {
       <div className="form-actions">
         {confirmClose ? <>
           <Button variant="secondary" ref={keepButton} onClick={() => setConfirmClose(false)}>{secret ? "返回密钥" : "继续填写"}</Button>
-          <Button onClick={resetAndClose}>{secret ? "关闭并清除密钥" : "放弃创建"}</Button>
+          <Button variant="danger" onClick={resetAndClose}>{secret ? "关闭并清除密钥" : "放弃创建"}</Button>
         </> : secret ? <>
           <Button variant="secondary" onClick={requestClose}>关闭</Button>
           <Button ref={copyButton} onClick={() => void copy()}><Copy aria-hidden="true" />复制密钥</Button>

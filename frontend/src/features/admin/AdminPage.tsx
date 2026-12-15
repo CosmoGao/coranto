@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, CircleCheck, CircleMinus,
   CircleAlert, Plus, Search, UsersRound,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
 import { adminKey, roleLabels, sessionKey, type User, type UserPage } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
@@ -11,6 +11,7 @@ import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Input, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/Tabs";
 import { PermissionPage } from "../WorkspacePages";
 import { LLMProviders } from "./LLMProviders";
 import { LLMUsage } from "./LLMUsage";
@@ -68,49 +69,59 @@ const TABS = [
   { value: "oauth-providers", label: "单点登录配置" },
 ] as const;
 
+type AdminTab = (typeof TABS)[number]["value"];
+
 export function AdminPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
-  const selected = Math.max(0, TABS.findIndex(({ value }) => value === params.get("tab")));
-  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-  function select(index: number) {
-    setParams(index ? { tab: TABS[index].value } : {}, { replace: true });
-  }
-  function keyOnTab(event: KeyboardEvent, index: number) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const next = event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1
-      : (index + (event.key === "ArrowLeft" ? -1 : 1) + TABS.length) % TABS.length;
-    tabs.current[next]?.focus();
-    select(next);
-  }
+  const requested = params.get("tab");
+  const currentTab: AdminTab = TABS.some(({ value }) => value === requested)
+    ? (requested as AdminTab)
+    : "users";
+
   return (
-    <div className="admin-sections">
-      <div className="admin-tabs" role="tablist" aria-label="系统管理">
-        {TABS.map(({ value, label }, index) => (
-          <Button key={value} ref={(element) => { tabs.current[index] = element; }} variant="ghost"
-            role="tab" id={"admin-tab-" + value} aria-controls={"admin-panel-" + value}
-            aria-selected={selected === index} tabIndex={selected === index ? 0 : -1}
-            onClick={() => select(index)} onKeyDown={(event) => keyOnTab(event, index)}>{label}</Button>
-        ))}
-      </div>
-      <div role="tabpanel" id="admin-panel-users" aria-labelledby="admin-tab-users" hidden={selected !== 0}>
-        {selected === 0 && <UsersPage user={user} />}
-      </div>
-      <div role="tabpanel" id="admin-panel-search-providers" aria-labelledby="admin-tab-search-providers" hidden={selected !== 1}>
-        {selected === 1 && <SearchProviders userId={user.id} />}
-      </div>
-      <div role="tabpanel" id="admin-panel-llm-providers" aria-labelledby="admin-tab-llm-providers" hidden={selected !== 2}>
-        {selected === 2 && <LLMProviders userId={user.id} />}
-      </div>
-      <div role="tabpanel" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage" hidden={selected !== 3}>
-        {selected === 3 && <LLMUsage userId={user.id} />}
-      </div>
-      <div role="tabpanel" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges" hidden={selected !== 4}>
-        {selected === 4 && <WechatBridges userId={user.id} />}
-      </div>
-      <div role="tabpanel" id="admin-panel-oauth-providers" aria-labelledby="admin-tab-oauth-providers" hidden={selected !== 5}>
-        {selected === 5 && <OAuthProviders userId={user.id} />}
-      </div>
+    <div className="admin-shell">
+      <header className="page-header">
+        <div>
+          <h1>系统管理</h1>
+          <p>管理团队账号、搜索与模型服务、用量审计及外部接入。</p>
+        </div>
+      </header>
+      <Tabs
+        value={currentTab}
+        activationMode="automatic"
+        onValueChange={(value) => setParams(value === "users" ? {} : { tab: value }, { replace: true })}
+      >
+        <TabsList aria-label="系统管理">
+          {TABS.map(({ value, label }) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              id={`admin-tab-${value}`}
+              aria-controls={`admin-panel-${value}`}
+            >
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="users" id="admin-panel-users" aria-labelledby="admin-tab-users">
+          {currentTab === "users" && <UsersPage user={user} />}
+        </TabsContent>
+        <TabsContent value="search-providers" id="admin-panel-search-providers" aria-labelledby="admin-tab-search-providers">
+          {currentTab === "search-providers" && <SearchProviders userId={user.id} />}
+        </TabsContent>
+        <TabsContent value="llm-providers" id="admin-panel-llm-providers" aria-labelledby="admin-tab-llm-providers">
+          {currentTab === "llm-providers" && <LLMProviders userId={user.id} />}
+        </TabsContent>
+        <TabsContent value="llm-usage" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage">
+          {currentTab === "llm-usage" && <LLMUsage userId={user.id} />}
+        </TabsContent>
+        <TabsContent value="wechat-bridges" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges">
+          {currentTab === "wechat-bridges" && <WechatBridges userId={user.id} />}
+        </TabsContent>
+        <TabsContent value="oauth-providers" id="admin-panel-oauth-providers" aria-labelledby="admin-tab-oauth-providers">
+          {currentTab === "oauth-providers" && <OAuthProviders userId={user.id} />}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
@@ -178,7 +189,7 @@ function UsersPage({ user }: { user: User }) {
     <section className="admin-page" aria-labelledby="users-title">
       <header className="page-header">
         <div>
-          <h1 id="users-title">用户与日配额</h1>
+          <h2 id="users-title">用户与日配额</h2>
           <p>管理账号、角色和每日 Token 配额。</p>
         </div>
         <Button ref={addButton} onClick={(event) => open(event)}><Plus aria-hidden="true" />新建用户</Button>
@@ -204,9 +215,9 @@ function UsersPage({ user }: { user: User }) {
             <Button variant="ghost" onClick={reset}>重置</Button>
           </div>
         </form>
-        {list.isPending && <Skeleton label="正在加载用户…" />}
+        {list.isPending && <Skeleton label="正在加载用户…" variant="table" />}
         {list.isError && !list.data && (
-          <EmptyState icon={CircleAlert} title="无法加载用户" description={errorMessage(list.error)}
+          <EmptyState heading="h3" icon={CircleAlert} title="无法加载用户" description={errorMessage(list.error)}
             action={<Button variant="secondary" onClick={() => void list.refetch()}>重试</Button>} />
         )}
         {list.data && (
@@ -218,7 +229,7 @@ function UsersPage({ user }: { user: User }) {
               </div>
             )}
             {list.data.items.length === 0 ? (
-              <EmptyState icon={UsersRound} title={filtered ? "没有匹配的用户" : "本页暂无用户"}
+              <EmptyState heading="h3" icon={UsersRound} title={filtered ? "没有匹配的用户" : "本页暂无用户"}
                 description={filtered ? "可调整名称、角色或状态后再搜索。" : "可返回上一页查看用户。"}
                 action={filtered
                   ? <Button variant="secondary" onClick={reset}>清除筛选</Button>
@@ -254,7 +265,7 @@ function UsersPage({ user }: { user: User }) {
                           <td className="user-role">{roleLabels[account.role]}</td>
                           <td><Status active={account.is_active} /></td>
                           <td className="align-end"><Usage user={account} /></td>
-                          <td className="login-date">{account.last_login_at ? lastSeen.format(new Date(account.last_login_at)) : "未登录"}</td>
+                          <td className="login-date number">{account.last_login_at ? lastSeen.format(new Date(account.last_login_at)) : "未登录"}</td>
                           <td className="align-end">
                             <Button variant="ghost" size="compact" aria-label={`编辑 ${account.display_name}`}
                               onClick={(event) => open(event, account)}>编辑</Button>

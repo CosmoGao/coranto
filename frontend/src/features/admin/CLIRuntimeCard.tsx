@@ -44,11 +44,11 @@ function RuntimeRow({ row, onStart }: { row: CLIUpdateRow; onStart: (job: CLIUpg
     onSuccess: onStart,
   });
   return <div className="cli-runtime-row" role="group" aria-label={name}>
-    <div><strong>{name}</strong><small>{row.engine === "grok_build" ? "grok" : row.engine}</small></div>
-    <div><small>当前版本</small>{row.current_version ?? "未安装"}</div>
-    <div><small>目标版本</small>{row.target_version ?? "获取失败"}</div>
-    <div role="status"><Badge tone={result.tone}>{result.label}</Badge>{result.detail && <p>{result.detail}</p>}</div>
-    <Button variant="secondary" aria-label={`${retry ? "重试升级" : "升级 CLI"}（${name}）`}
+    <div className="cli-runtime-engine"><strong>{name}</strong><small>{row.engine === "grok_build" ? "grok" : row.engine}</small></div>
+    <div className="cli-runtime-version"><small>当前版本</small><span className="number cli-version-value">{row.current_version ?? "未安装"}</span></div>
+    <div className="cli-runtime-version"><small>目标版本</small><span className="number cli-version-value">{row.target_version ?? "获取失败"}</span></div>
+    <div className="cli-runtime-status" role="status"><Badge tone={result.tone}>{result.label}</Badge>{result.detail && <p>{result.detail}</p>}</div>
+    <Button variant="secondary" size="compact" aria-label={`${retry ? "重试升级" : "升级 CLI"}（${name}）`}
       loading={start.isPending || row.upgrade.status === "running"} loadingLabel="正在升级…"
       disabled={!row.update_available && !retry} onClick={() => start.mutate()}>{retry ? "重试升级" : "升级 CLI"}</Button>
     <FormError message={start.isError ? errorMessage(start.error) : undefined} />
@@ -106,7 +106,7 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
   return <Card className="llm-results" role="region" aria-label="原生 CLI 运行环境">
     <div className="page-header">
       <div className="cli-runtime-header-copy">
-        <h2>原生 CLI 运行环境</h2>
+        <h3>原生 CLI 运行环境</h3>
         <p>升级仅更新运行程序，已有服务可继续使用原账号凭据。</p>
         {globalConcurrency !== null && <div className="cli-runtime-concurrency">
           <Badge tone="info"><span className="number">当前 Runner 全局并发上限：{globalConcurrency}</span></Badge>
@@ -122,7 +122,7 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
           if (offline) void client.invalidateQueries({ queryKey: ["admin", "cli-runner", userId] });
         }}>{offline ? "重新检测" : "检查更新"}</Button>
     </div>
-    {query.isPending && <Skeleton label="正在获取 CLI 版本…" rows={4} />}
+    {query.isPending && <Skeleton label="正在获取 CLI 版本…" rows={4} variant="list" />}
     {offline && <p role="status">无法连接 Runner，请重新检测。</p>}
     {!offline && query.data?.engines?.map(row => <RuntimeRow key={row.engine} row={row} onStart={async job => {
       await client.cancelQueries({ queryKey: key });
