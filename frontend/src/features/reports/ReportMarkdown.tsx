@@ -40,7 +40,7 @@ function CitationPopover({ number, citation }: { number: string; citation: Citat
   const titleId = useId();
   return <Popover.Root modal>
     <Popover.Trigger asChild>
-      <button className="report-citation" type="button" aria-label={"查看引用 [" + number + "]"}>{"[" + number + "]"}</button>
+      <button className="report-citation" data-citation={number} type="button" aria-label={"查看引用 [" + number + "]"}>{"[" + number + "]"}</button>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content className="citation-popover" sideOffset={8} collisionPadding={16} aria-labelledby={titleId}>

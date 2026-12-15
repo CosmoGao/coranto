@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Square } from "lucide-react";
-import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from "react";
+import { ChevronDown, FileText, ShoppingBasket, Square } from "lucide-react";
+import { useDeferredValue, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { api, errorMessage } from "../../api/client";
 import type { ArticleFilters } from "../../api/reader";
@@ -53,6 +53,8 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
   const [extra, setExtra] = useState("");
   const [clearAfter, setClearAfter] = useState(false);
   const [extraError, setExtraError] = useState("");
+  const [basketOpen, setBasketOpen] = useState(false);
+  const basketPanelId = useId();
   const generatorHeading = useRef<HTMLHeadingElement>(null);
   const cache = useQueryClient();
   const storageKey = "coranto:report-preview:" + userId;
@@ -107,10 +109,28 @@ export function ReportGenerator({ userId, filters, focus }: { userId: string; fi
     <Card className="report-block" aria-labelledby="report-generator-heading">
       <h2 id="report-generator-heading" tabIndex={-1} ref={generatorHeading}>生成报告</h2>
       <form className="report-generation-form" onSubmit={submit}>
-        <details className="report-basket-preview">
-          <summary className="number">{"选材篮 · " + (basket.query.data ? count + " 篇" : "读取中")}</summary>
-          <BasketContents compact />
-        </details>
+        <div className="report-basket-bar">
+          <div className="report-basket-bar-header">
+            <span className="report-basket-summary number">
+              <ShoppingBasket aria-hidden="true" />
+              {"选材篮 · " + (basket.query.data ? count + " 篇" : "读取中")}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="compact"
+              aria-expanded={basketOpen}
+              aria-controls={basketPanelId}
+              onClick={() => setBasketOpen((open) => !open)}
+            >
+              {basketOpen ? "收起" : "查看选材"}
+              <ChevronDown aria-hidden="true" className={`report-chevron${basketOpen ? " report-chevron-open" : ""}`} />
+            </Button>
+          </div>
+          <div id={basketPanelId} className="report-basket-panel" hidden={!basketOpen}>
+            {basketOpen && <BasketContents compact />}
+          </div>
+        </div>
         {templates.isPending && <Skeleton label="正在加载提示词模板…" rows={2} />}
         {templates.isError && <ReportReadError title="无法加载提示词模板" error={templates.error} retry={() => void templates.refetch()} />}
         <Field label="提示词模板">{(field) => <Select {...field} value={selectedTemplate}

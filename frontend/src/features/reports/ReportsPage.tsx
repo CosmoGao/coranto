@@ -1,9 +1,8 @@
-import * as Tabs from "@radix-ui/react-tabs";
 import { useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import type { User } from "../../api/accounts";
 import type { ArticleFilters } from "../../api/reader";
-import { Button } from "../../components/ui/Button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/Tabs";
 import { NotificationChannels } from "./NotificationChannels";
 import { ReportSchedules } from "./ReportSchedules";
 import { ArticleSelection } from "./ArticleSelection";
@@ -21,33 +20,33 @@ export function ReportsPage({ user }: { user: User }) {
 
   return <div className="report-page">
     <header className="page-header"><h1>选材与报告</h1></header>
-    <Tabs.Root value={tab} onValueChange={(value) => setParams(value === "generate" ? {} : { tab: value })}
+    <Tabs value={tab} onValueChange={(value) => setParams(value === "generate" ? {} : { tab: value })}
       activationMode="manual">
-      <Tabs.List className="report-tabs" aria-label="报告工作台">
-        <Tabs.Trigger value="generate" asChild><Button variant="ghost">筛选与生成</Button></Tabs.Trigger>
-        <Tabs.Trigger value="templates" asChild><Button variant="ghost">提示词模板</Button></Tabs.Trigger>
-        <Tabs.Trigger value="history" asChild><Button variant="ghost">历史报告归档</Button></Tabs.Trigger>
-        <Tabs.Trigger value="schedules" asChild><Button variant="ghost">定时简报</Button></Tabs.Trigger>
-        <Tabs.Trigger value="channels" asChild><Button variant="ghost">推送通道</Button></Tabs.Trigger>
-      </Tabs.List>
-      <Tabs.Content className="report-tab-panel" value="generate" forceMount>
+      <TabsList aria-label="报告工作台">
+        <TabsTrigger value="generate">筛选与生成</TabsTrigger>
+        <TabsTrigger value="templates">提示词模板</TabsTrigger>
+        <TabsTrigger value="history">历史报告归档</TabsTrigger>
+        <TabsTrigger value="schedules">定时简报</TabsTrigger>
+        <TabsTrigger value="channels">推送通道</TabsTrigger>
+      </TabsList>
+      <TabsContent value="generate" forceMount>
         <div className="report-workbench">
           <ArticleSelection user={user} filters={filters} setFilters={setFilters} />
           <ReportGenerator userId={user.id} filters={filters} focus={tab === "generate" && hash === "#report-generator"} />
         </div>
-      </Tabs.Content>
-      <Tabs.Content className="report-tab-panel" value="templates">
+      </TabsContent>
+      <TabsContent value="templates">
         <ReportTemplates userId={user.id} />
-      </Tabs.Content>
-      <Tabs.Content className="report-tab-panel" value="history">
+      </TabsContent>
+      <TabsContent value="history">
         <ReportHistory userId={user.id} />
-      </Tabs.Content>
-      <Tabs.Content className="report-tab-panel" value="schedules">
+      </TabsContent>
+      <TabsContent value="schedules">
         <ReportSchedules userId={user.id} />
-      </Tabs.Content>
-      <Tabs.Content className="report-tab-panel" value="channels">
+      </TabsContent>
+      <TabsContent value="channels">
         <NotificationChannels userId={user.id} />
-      </Tabs.Content>
-    </Tabs.Root>
+      </TabsContent>
+    </Tabs>
   </div>;
 }
