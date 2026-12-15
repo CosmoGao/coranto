@@ -221,7 +221,7 @@ export function ArticleSelection({ user, filters, setFilters }: {
           placeholder="搜索标题、译文、摘要或正文" />
         <Button type="submit" variant="secondary"><Search aria-hidden="true" />搜索</Button>
       </div>
-      <div className="report-quick-filters" aria-label="快捷筛选">
+      <div className="report-quick-filters" role="group" aria-label="快捷筛选">
         <Button type="button" variant="secondary" size="compact" className="report-filter-chip"
           aria-pressed={draft.preset === "24h"}
           onClick={() => toggleQuick({ preset: draft.preset === "24h" ? "all" : "24h" })}>

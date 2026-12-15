@@ -580,6 +580,8 @@ for (const ending of ["失败", "取消"] as const) {
 test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍验收", () => {
   const REPORT_COMPLETED_ID = "019abc90-0000-7000-8000-000000000001";
   const REPORT_FAILED_ID = "019abc90-0000-7000-8000-000000000002";
+  const REPORT_SHORT_ID = "019abc90-0000-7000-8000-000000000003";
+  const REPORT_STREAMING_ID = "019abc90-0000-7000-8000-000000000004";
   const ART_1 = "019abc80-0000-7000-8000-000000000001";
   const ART_2 = "019abc80-0000-7000-8000-000000000002";
   const ART_3 = "019abc80-0000-7000-8000-000000000003";
@@ -721,6 +723,28 @@ test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍�
       error_message: "上游综合模型响应超时，可核对生成详情后重试。",
     };
 
+    const shortReport = {
+      ...completedReport,
+      id: REPORT_SHORT_ID,
+      title: "简短报告测试",
+      article_count: 1,
+      content_markdown: "## 简讯\n\n短句测试[1]。",
+      citations: { "1": completedReport.citations["1"] },
+      invalid_citations_stripped: 0,
+    };
+
+    const streamingReport = {
+      ...completedReport,
+      id: REPORT_STREAMING_ID,
+      title: "流式生成中报告",
+      status: "streaming",
+      synthesis_strategy: "map_reduce",
+      article_count: 1,
+      content_markdown: "",
+      citations: { "1": completedReport.citations["1"] },
+      invalid_citations_stripped: 0,
+    };
+
     await page.route("**/api/v1/**", async (route) => {
       const url = new URL(route.request().url());
       const path = url.pathname.replace(/^\/api\/v1/, "");
@@ -799,6 +823,31 @@ test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍�
       }
       if (path === "/reports/" + REPORT_COMPLETED_ID) return route.fulfill({ json: completedReport });
       if (path === "/reports/" + REPORT_FAILED_ID) return route.fulfill({ json: failedReport });
+      if (path === "/reports/" + REPORT_SHORT_ID) return route.fulfill({ json: shortReport });
+      if (path === "/reports/" + REPORT_STREAMING_ID) return route.fulfill({ json: streamingReport });
+      if (path === `/reports/${REPORT_STREAMING_ID}/stream`) {
+        const meta = JSON.stringify({
+          report_id: REPORT_STREAMING_ID,
+          generation_attempt: 1,
+          status: "streaming",
+          article_count: 1,
+          synthesis_strategy: "map_reduce",
+          citations: streamingReport.citations,
+        });
+        const delta = JSON.stringify({ text: "## 实时生成段\n\n短句流式输出[1]。" });
+        return route.fulfill({
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+          },
+          body: `event: meta\ndata: ${meta}\n\nevent: delta\ndata: ${delta}\n\n`,
+        });
+      }
+      if (path === `/reports/${REPORT_SHORT_ID}/deliveries`) {
+        return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20, has_next: false } });
+      }
       if (path === `/reports/${REPORT_COMPLETED_ID}/deliveries`) {
         return route.fulfill({
           json: {
@@ -868,7 +917,8 @@ test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍�
     expect(selectedStyle.beforeWidth).toBe("3px");
     expect(selectedStyle.titleColor).not.toBe(selectedStyle.metaColor);
 
-    // 3. 快捷筛选芯片即时生效 + 计数徽标 + 轻量重置
+    // 3. 快捷筛选具备 group 语义，芯片即时生效 + 计数徽标 + 轻量重置
+    await expect(page.getByRole("group", { name: "快捷筛选", exact: true })).toBeVisible();
     const highImp = page.getByRole("button", { name: "高重要度 ≥4", exact: true });
     const unread = page.getByRole("button", { name: "仅未读", exact: true });
     await highImp.click();
@@ -985,6 +1035,44 @@ test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍�
     await expect(page.getByRole("button", { name: "生成详情", exact: true })).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByText("上游综合模型响应超时，可核对生成详情后重试。")).toBeVisible();
 
+    // 6b. 短报告与流式预览正文宽度稳定落在 68ch–72ch，不塌缩居中漂移
+    const measureReadingLayout = async () => page.evaluate(() => {
+      const card = document.querySelector(".report-reading")!;
+      const body = document.querySelector(".report-reading .article-markdown")!;
+      const cardStyle = getComputedStyle(card);
+      const cardRect = card.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const innerLeft = cardRect.left + parseFloat(cardStyle.borderLeftWidth) + parseFloat(cardStyle.paddingLeft);
+      const probe = document.createElement("span");
+      probe.textContent = "0";
+      probe.style.visibility = "hidden";
+      probe.style.position = "absolute";
+      body.appendChild(probe);
+      const chPx = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        bodyCh: bodyRect.width / chPx,
+        leftOffset: bodyRect.left - innerLeft,
+      };
+    });
+
+    await page.goto("/reports/" + REPORT_SHORT_ID);
+    await expect(page.getByRole("heading", { name: "简短报告测试", exact: true })).toBeVisible();
+    const shortLayout = await measureReadingLayout();
+    expect(shortLayout.bodyCh).toBeGreaterThanOrEqual(68);
+    expect(shortLayout.bodyCh).toBeLessThanOrEqual(72);
+    expect(shortLayout.leftOffset).toBeLessThan(16);
+    await screenshot(page, info, "mock-short-report-light-1440");
+
+    await page.goto("/reports/" + REPORT_STREAMING_ID);
+    await expect(page.getByRole("heading", { name: "流式生成中报告", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "实时生成段", exact: true })).toBeVisible();
+    const streamingLayout = await measureReadingLayout();
+    expect(streamingLayout.bodyCh).toBeGreaterThanOrEqual(68);
+    expect(streamingLayout.bodyCh).toBeLessThanOrEqual(72);
+    expect(streamingLayout.leftOffset).toBeLessThan(16);
+    await screenshot(page, info, "mock-streaming-report-light-1440");
+
     // 7. 五档视口 × 浅/深双主题布局、axe-core 零违规与截图留档
     for (const [width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });
@@ -1001,6 +1089,26 @@ test.describe("选材与报告 Editorial Gazette 工作流与多视口无障碍�
       await page.goto("/reports/" + REPORT_COMPLETED_ID);
       await expect(page.getByRole("heading", { name: TITLE, exact: true })).toBeVisible();
       await layout(page, false);
+      if (width <= 767) {
+        const touchBox = await page.getByRole("button", { name: "查看引用 [1]", exact: true }).evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const after = getComputedStyle(el, "::after");
+          const top = parseFloat(after.top);
+          const bottom = parseFloat(after.bottom);
+          const left = parseFloat(after.left);
+          const right = parseFloat(after.right);
+          return {
+            visualWidth: rect.width,
+            visualHeight: rect.height,
+            hitWidth: rect.width - left - right,
+            hitHeight: rect.height - top - bottom,
+          };
+        });
+        expect(touchBox.visualWidth).toBeLessThan(32);
+        expect(touchBox.visualHeight).toBeLessThan(20);
+        expect(touchBox.hitWidth).toBeGreaterThanOrEqual(44);
+        expect(touchBox.hitHeight).toBeGreaterThanOrEqual(44);
+      }
       for (const mode of MODES) {
         await setTheme(page, mode);
         await axe(page);

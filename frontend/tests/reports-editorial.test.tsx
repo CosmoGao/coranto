@@ -233,6 +233,8 @@ describe("选材与报告工作台（/reports）重塑", () => {
     expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "应用筛选" })).toBeNull();
 
+    // 快捷筛选区域具备合规 group 语义，快捷筛选芯片即时同步计数
+    expect(screen.getByRole("group", { name: "快捷筛选" })).toBeVisible();
     const highImp = screen.getByRole("button", { name: "高重要度 ≥4" });
     await user.click(highImp);
     expect(highImp).toHaveAttribute("aria-pressed", "true");

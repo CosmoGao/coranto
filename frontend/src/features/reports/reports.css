@@ -238,8 +238,12 @@
   min-width: 0;
 }
 .report-generation-details[hidden] { display: none; }
-.report-preview .article-markdown { max-width: var(--reading-measure); }
+.report-preview .article-markdown {
+  width: 100%;
+  max-width: var(--reading-measure);
+}
 .report-reading .article-markdown {
+  width: 100%;
   max-width: var(--reading-measure);
   margin-inline: auto;
 }
@@ -331,7 +335,7 @@
   .report-citation::after {
     content: "";
     position: absolute;
-    inset: -14px -10px;
+    inset: -15px -10px;
   }
 }
 @media (forced-colors: active) {
