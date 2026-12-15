@@ -133,7 +133,7 @@ test("补跑勾选的失败摘要，取消零调用并按篇保留结果", async
   await expect(outcome.getByText(/跳过 1 篇/)).toBeVisible();
   const finished = "成功 1 篇 · 失败 1 篇 · 跳过 1 篇";
   await expect(outcome.getByText(finished)).toBeVisible({ timeout: 15_000 });
-  await expect(outcome.getByRole("listitem").filter({ hasText: "补跑样本 B" })).toContainText("今日共享加工 Token 预算已用尽。");
+  await expect(outcome.getByRole("listitem").filter({ hasText: "补跑样本 B" })).toContainText("共享加工已暂停（当前共享日限额为 0），请联系管理员调整后再试。");
   await expect(outcome.getByRole("listitem").filter({ hasText: "补跑样本 C" })).toContainText("摘要已完成。");
   expect(submissions).toBe(1);
   expect(await modelCalls()).toBe(2);
@@ -154,7 +154,7 @@ test("补跑勾选的失败摘要，取消零调用并按篇保留结果", async
   await expect(page).toHaveURL(/summary_batch=/);
   await page.reload();
   await expect(outcome.getByText(finished)).toBeVisible();
-  await expect(outcome.getByText(/今日共享加工 Token 预算已用尽/)).toBeVisible();
+  await expect(outcome.getByText(/共享加工已暂停（当前共享日限额为 0）/)).toBeVisible();
   const screenshot = info.outputPath("batch-final-dark-1440.png");
   await page.screenshot({ path: screenshot });
   await info.attach("终态 · 深色 · 1440×900", { path: screenshot, contentType: "image/png" });

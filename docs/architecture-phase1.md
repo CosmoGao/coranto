@@ -779,7 +779,7 @@ flowchart LR
 3. **Token 审计与双层配额熔断（`quota.py`）**：
    - 每次调用 LLM 前查询当日（UTC 00:00 起）累计 `SUM(total_tokens)`：
      - 用户触发任务（私有源加工、按需/白名单精翻、报告生成）：校验 `used_today < user.daily_token_quota`（`0` 表示不限）。
-     - 共享源后台自动加工：校验 `system_shared` 累计 `< CORANTO_SHARED_DAILY_TOKEN_QUOTA`（默认 `2,000,000`）。
+     - 共享源后台自动加工：实时读取 `system_settings` 中的 `shared_daily_token_quota`（未自定义时回退环境变量 `CORANTO_SHARED_DAILY_TOKEN_QUOTA`，默认 `2,000,000`），支持「按日限额 / 不限 / 暂停（0）」三种模式并在 `backend` 与 `worker` 间免重启即时生效，详见 [共享加工日配额架构说明](architecture-shared-quota.md)。
    - 每次调用（含成功、失败、配额拦截）均落库 `llm_usage_logs`，可按用户、模型档位、任务类型与日期在 `/admin` 审计。
 
 ### 5.4 报告生成：Direct vs Map-Reduce 分层综合与强制引用溯源
@@ -945,7 +945,7 @@ flowchart LR
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `coranto` / `change-me` / `coranto` | PostgreSQL 凭据 |
 | `DATABASE_URL` | `postgresql+asyncpg://coranto:change-me@postgres:5432/coranto` | 异步数据库连接串 |
 | `REDIS_URL` | `redis://redis:6379/0` | Redis 连接串 |
-| `CORANTO_SHARED_DAILY_TOKEN_QUOTA` | `2000000` | 共享源每日全局加工 Token 上限 |
+| `CORANTO_SHARED_DAILY_TOKEN_QUOTA` | `2000000` | 共享源每日全局加工 Token 默认上限（`0` 表示暂停共享加工；系统管理页保存的数据库配置优先并免重启生效，详见 [共享加工日配额架构说明](architecture-shared-quota.md)） |
 | `CORANTO_DEFAULT_USER_DAILY_TOKEN_QUOTA` | `200000` | 新建普通用户默认日 Token 配额 |
 | `CORANTO_PROVIDER_HOST_ALLOWLIST` | ``（空） | 可选：允许 Admin 配置的私网自托管 Provider 主机名白名单（如 `ollama,searxng`） |
 | `CORANTO_WORKER_MAX_JOBS` | `16` | 单 Worker 并发任务数 |

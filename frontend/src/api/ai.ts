@@ -1,6 +1,30 @@
 import type { Page } from "./sources";
 
 export type SystemSettings = { auto_enrich_enabled: boolean };
+export type SharedQuotaMode = "limited" | "unlimited" | "disabled";
+export type SharedQuotaSource = "database" | "environment";
+export type SharedQuotaEnvDefaultMode = "limited" | "disabled";
+export type SharedQuotaOperator = {
+  id: string;
+  display_name: string;
+  username: string;
+};
+export type SharedQuotaView = {
+  mode: SharedQuotaMode;
+  daily_token_quota: number | null;
+  used_today: number;
+  usage_date_utc: string;
+  source: SharedQuotaSource;
+  env_default_mode: SharedQuotaEnvDefaultMode;
+  env_default_quota: number;
+  updated_at: string | null;
+  updated_by: SharedQuotaOperator | null;
+};
+export type SharedQuotaUpdate = {
+  mode: SharedQuotaMode;
+  daily_token_quota: number | null;
+};
+export const sharedQuotaKey = ["admin", "shared-quota"] as const;
 export type ThinkingMode = "default" | "off" | "on";
 export type ReasoningEffort = "low" | "medium" | "high";
 

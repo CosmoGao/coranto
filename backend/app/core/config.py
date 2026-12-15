@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     coranto_oidc_default_role: Literal["admin", "member"] = "member"
     coranto_oidc_allowed_domains: str = ""
     coranto_api_key_rate_limit_per_minute: int = Field(120, ge=0)
-    coranto_shared_daily_token_quota: int = Field(2_000_000, ge=0)
+    coranto_shared_daily_token_quota: int = Field(2_000_000, ge=0, le=2**53 - 1)
     coranto_default_user_daily_token_quota: int = Field(200_000, ge=0, le=2**53 - 1)
     coranto_provider_host_allowlist: str = ""
     coranto_bridge_host_allowlist: str = ""

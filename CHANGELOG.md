@@ -4,6 +4,12 @@
 
 ## 未发布 [Unreleased]
 
+### 新增与改进
+
+- **共享加工日配额可视化配置与免重启生效。** 在「系统管理 → 用户与日配额」新增「共享加工日配额」卡片，实时展示今日 UTC 共享加工已用 Token、生效模式/来源、环境变量回退值与最近更新元信息；支持「按日限额（正整数）」「不限」「暂停共享加工（0）」三种显式模式（按日限额实时禁止输入 `0`，切至暂停与恢复默认均提供防误触确认弹窗）及「恢复环境变量默认」。在「Token 用量审计」筛选「共享加工」时新增只读配额提示条并支持一键跳转聚焦调整。
+- **管理端接口与多进程动态生效。** 新增 `GET/PUT/DELETE /api/v1/admin/shared-quota`（管理员会话权限、Origin CSRF 保护与 `Cache-Control: no-store`），保持 `GET/PATCH /api/v1/admin/system-settings` 100% 向后兼容；`backend` 与 `worker` 实时读取配置无需重启生效，并区分暂停（限额为 `0`）与预算耗尽的 `429 QUOTA_EXCEEDED` 提示文案。
+- **零数据库迁移。** 复用已有 `system_settings` 表存储 `shared_daily_token_quota`，不新增 Alembic 迁移，数据库版本维持 `0021_processing_queue_cancel_states`。
+
 ## [v0.7.1](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1) - 2026-12-15
 
 ### Editorial Gazette · 现代邸报（二期）

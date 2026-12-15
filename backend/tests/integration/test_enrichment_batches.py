@@ -156,7 +156,10 @@ async def test_enrichment_batch_partial_results_and_visibility(
         assert successful["article_id"] == str(a_id) and successful["status"] == "succeeded"
         assert failure["article_id"] == str(b_id) and failure["status"] == "failed"
         assert failure["reason_code"] == "QUOTA_EXCEEDED"
-        assert failure["reason_message"] == "今日共享加工 Token 预算已用尽。"
+        assert (
+            failure["reason_message"]
+            == "共享加工已暂停（当前共享日限额为 0），请联系管理员调整后再试。"
+        )
         assert skipped["article_id"] == str(c_id) and skipped["reason_code"] == "ALREADY_COMPLETED"
         assert model_server.calls == {"enrich": 1}
 

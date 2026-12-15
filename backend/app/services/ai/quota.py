@@ -14,9 +14,28 @@ from app.models.accounts import User
 from app.models.providers import EmbeddingProvider, LLMProvider, LLMQuotaReservation, LLMUsageLog
 from app.schemas.ai import ModelTier, TaskType, UsagePage, UsageStatus, UsageView
 from app.services.auth_service import usage_today
+from app.services.system_settings_service import effective_shared_quota_limit
 
 RESERVATION_TTL = timedelta(seconds=45)
 STUDIO_TASKS = ("scraper_generate", "scraper_refine")
+
+
+async def shared_usage_snapshot(db: AsyncSession) -> tuple[int, str]:
+    today = datetime.now(UTC).date()
+    start = datetime.combine(today, time.min, UTC)
+    used = await db.scalar(
+        select(func.sum(LLMUsageLog.total_tokens)).where(
+            LLMUsageLog.billed_scope == "system_shared",
+            LLMUsageLog.created_at >= start,
+            LLMUsageLog.created_at < start + timedelta(days=1),
+        )
+    )
+    return int(used or 0), today.isoformat()
+
+
+async def shared_usage_today(db: AsyncSession) -> int:
+    used, _ = await shared_usage_snapshot(db)
+    return used
 
 
 @dataclass(frozen=True)
@@ -66,15 +85,10 @@ class Quota:
                 return None, 0
             return limit, (await usage_today(db, [charge.user_id])).get(charge.user_id, 0)
 
-        start = datetime.combine(datetime.now(UTC).date(), time.min, UTC)
-        used = await db.scalar(
-            select(func.sum(LLMUsageLog.total_tokens)).where(
-                LLMUsageLog.billed_scope == "system_shared",
-                LLMUsageLog.created_at >= start,
-                LLMUsageLog.created_at < start + timedelta(days=1),
-            )
-        )
-        return self.settings.coranto_shared_daily_token_quota, used or 0
+        limit = await effective_shared_quota_limit(db, self.settings)
+        if limit is None:
+            return None, 0
+        return limit, await shared_usage_today(db)
 
     @staticmethod
     async def _lock(db: AsyncSession, charge: Charge) -> None:
@@ -141,11 +155,12 @@ class Quota:
         if limit is not None and (used >= limit or used + estimate > limit):
             await self._record(db, charge, "quota_blocked")
             await db.commit()
-            message = (
-                "今日个人 Token 配额不足，请明日重试或联系管理员。"
-                if charge.user_id
-                else "今日共享加工 Token 预算已用尽。"
-            )
+            if charge.user_id:
+                message = "今日个人 Token 配额不足，请明日重试或联系管理员。"
+            elif limit == 0:
+                message = "共享加工已暂停（当前共享日限额为 0），请联系管理员调整后再试。"
+            else:
+                message = "今日共享加工 Token 预算已用尽。"
             raise AppError(
                 429,
                 "QUOTA_EXCEEDED",

@@ -34,6 +34,8 @@ from app.schemas.ai import (
     LLMProviderTestResult,
     LLMProviderView,
     ModelTier,
+    SharedQuotaUpdate,
+    SharedQuotaView,
     SystemSettings,
     TaskType,
     UsagePage,
@@ -54,7 +56,7 @@ from app.services.ai import embedding_provider as embeddings
 from app.services.ai import provider as llm
 from app.services.ai.cli_runner_client import app_cli_runner, parse_max_concurrency
 from app.services.ai.cli_slots import acquire_client_cli_slot_waiting
-from app.services.ai.quota import Quota, usage_page
+from app.services.ai.quota import Quota, shared_usage_snapshot, usage_page
 from app.services.auth_service import (
     add_account,
     flush_account,
@@ -71,7 +73,13 @@ from app.services.search_provider_service import (
     save_provider,
     test_provider,
 )
-from app.services.system_settings_service import global_auto_enrich, set_global_auto_enrich
+from app.services.system_settings_service import (
+    get_shared_quota_view,
+    global_auto_enrich,
+    reset_shared_quota,
+    set_global_auto_enrich,
+    set_shared_quota,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 oauth_router = APIRouter(prefix="/oauth-providers", dependencies=[Depends(reject_authorization)])
@@ -87,6 +95,36 @@ async def update_system_settings(data: SystemSettings, identity: Admin, db: DB) 
     await set_global_auto_enrich(db, identity.user, data.auto_enrich_enabled)
     await db.commit()
     return data
+
+
+@router.get("/shared-quota")
+async def read_shared_quota(request: Request, _identity: Admin, db: DB) -> SharedQuotaView:
+    used, usage_date = await shared_usage_snapshot(db)
+    return await get_shared_quota_view(
+        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+    )
+
+
+@router.put("/shared-quota")
+async def update_shared_quota(
+    data: SharedQuotaUpdate, request: Request, identity: Admin, db: DB
+) -> SharedQuotaView:
+    await set_shared_quota(db, identity.user, data)
+    await db.commit()
+    used, usage_date = await shared_usage_snapshot(db)
+    return await get_shared_quota_view(
+        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+    )
+
+
+@router.delete("/shared-quota")
+async def delete_shared_quota(request: Request, _identity: Admin, db: DB) -> SharedQuotaView:
+    await reset_shared_quota(db)
+    await db.commit()
+    used, usage_date = await shared_usage_snapshot(db)
+    return await get_shared_quota_view(
+        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+    )
 
 
 def _oauth_view(request: Request, provider: oauth_providers.Provider) -> OAuthProviderView:

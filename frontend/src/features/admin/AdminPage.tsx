@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, CircleCheck, CircleMinus,
   CircleAlert, Plus, Search, UsersRound,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
 import { adminKey, roleLabels, sessionKey, type User, type UserPage } from "../../api/accounts";
 import { api, ApiError, errorMessage } from "../../api/client";
@@ -17,6 +17,7 @@ import { LLMProviders } from "./LLMProviders";
 import { LLMUsage } from "./LLMUsage";
 import { OAuthProviders } from "./OAuthProviders";
 import { SearchProviders } from "./SearchProviders";
+import { SharedQuotaCard } from "./SharedQuotaCard";
 import { UserEditor } from "./UserEditor";
 import { WechatBridges } from "./WechatBridges";
 
@@ -73,10 +74,20 @@ type AdminTab = (typeof TABS)[number]["value"];
 
 export function AdminPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
+  const [focusSharedQuota, setFocusSharedQuota] = useState(false);
   const requested = params.get("tab");
   const currentTab: AdminTab = TABS.some(({ value }) => value === requested)
     ? (requested as AdminTab)
     : "users";
+
+  const openSharedQuota = useCallback(() => {
+    setFocusSharedQuota(true);
+    setParams({}, { replace: false });
+  }, [setParams]);
+
+  const consumeSharedQuotaFocus = useCallback(() => {
+    setFocusSharedQuota(false);
+  }, []);
 
   return (
     <div className="admin-shell">
@@ -89,7 +100,10 @@ export function AdminPage({ user }: { user: User }) {
       <Tabs
         value={currentTab}
         activationMode="automatic"
-        onValueChange={(value) => setParams(value === "users" ? {} : { tab: value }, { replace: true })}
+        onValueChange={(value) => {
+          setFocusSharedQuota(false);
+          setParams(value === "users" ? {} : { tab: value }, { replace: true });
+        }}
       >
         <TabsList aria-label="系统管理">
           {TABS.map(({ value, label }) => (
@@ -104,7 +118,13 @@ export function AdminPage({ user }: { user: User }) {
           ))}
         </TabsList>
         <TabsContent value="users" id="admin-panel-users" aria-labelledby="admin-tab-users">
-          {currentTab === "users" && <UsersPage user={user} />}
+          {currentTab === "users" && (
+            <UsersPage
+              user={user}
+              focusSharedQuota={focusSharedQuota}
+              onSharedQuotaFocusConsumed={consumeSharedQuotaFocus}
+            />
+          )}
         </TabsContent>
         <TabsContent value="search-providers" id="admin-panel-search-providers" aria-labelledby="admin-tab-search-providers">
           {currentTab === "search-providers" && <SearchProviders userId={user.id} />}
@@ -113,7 +133,9 @@ export function AdminPage({ user }: { user: User }) {
           {currentTab === "llm-providers" && <LLMProviders userId={user.id} />}
         </TabsContent>
         <TabsContent value="llm-usage" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage">
-          {currentTab === "llm-usage" && <LLMUsage userId={user.id} />}
+          {currentTab === "llm-usage" && (
+            <LLMUsage userId={user.id} onAdjustSharedQuota={openSharedQuota} />
+          )}
         </TabsContent>
         <TabsContent value="wechat-bridges" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges">
           {currentTab === "wechat-bridges" && <WechatBridges userId={user.id} />}
@@ -126,7 +148,15 @@ export function AdminPage({ user }: { user: User }) {
   );
 }
 
-function UsersPage({ user }: { user: User }) {
+function UsersPage({
+  user,
+  focusSharedQuota,
+  onSharedQuotaFocusConsumed,
+}: {
+  user: User;
+  focusSharedQuota: boolean;
+  onSharedQuotaFocusConsumed: () => void;
+}) {
   const queryClient = useQueryClient();
   const notify = useToast();
   const [draft, setDraft] = useState(emptyFilters);
@@ -194,6 +224,11 @@ function UsersPage({ user }: { user: User }) {
         </div>
         <Button ref={addButton} onClick={(event) => open(event)}><Plus aria-hidden="true" />新建用户</Button>
       </header>
+      <SharedQuotaCard
+        userId={user.id}
+        focusOnMount={focusSharedQuota}
+        onFocusConsumed={onSharedQuotaFocusConsumed}
+      />
       <Card className="account-list">
         <form className="user-filters" role="search" aria-label="筛选用户" onSubmit={apply}>
           <div className="search-control">
