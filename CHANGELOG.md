@@ -4,6 +4,22 @@
 
 ## 未发布 [Unreleased]
 
+### Editorial Gazette · 现代邸报（二期 · v0.7.1）
+
+- **信息源管理与 AI 抓取器工作室。** 信息源页顶操作收拢为唯一主按钮「新增信息源」、次要直达「AI 抓取器工作室」与「更多操作」键盘菜单（收纳订阅分组、导入公众号文章、OPML 导入导出）。表格行收拢为最多 2 项高频直达操作加「更多操作」菜单，存在漂移告警时优先直达「诊断与修复」，「最近采集」固定单行不折行。「我的订阅 / 团队共享源包」迁至公共选项卡组件，源编辑页、漂移修复抽屉、版本历史抽屉、共享源包与 AI 抓取器工作室统一 Editorial Gazette 表面层次与表单间距节奏，「取消订阅」「删除分组」「删除源包」改用危险轻量态。[信息源与工作室 #70](https://github.com/CosmoGao/coranto/pull/70)
+- **系统管理台、标签管理与个人设置。** 系统管理台与个人设置统一迁至公共选项卡组件，彻底移除手写 `tablist` 及全部遗留旧 Tab 样式（`.source-tabs`、`.admin-tabs` / `.admin-sections`、`.settings-tabs`）。系统管理页唯一 `<h1>` 置于 6 个 Tab 上方，全部子面板标题降级为 `<h2>`，确保整页标题层级严格连续无跳级；管理台卡片、标签树与个人设置三张面板完成视觉降噪与数字等宽对齐，全站删除、注销凭据、吊销与解绑等破坏性操作统一改用 `danger-ghost` 语义。[管理台、标签与设置 #71](https://github.com/CosmoGao/coranto/pull/71)
+- **加工队列、选材篮抽屉与登录/初始化页。** 加工队列抽屉单条任务顶部由 4 枚块状徽标重构为「1 枚状态徽标 + 点分隔元信息行」，胶囊噪点减少 75%，列表去除硬框并统一 `selected-surface` 与 `3px` 左侧指示条选中视觉；选材篮抽屉优化条目分隔与清空二次确认层次（确认框焦点默认落在「保留选材」）。登录页与初始化引导页融入朱砂几何印徽、克制副标与纸墨/温炭层次，公开顶栏改用紧凑向下弹出的三态主题控件，适配窄屏、`max-height: 430px` 与多外部登录源滚动。[抽屉与公开页 #69](https://github.com/CosmoGao/coranto/pull/69)
+
+### 动效、骨架屏、依赖清理与微调修复
+
+- **依赖清理与公共底座。** 移除全仓零使用的 `tailwindcss` 与 `@tailwindcss/vite` 依赖，在 `frontend/src/styles/base.css` 建立最小化可审计 CSS Reset；新增零外部依赖的公共 `ActionMenu` 键盘操作菜单原语；为全部 `Dialog` / `Drawer` / `Popover` / `Select` / `ActionMenu` / `Tooltip` 统一 120–180ms 微过渡动效并归并清理孤立动效，严守 `prefers-reduced-motion: reduce` 零位移零动画；`Skeleton` 升级为 `list` / `article` / `cards` / `table` 四类形态化骨架屏。[底座与依赖清理 #68](https://github.com/CosmoGao/coranto/pull/68)
+- **一期结转微调修复。** 为移动端阅读器 `.reader-unread-label` 补充 `white-space: nowrap;`，修复 `390px` 视口极长来源名下「未读」断行；在 `docker/nginx.conf` 为 `/site.webmanifest` 显式声明 `Content-Type: application/manifest+json`，同时完整保留 `server` 级安全响应头与 CSP 继承，并纳入容器自动化实测。
+- **全站 10 路由回归验收与 CI 门禁。** 新增自包含 Playwright 浏览器终检套件 `frontend/tests/editorial-phase2.browser.spec.ts` 并接入 CI `frontend-ci`，覆盖全站 10 条主路由与 2 大核心抽屉、五档视口（`320px`–`1440px`）与 `200%` / `400%` 缩放、浅/深双主题、`axe-core` WCAG 2.1 AA、键盘导航、120–180ms 动效及 `prefers-reduced-motion` / `forced-colors` 验证。[设计规范与验收证据](./docs/design-editorial-gazette.md)
+
+### 从 v0.7.0 升级与回退说明（v0.7.1）
+
+**无需数据库迁移，无后端 API 与环境变量变更。** 数据库版本维持 `0021_processing_queue_cancel_states`，`docker-compose.yml` 与 `.env.example` 未改动。支持从 `v0.7.0` 直接切换容器镜像升级；如需回退，暂停入口并等待在途任务完成后直接切回 `v0.7.0` 固定镜像即可，无需数据库降级。
+
 ## [v0.7.0](https://github.com/CosmoGao/coranto/releases/tag/v0.7.0) - 2026-12-15
 
 ### Editorial Gazette · 现代邸报（一期）
