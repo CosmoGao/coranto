@@ -204,7 +204,7 @@ async def test_shared_quota_permissions_csrf_validation_deleted_operator_and_com
         created_admin2 = await admin.post(
             USERS,
             json={
-                "email": "admin2@example.test",
+                "email": "admin2@example.com",
                 "username": "admin2",
                 "display_name": "轮值管理员",
                 "password": "second-admin-password",
