@@ -4,21 +4,62 @@
 
 ## 未发布 [Unreleased]
 
-### Editorial Gazette · 现代邸报（二期 · v0.7.1）
+## [v0.7.1](https://github.com/CosmoGao/coranto/releases/tag/v0.7.1) - 2026-12-15
 
-- **信息源管理与 AI 抓取器工作室。** 信息源页顶操作收拢为唯一主按钮「新增信息源」、次要直达「AI 抓取器工作室」与「更多操作」键盘菜单（收纳订阅分组、导入公众号文章、OPML 导入导出）。表格行收拢为最多 2 项高频直达操作加「更多操作」菜单，存在漂移告警时优先直达「诊断与修复」，「最近采集」固定单行不折行。「我的订阅 / 团队共享源包」迁至公共选项卡组件，源编辑页、漂移修复抽屉、版本历史抽屉、共享源包与 AI 抓取器工作室统一 Editorial Gazette 表面层次与表单间距节奏，「取消订阅」「删除分组」「删除源包」改用危险轻量态。[信息源与工作室 #70](https://github.com/CosmoGao/coranto/pull/70)
-- **系统管理台、标签管理与个人设置。** 系统管理台与个人设置统一迁至公共选项卡组件，彻底移除手写 `tablist` 及全部遗留旧 Tab 样式（`.source-tabs`、`.admin-tabs` / `.admin-sections`、`.settings-tabs`）。系统管理页唯一 `<h1>` 置于 6 个 Tab 上方，全部子面板标题降级为 `<h2>`，确保整页标题层级严格连续无跳级；管理台卡片、标签树与个人设置三张面板完成视觉降噪与数字等宽对齐，全站删除、注销凭据、吊销与解绑等破坏性操作统一改用 `danger-ghost` 语义。[管理台、标签与设置 #71](https://github.com/CosmoGao/coranto/pull/71)
-- **加工队列、选材篮抽屉与登录/初始化页。** 加工队列抽屉单条任务顶部由 4 枚块状徽标重构为「1 枚状态徽标 + 点分隔元信息行」，胶囊噪点减少 75%，列表去除硬框并统一 `selected-surface` 与 `3px` 左侧指示条选中视觉；选材篮抽屉优化条目分隔与清空二次确认层次（确认框焦点默认落在「保留选材」）。登录页与初始化引导页融入朱砂几何印徽、克制副标与纸墨/温炭层次，公开顶栏改用紧凑向下弹出的三态主题控件，适配窄屏、`max-height: 430px` 与多外部登录源滚动。[抽屉与公开页 #69](https://github.com/CosmoGao/coranto/pull/69)
+### Editorial Gazette · 现代邸报（二期）
 
-### 动效、骨架屏、依赖清理与微调修复
+- **信息源与 AI 抓取器工作室。** 「新增信息源」是页顶唯一的主按钮。订阅分组、公众号文章导入和 OPML 导入导出移到「更多操作」。每行最多保留两个常用操作，发现采集漂移时优先显示「诊断与修复」。「最近采集」时间保持单行。源编辑、共享源包、版本历史与抓取器工作室沿用同一套表单和选项卡样式。[信息源与工作室 #70](https://github.com/CosmoGao/coranto/pull/70)
+- **系统管理、标签和个人设置。** 「系统管理」标题位于六个选项卡上方，各面板使用二级标题。管理台和设置页共用选项卡组件，标签树缩进更清晰，数字按位对齐。删除、注销凭据、吊销和解绑操作使用统一的危险操作样式。[管理台、标签与设置 #71](https://github.com/CosmoGao/coranto/pull/71)
+- **加工队列与选材篮。** 每条任务只保留一枚状态徽标，类型、语言和计费归属合并到一行，选中项左侧显示指示条。清空选材篮前，确认框默认聚焦「保留选材」。登录和初始化页新增朱砂印徽与三态主题菜单，窄屏、低高度窗口也能滚动查看多个外部登录入口。[抽屉与公开页 #69](https://github.com/CosmoGao/coranto/pull/69)
 
-- **依赖清理与公共底座。** 移除全仓零使用的 `tailwindcss` 与 `@tailwindcss/vite` 依赖，在 `frontend/src/styles/base.css` 建立最小化可审计 CSS Reset；新增零外部依赖的公共 `ActionMenu` 键盘操作菜单原语；为全部 `Dialog` / `Drawer` / `Popover` / `Select` / `ActionMenu` / `Tooltip` 统一 120–180ms 微过渡动效并归并清理孤立动效，严守 `prefers-reduced-motion: reduce` 零位移零动画；`Skeleton` 升级为 `list` / `article` / `cards` / `table` 四类形态化骨架屏。[底座与依赖清理 #68](https://github.com/CosmoGao/coranto/pull/68)
-- **一期结转微调修复。** 为移动端阅读器 `.reader-unread-label` 补充 `white-space: nowrap;`，修复 `390px` 视口极长来源名下「未读」断行；在 `docker/nginx.conf` 为 `/site.webmanifest` 显式声明 `Content-Type: application/manifest+json`，同时完整保留 `server` 级安全响应头与 CSP 继承，并纳入容器自动化实测。
-- **全站 10 路由回归验收与 CI 门禁。** 新增自包含 Playwright 浏览器终检套件 `frontend/tests/editorial-phase2.browser.spec.ts` 并接入 CI `frontend-ci`，覆盖全站 10 条主路由与 2 大核心抽屉、五档视口（`320px`–`1440px`）与 `200%` / `400%` 缩放、浅/深双主题、`axe-core` WCAG 2.1 AA、键盘导航、120–180ms 动效及 `prefers-reduced-motion` / `forced-colors` 验证。[设计规范与验收证据](./docs/design-editorial-gazette.md)
+### 动效、加载与修复
 
-### 从 v0.7.0 升级与回退说明（v0.7.1）
+- 弹窗、抽屉、浮层、选择器、菜单和提示统一使用 120–180 ms 过渡。加载时分别显示列表、文章、卡片或表格骨架屏。系统开启「减少动态效果」后，弹层和骨架屏停用动画。新增支持键盘操作的 `ActionMenu`，移除 `tailwindcss` 和 `@tailwindcss/vite`，改用精简的 CSS Reset。[公共组件与依赖清理 #68](https://github.com/CosmoGao/coranto/pull/68)
+- 修复 390px 宽的阅读器中长来源名挤压「未读」导致换行的问题。Web 镜像内的 Nginx 为 `/site.webmanifest` 返回 `application/manifest+json`，保留安全响应头和内容安全策略（CSP）。
+- 清理旧版选项卡样式。将二期 Playwright 套件接入 `frontend-ci`，覆盖 10 条主路由和两个核心抽屉、五档视口、200% 与 400% 缩放、浅深主题、键盘、`axe-core`、减少动态效果与强制颜色模式。[浏览器回归与文档 #72](https://github.com/CosmoGao/coranto/pull/72) · [设计与验收范围](https://github.com/CosmoGao/coranto/blob/v0.7.1/docs/design-editorial-gazette.md)
 
-**无需数据库迁移，无后端 API 与环境变量变更。** 数据库版本维持 `0021_processing_queue_cancel_states`，`docker-compose.yml` 与 `.env.example` 未改动。支持从 `v0.7.0` 直接切换容器镜像升级；如需回退，暂停入口并等待在途任务完成后直接切回 `v0.7.0` 固定镜像即可，无需数据库降级。
+### 安装与从 v0.7.0 升级
+
+**无需数据库迁移，无后端 API 与环境变量变更。** 数据库版本维持 `0021_processing_queue_cancel_states`，`docker-compose.yml` 和 `.env.example` 未变更。
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.7.1/README.md#快速启动ghcr-预构建镜像)生成独立的应用密钥与数据库密码，设置 `CORANTO_VERSION=v0.7.1`。使用原生 CLI 时配置 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. 记录 [v0.7.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.7.0)和原配置。暂停入口，等在途任务结束后停写，停止已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.7.1/README.md#升级前备份与回退)加密保存并核验同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、配置与密钥。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。
+2. **沿用原 `CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS`、Runner 共享密钥 `CORANTO_CLI_RUNNER_TOKEN` 和 `cli_homes` 凭据卷。** 保留 Compose 项目、网络和卷，将 Backend、Worker、Web、Sandbox 及已启用的 Runner 一起切至下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.7.1`。运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。Portainer 用户更新并重新部署原 Stack。
+3. Backend 启动时照常运行 `alembic upgrade head`。执行 `docker compose exec backend alembic current` 确认仍为 `0021_processing_queue_cancel_states`。核对 `/api/v1/version` 返回 `v0.7.1 / 05f036e`，确认 `/api/v1/healthz`、`/api/v1/readyz`、Worker、Sandbox 及已启用的 Runner 健康。检查站点清单的类型与 CSP，再抽查信息源菜单、加工队列和系统管理选项卡。
+
+### 回退至 v0.7.0
+
+暂停入口，等待在途任务结束，停止新版应用服务及已启用的 Runner。**直接切回原 v0.7.0 固定镜像和配置，无需数据库降级。** 保留原密钥、PostgreSQL、Redis 和 `cli_homes` 卷，按原方式重新创建应用容器。确认版本为 `v0.7.0 / 8928e5f`、数据库仍为 `0021_processing_queue_cancel_states` 且服务健康后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.7.1`](https://github.com/CosmoGao/coranto/tree/v0.7.1) 指向 [`05f036ec85bc8f0f9615cdb9ed9506116ee4744a`](https://github.com/CosmoGao/coranto/commit/05f036ec85bc8f0f9615cdb9ed9506116ee4744a)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49547878663) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49553110590) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.7.1`、`0.7` 和 `latest` 均指向该镜像的同一个多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.7.1@sha256:d903183074d0fa630f2236e0acd0e7f416ae49b134b11a31e4b67c855dcbb3f8`
+- `ghcr.io/cosmogao/coranto-web:v0.7.1@sha256:1276fe8e8c7051063a1ad03b081dfa4cde1faa5ad4e0bb3c6b0924f30cb23d3f`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.7.1@sha256:8baa6681aae6e9b383e401177cf51ec381bb024ddc30b68a457251e6da612e5d`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.7.1@sha256:21b628dd554b144f5726d75910e7dd4271d43f837c50f2fa4c5248bedbf8013a`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:e0df3f42705ecb2ba46eea7d30311ac04b28b0e51cd26dd7d483fffd589c4cc3` | `sha256:ba84f563a32ef05af28955443ff04d30e27b8dc4efba239d2d881e551f94c03b` |
+| web | `sha256:9d94fa99b6739bcc50b279f310b51fa06178fb3fcc9bebb6b7b7277887836ae0` | `sha256:f674b59fb95150f80a2ebcd558a4f912b3bc603d1711167cd4a9a51ec8b275d6` |
+| sandbox | `sha256:d211abfce2c32d30f06f2c91eff4951407d17d402c5f7e8d89f48d4181e7b26d` | `sha256:8edf3b61ffdc805eca4c9d5e0babc63b7cbb4e69ea5e8b82c74bca2ac0baa603` |
+| cli-runner | `sha256:f4fd83b95c65cfda806276be2062ca56d9dc35c2be0e6eb3e22d476cddcea691` | `sha256:85c0956d9a89efc57b27a1c06d36a533f0ddeee6cf1b72cc2a2f9eb8d4b38b41` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.7.1`、上述完整提交和许可证 `Apache-2.0` 一致。按索引摘要匿名拉取四张 `linux/amd64` 镜像和 `linux/arm64` Web 镜像均成功。
+
+两种架构的 Web 镜像中，Nginx 的 `default.conf`、9 个 SVG/PNG 文件和站点清单均与发布提交逐字节一致，内联主题脚本的哈希与 CSP 匹配。在 `linux/amd64` 实测 `/site.webmanifest` 返回 HTTP 200 和 `Content-Type: application/manifest+json`，完整保留 `Content-Security-Policy`、`X-Content-Type-Options`、`X-Frame-Options` 和 `Referrer-Policy`。
+
+</details>
+
+本版还包含 [v0.7.0 发布文档 #67](https://github.com/CosmoGao/coranto/pull/67)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.7.0...v0.7.1)
 
 ## [v0.7.0](https://github.com/CosmoGao/coranto/releases/tag/v0.7.0) - 2026-12-15
 
