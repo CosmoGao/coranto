@@ -18,8 +18,9 @@ Named after the 17th-century *coranto* (*currents of news*, the direct forerunne
 - Asynchronous enrichment produces translated titles, summaries, key points, suggested tags, and importance scores. Full-text bilingual translation is available on demand or automatically per subscription.
 - Filter the reader to failed summaries and select the articles to retry on the current page. The confirmation shows how many articles use the personal quota or shared budget. After submission, you can check each result. An administrator with access to a shared article can retry its summary.
 - A global **Processing Queue** button and right-side drawer in the sidebar and mobile header unify AI summaries, full-text translations, and embeddings across every page. It shows live active counts, sanitized native CLI concurrency slots, and recent retry batches, with single/bulk retry, one-click retry-all-failed (beyond the 100-article page cap, with personal vs. shared quota breakdown), and safe cancellation of pending jobs.
-- Use the Reader for bilingual articles, keyboard shortcuts, and bulk reading actions. The Intelligence Wall shows grouped cards, incoming articles, trending tags, and source health.
-- The report workbench combines filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and support clickable citations, archival snapshots, and Markdown export.
+- Built on the **Editorial Gazette** visual system and an original geometric vermilion brand mark, with paper-and-ink light mode and warm-charcoal dark mode. All typography uses local system font stacks and self-hosted icons (zero external CDN requests), verified against WCAG 2.1 AA contrast and `axe-core` accessibility checks.
+- The Reader uses a collapsible three-pane desktop layout (reading canvas ≥55% width, opening directly to article prose above the fold), with one-click immersive bilingual comparison, keyboard shortcuts, and bulk reading actions. The Intelligence Wall uses an independent two-column flow layout with unified hot-event cards, grouped columns, live incoming stream, trending tags, and highlighted unhealthy-source alerts.
+- The report workbench combines quick and collapsible advanced filters, a persistent selection basket, and built-in, team-shared, and personal templates. Reports stream over SSE and render in a centered publication measure (`68ch–72ch`) with collapsed generation metadata, compact superscript inline citations, archival snapshots, and Markdown export.
 
 ## Phase 3 Features
 
@@ -64,7 +65,7 @@ Feishu user info can include a user email (`email`) and an enterprise email (`en
 ## Tech Stack
 
 - **Backend & Workers**: Python (FastAPI + async worker)
-- **Frontend**: React + TypeScript (following the pinned `v1.0.0` UI & VI standard in [`docs/frontend-standard/`](./docs/frontend-standard/))
+- **Frontend**: React + TypeScript (following the pinned `v1.0.0` UI & VI baseline in [`docs/frontend-standard/`](./docs/frontend-standard/) and the Editorial Gazette design & brand layer in [`docs/design-editorial-gazette.md`](./docs/design-editorial-gazette.md), offline-first with zero external CDN requests)
 - **Database & Queue**: PostgreSQL (`pgvector`) + Redis
 - **Deployment**: Self-hosted via Docker Compose
 
@@ -224,7 +225,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
   tests/browser.spec.ts tests/settings.browser.spec.ts tests/team-sharing.browser.spec.ts
 ```
 
-On Linux hosts that lack Chromium system dependencies, run `npx playwright install --with-deps chromium`. The command above uses an empty stack to test initial setup, personal settings, team sharing, and core routes. Test cases that require preloaded data or mock services have separate fixtures. [Browser test fixtures](./backend/tests/fixtures/)
+On Linux hosts that lack Chromium system dependencies, run `npx playwright install --with-deps chromium`. The command above uses an empty stack to test initial setup, personal settings, team sharing, and core routes. Test cases that require preloaded data or mock services have separate fixtures; in addition, `frontend/tests/editorial-phase1.browser.spec.ts` uses self-contained API mocks and runs standalone against `vite preview` across five viewports, light/dark themes, accessibility checks, and secondary-page regression sweeps. [Browser test fixtures](./backend/tests/fixtures/)
 
 ## Backup Before Upgrades and Rollback
 

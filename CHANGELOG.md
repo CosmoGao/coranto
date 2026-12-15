@@ -4,6 +4,30 @@
 
 ## 未发布 [Unreleased]
 
+以下为计划纳入 `v0.7.0` 的 **Editorial Gazette（现代邸报）** UI 一期变更（尚未打标发布）：
+
+### 品牌 VI 与 Editorial Gazette 设计系统
+
+- **正式品牌印徽与图标资产直出。** 新增原创 Apache-2.0 极简几何「邸报」朱砂印徽（`mark.svg`、`logo-light.svg`、`logo-dark.svg`）、矢量与多尺寸 PNG Favicon / 应用图标（`favicon.svg`、`16×16`、`32×32`、`180×180`、`192×192`、`512×512`）及 `site.webmanifest`。同步纳入 Web 镜像打包与 Nginx 静态直出，保持内联主题脚本 CSP SHA-256 校验与零外部 CDN 依赖。[品牌 VI 与设计系统底座 #62](https://github.com/CosmoGao/coranto/pull/62)
+- **Editorial Gazette 浅/深双主题覆盖与自动门禁。** 保持 `docs/frontend-standard/` 基线只读不变，通过 `frontend/src/styles/brand-overrides.css` 与 `docs/frontend-standard/project-brand.json` 落地 64 项浅/深语义令牌（浅色纸墨 + 沉静墨蓝 + 朱砂点缀；深色低蓝光温炭 + 柔和钢蓝 + 温润朱砂）及本地系统衬线长文阅读变量，新增对比度与品牌资产校验脚本接入 CI（`372/372` WCAG 2.1 AA 组合、`179/179` 结构资产断言全绿）。
+
+### 基础组件与无障碍修复
+
+- **按钮、徽标、选项卡与长文排版基线重塑。** 消除浅色实心主/危险按钮外灰边与 `ghost`/`text` 悬停弹出线框，补齐 `danger-ghost` / `danger-text` 浅深态；收紧 `.badge` 为 `12px / 18px` 紧凑比例并新增高重要度 `emphasis` 强调态；抽象全站公共 `Tabs` 原语；恢复长文 Markdown `h2/h3/h4` 真实语义与视觉层级。[品牌 VI 与设计系统底座 #62](https://github.com/CosmoGao/coranto/pull/62)
+- **桌面侧栏底部精简与加工队列无障碍修复。** 侧栏底部高度收紧至 `~110–130px`（双列「队列 / 选材篮」+ 账号栏集成式三态主题切换与登出），保留六项主导航。存在失败加工任务时，`ProcessingQueueTrigger` 改用视觉圆点提示配合完整可访问名称，清零桌面侧栏与移动端顶栏的 `axe-core` WCAG 2.5.3（`label-content-name-mismatch`）违规。
+
+### 核心三大页面重塑
+
+- **阅读器（`/reader`）三栏可折叠架构与双语沉浸体验。** 桌面端将来源与标签收纳为按需弹层并修复两位数未读计数单行不折行，使阅读画布占比提升至 `≥55%`；打开含 AI 情报提要的文章时首屏即可直达正文开头，标签与关联报道下沉至正文下方；双语对照支持一键「沉浸阅读」展开全宽画布（切换文章自动退出恢复列表）；移动端隐藏快捷键提示并压缩顶部控件使文章列表首屏可见。[阅读器重塑 #65](https://github.com/CosmoGao/coranto/pull/65)
+- **选材与报告（`/reports` 与 `/reports/:id`）分层筛选与出版物级报告详情。** 工作台接入公共 `Tabs` 与手动激活键盘导航；默认收起高级筛选，提供快捷筛选芯片与已激活条件计数，左栏首屏即可浏览文章，右侧以轻量选材摘要条替代原生 `<details>`；报告详情正文置顶并居中呈现 `68ch–72ch` 出版物版心，运维元数据默认折叠至「生成详情」，行内引用 `[1]` 重塑为紧凑上标微胶囊并保留键盘弹窗回焦与移动端触控热区。[选材与报告重塑 #64](https://github.com/CosmoGao/coranto/pull/64)
+- **情报大屏（`/wall`）独立双列流式布局与信号层级。** 按整行组件分段将宽栏与侧栏拆分为独立 `2fr : 1fr` 纵向流，消除热点事件与卡片墙之间的空白断层，完整兼容自定义布局、聚焦流与全屏投屏；热点事件重构为整卡一体可点卡片（去套娃边框）；KPI 指标升级为 `30px` 强调数字并高亮异常信息源；卡片墙与增量流的高重要度 `5/5`（`emphasis`）与 `4/5`（`warning`）徽标与普通标签明显区分。[情报大屏重塑 #63](https://github.com/CosmoGao/coranto/pull/63)
+- **多视口浅深主题与次级页自动化守卫。** 新增自包含 Mock Playwright 验收套件 `frontend/tests/editorial-phase1.browser.spec.ts` 并纳入 `frontend-ci`，持续覆盖五档视口（`1440×900`、`1024×768`、`768×1024`、`390×844`、`320×720`）、浅/深主题、键盘导航、`forced-colors`、`axe-core` WCAG 2.1 AA 及未改次级页（`/sources`、`/tags`、`/settings`、`/admin`、`/login`）无回归抽查。
+
+### 升级与回退说明（面向 v0.7.0）
+
+- **无需数据库迁移，无后端 API 与环境变量变更。** 本期为纯前端、品牌资产、Web 静态配置与文档更新，数据库 Alembic 版本维持 `0021_processing_queue_cancel_states`，Compose 拓扑与 `.env.example` 保持不变。
+- 正式发版后，从 `v0.6.0` 升级只需替换新版容器镜像（核心变更为 `coranto-web`，推荐四张镜像同步升级至同一正式版本）并重启即可生效，无需执行数据库迁移；如需回退至 `v0.6.0`，切回原固定镜像重启即可，无需任何数据库降级。
+
 ## [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) - 2026-12-14
 
 ### 全局 AI 加工队列

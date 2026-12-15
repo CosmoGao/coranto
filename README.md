@@ -18,8 +18,9 @@
 - 异步生成标题译文、摘要、要点、建议标签和重要度评分。全文双语精翻可按需触发，也可按订阅启用自动精翻。
 - 在阅读器选择「仅看摘要失败」，勾选本页所需文章后补跑。确认框按个人配额与共享预算列出篇数，提交后可查看逐篇结果。共享文章由能查看该文的管理员补跑。
 - 任意页面侧栏与移动端顶栏提供全局「加工队列」入口与右侧抽屉，统一管理 AI 摘要、全文翻译与向量化任务，展示实时活跃计数、原生 CLI 并发槽位占用与最近摘要补跑批次；支持单条/勾选重试、一键重试全部失败（突破单页 100 篇限制并展示配额归属拆分）以及安全取消排队中任务。
-- 阅读器支持双语对照、快捷键和批量阅读状态管理。情报大屏提供分栏卡片墙、增量情报流、热门标签趋势和信息源健康状态。
-- 报告工作台支持组合筛选、持久化选材篮以及系统、团队共享和个人模板。报告正文通过 SSE 流式生成，支持行内引用核验、历史快照归档和 Markdown 导出。
+- 采用 **Editorial Gazette（现代邸报）** 视觉系统与原创朱砂几何品牌印徽，提供浅色纸墨与深色温炭双主题，全站使用本地系统字体栈与静态直出图标（零外部 CDN 依赖），通过 WCAG 2.1 AA 对比度与 `axe-core` 无障碍校验。
+- 阅读器采用桌面三栏可折叠架构（阅读画布占比 ≥55%、打开带摘要文章首屏直达正文），支持双语对照一键沉浸阅读、快捷键和批量阅读状态管理。情报大屏采用独立双列流式布局，提供热点事件卡片、分栏卡片墙、增量情报流、热门标签趋势与信息源异常高亮。
+- 报告工作台支持快捷与分层高级筛选、持久化选材篮以及系统、团队共享和个人模板。报告正文通过 SSE 流式生成，详情页采用居中出版物版心（`68ch–72ch`）、默认折叠「生成详情」与紧凑上标行内引用核验，并支持历史快照归档和 Markdown 导出。
 
 ## Phase 3 能力
 
@@ -64,7 +65,7 @@ coranto packs list -o json
 ## 技术栈
 
 - **后端与异步任务**：Python（FastAPI + Worker）
-- **前端**：React + TypeScript（遵循 [`docs/frontend-standard/`](./docs/frontend-standard/) `v1.0.0` 前端与 VI 规范）
+- **前端**：React + TypeScript（遵循 [`docs/frontend-standard/`](./docs/frontend-standard/) `v1.0.0` 基线与 [`docs/design-editorial-gazette.md`](./docs/design-editorial-gazette.md) Editorial Gazette 品牌视觉规范，离线本地字体、无外部 CDN）
 - **存储与检索**：PostgreSQL（含 `pgvector`）+ Redis
 - **部署**：Docker Compose 自部署
 
@@ -224,7 +225,7 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
   tests/browser.spec.ts tests/settings.browser.spec.ts tests/team-sharing.browser.spec.ts
 ```
 
-如果 Linux 主机缺少 Chromium 系统依赖，可用 `npx playwright install --with-deps chromium` 安装。上述命令在空白栈验收初始化、个人设置、团队共享和核心路由。需要专用测试数据或模拟服务的用例可使用对应的夹具。 [浏览器测试夹具](./backend/tests/fixtures/)
+如果 Linux 主机缺少 Chromium 系统依赖，可用 `npx playwright install --with-deps chromium` 安装。上述命令在空白栈验收初始化、个人设置、团队共享和核心路由。需要专用测试数据或模拟服务的用例可使用对应的夹具，此外 `frontend/tests/editorial-phase1.browser.spec.ts` 基于自包含接口模拟，可直接配合 `vite preview` 本地独立验证五档视口、浅深主题、无障碍与次级页无回归。 [浏览器测试夹具](./backend/tests/fixtures/)
 
 ## 升级前备份与回退
 
