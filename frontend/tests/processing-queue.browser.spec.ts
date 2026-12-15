@@ -17,7 +17,17 @@ const EMBED_ART_ID = "019abc10-0000-7000-8000-000000000003";
 const FAILED_ART_ID = "019abc10-0000-7000-8000-000000000004";
 const MEMBER_PRIVATE_ID = "019abc10-0000-7000-8000-000000000005";
 
-async function mockQueueFixtures(page: Page, role: "admin" | "member") {
+type QueueFixtureOptions = {
+  queueCounts?: {
+    pending: number;
+    waitingSlot: number;
+    processing: number;
+    failed: number;
+  };
+  basketCount?: number;
+};
+
+async function mockQueueFixtures(page: Page, role: "admin" | "member", options: QueueFixtureOptions = {}) {
   const adminRequestedEndpoints: string[] = [];
   let cancelledWaiting = false;
   let retriedFailed = false;
@@ -157,7 +167,22 @@ async function mockQueueFixtures(page: Page, role: "admin" | "member") {
       return json({ ...currentUser, theme_preference: body.theme_preference ?? currentUser.theme_preference });
     }
     if (path === "/version") return json({ version: "fixture", commit: "fixture" });
-    if (path === "/basket") return json({ items: [], limit: 200 });
+    if (path === "/basket") {
+      const basketCount = options.basketCount ?? 0;
+      const items = Array.from({ length: basketCount }, (_, index) => ({
+        id: `basket-fixture-${index + 1}`,
+        added_at: TIME,
+        article: {
+          id: `019abc99-0000-7000-8000-${String(index + 1).padStart(12, "0")}`,
+          title: `Basket Fixture Article ${index + 1}`,
+          title_translated: `选材样本文章 ${index + 1}`,
+          source_title: FIXTURE_SOURCE.title,
+          published_at: TIME,
+          fetched_at: TIME,
+        },
+      }));
+      return json({ items, limit: 200 });
+    }
     if (path === "/sources") {
       return json({ items: [FIXTURE_SOURCE], total: 1, page: 1, page_size: 100, has_next: false });
     }
@@ -229,10 +254,10 @@ async function mockQueueFixtures(page: Page, role: "admin" | "member") {
     if (path.endsWith("/related")) return json({ items: [], embedding_available: false, cluster: null });
     if (path === "/processing-queue/summary") {
       const items = buildItems();
-      const pending = items.filter((i) => i.status === "pending").length;
-      const waitingSlot = items.filter((i) => i.queue_state === "waiting_slot").length;
-      const processing = items.filter((i) => i.status === "processing").length;
-      const failed = items.filter((i) => i.status === "failed").length;
+      const pending = options.queueCounts?.pending ?? items.filter((i) => i.status === "pending").length;
+      const waitingSlot = options.queueCounts?.waitingSlot ?? items.filter((i) => i.queue_state === "waiting_slot").length;
+      const processing = options.queueCounts?.processing ?? items.filter((i) => i.status === "processing").length;
+      const failed = options.queueCounts?.failed ?? items.filter((i) => i.status === "failed").length;
       return json({
         counts: {
           pending,
@@ -241,9 +266,21 @@ async function mockQueueFixtures(page: Page, role: "admin" | "member") {
           failed,
           active: pending + processing,
           by_type: {
-            enrich: { pending: cancelledWaiting ? 0 : 1, waiting_slot: waitingSlot, processing, failed, active: processing + (cancelledWaiting ? 0 : 1) },
+            enrich: {
+              pending: options.queueCounts ? pending : (cancelledWaiting ? 0 : 1),
+              waiting_slot: waitingSlot,
+              processing,
+              failed,
+              active: processing + (options.queueCounts ? pending : (cancelledWaiting ? 0 : 1)),
+            },
             translate: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
-            embed: { pending: 1, waiting_slot: 0, processing: 0, failed: 0, active: 1 },
+            embed: {
+              pending: options.queueCounts ? 0 : 1,
+              waiting_slot: 0,
+              processing: 0,
+              failed: 0,
+              active: options.queueCounts ? 0 : 1,
+            },
           },
         },
         runtime: {
@@ -614,5 +651,246 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("option", { name: targetOption }).click();
     await expect(errorAlert).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme === "light" ? "dark" : "light");
+  });
+}
+
+async function assertCompactTriggerGeometry(
+  trigger: Locator,
+  { expectLabel, expectFailedDot }: { expectLabel: boolean; expectFailedDot: boolean },
+) {
+  const metrics = await trigger.evaluate((button) => {
+    const buttonRect = button.getBoundingClientRect();
+    const style = getComputedStyle(button);
+    const contentLeft = buttonRect.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+    const contentRight = buttonRect.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+    const contentTop = buttonRect.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+    const contentBottom = buttonRect.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+    const contentEl = button.querySelector(".button-content");
+    const children = contentEl
+      ? Array.from(contentEl.children).map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          tag: el.tagName.toLowerCase(),
+          className: typeof el.className === "string" ? el.className : el.getAttribute("class") ?? "",
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+          scrollWidth: el instanceof HTMLElement ? el.scrollWidth : Math.round(rect.width),
+          clientWidth: el instanceof HTMLElement ? el.clientWidth : Math.round(rect.width),
+        };
+      })
+      : [];
+    return {
+      buttonRect: {
+        left: buttonRect.left,
+        right: buttonRect.right,
+        width: buttonRect.width,
+        height: buttonRect.height,
+      },
+      contentBox: {
+        left: contentLeft,
+        right: contentRight,
+        top: contentTop,
+        bottom: contentBottom,
+      },
+      borderTopStyle: style.borderTopStyle,
+      borderTopWidth: parseFloat(style.borderTopWidth),
+      children,
+    };
+  });
+
+  const expectedCount = 2 + (expectLabel ? 1 : 0) + (expectFailedDot ? 1 : 0);
+  expect(metrics.children, "可见子元素数量").toHaveLength(expectedCount);
+
+  for (const child of metrics.children) {
+    expect(child.width, `${child.className || child.tag} 宽度 > 0`).toBeGreaterThan(0);
+    expect(child.height, `${child.className || child.tag} 高度 > 0`).toBeGreaterThan(0);
+    expect(child.left, `${child.className || child.tag} 左边界在按钮内容框内`).toBeGreaterThanOrEqual(metrics.contentBox.left - 0.5);
+    expect(child.right, `${child.className || child.tag} 右边界在按钮内容框内`).toBeLessThanOrEqual(metrics.contentBox.right + 0.5);
+    expect(child.top, `${child.className || child.tag} 上边界在按钮内容框内`).toBeGreaterThanOrEqual(metrics.contentBox.top - 0.5);
+    expect(child.bottom, `${child.className || child.tag} 下边界在按钮内容框内`).toBeLessThanOrEqual(metrics.contentBox.bottom + 0.5);
+    if (expectLabel && (child.className.includes("queue-trigger-label") || child.className.includes("basket-trigger-label"))) {
+      expect(child.scrollWidth, `${child.className} 标签不得被截断`).toBeLessThanOrEqual(child.clientWidth + 1);
+    }
+  }
+
+  for (let i = 0; i < metrics.children.length - 1; i++) {
+    const prev = metrics.children[i];
+    const next = metrics.children[i + 1];
+    expect(
+      prev.right,
+      `${prev.className || prev.tag} 与 ${next.className || next.tag} 不得横向重叠`,
+    ).toBeLessThanOrEqual(next.left + 0.5);
+  }
+
+  return metrics;
+}
+
+const LARGE_COUNT_OPTIONS: QueueFixtureOptions = {
+  queueCounts: {
+    pending: 2820,
+    waitingSlot: 40,
+    processing: 5,
+    failed: 12,
+  },
+  basketCount: 150,
+};
+
+for (const [width, height] of [[1440, 900], [1280, 800], [390, 844], [320, 720]]) {
+  test.describe(`紧凑入口 99+ 大数防重叠与无障碍 · ${width}×${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width <= 390, reducedMotion: "reduce" });
+
+    for (const theme of ["light", "dark"] as const) {
+      test(`${theme} 主题下 2825 活跃+12 失败队列与 150 篇选材篮零重叠且抽屉保留精确值`, async ({ page }, info) => {
+        const pageErrors: string[] = [];
+        page.on("pageerror", (err) => pageErrors.push(err.message));
+        await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+        await mockQueueFixtures(page, "admin", LARGE_COUNT_OPTIONS);
+
+        await page.goto("/reader");
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+
+        const isDesktop = width >= 1200;
+        const queueTrigger = isDesktop
+          ? page.getByTestId("queue-trigger-sidebar")
+          : page.getByTestId("queue-trigger-mobile");
+        const basketTrigger = isDesktop
+          ? page.getByTestId("basket-trigger-sidebar")
+          : page.getByTestId("basket-trigger-mobile");
+
+        await expect(queueTrigger).toBeVisible();
+        await expect(queueTrigger.locator(".queue-trigger-count")).toHaveText("99+");
+        await expect(queueTrigger).toHaveAccessibleName("加工队列 99+，共 2825 项活跃，12 项失败");
+        await expect(queueTrigger).toHaveAttribute("title", "加工队列，2825 项活跃，12 项失败");
+        await expect(queueTrigger.locator(".queue-trigger-failed-dot")).toBeVisible();
+
+        await expect(basketTrigger).toBeVisible();
+        await expect(basketTrigger.locator(".basket-count")).toHaveText("99+");
+        await expect(basketTrigger).toHaveAccessibleName("报告选材篮 99+，共 150 篇");
+        await expect(basketTrigger).toHaveAttribute("title", "报告选材篮 150 篇");
+
+        // 显式 getBoundingClientRect() 子元素横向零重叠、按钮内容框内边距包容与标签零截断断言
+        const queueMetrics = await assertCompactTriggerGeometry(queueTrigger, {
+          expectLabel: isDesktop,
+          expectFailedDot: true,
+        });
+        const basketMetrics = await assertCompactTriggerGeometry(basketTrigger, {
+          expectLabel: isDesktop,
+          expectFailedDot: false,
+        });
+
+        if (isDesktop) {
+          const footerHeight = await page.evaluate(() => {
+            const actions = document.querySelector(".sidebar .account-actions");
+            const version = document.querySelector(".sidebar .build-version");
+            if (!actions || !version) return 0;
+            return Math.round(actions.getBoundingClientRect().height + version.getBoundingClientRect().height);
+          });
+          expect(footerHeight).toBeGreaterThanOrEqual(105);
+          expect(footerHeight).toBeLessThanOrEqual(135);
+          if (width === 1440) {
+            await page.screenshot({
+              path: info.outputPath(`compact-99plus-sidebar-${theme}-${width}.png`),
+              clip: (await page.locator(".sidebar").boundingBox())!,
+              animations: "disabled",
+            });
+          }
+        } else {
+          expect(queueMetrics.buttonRect.width).toBeGreaterThanOrEqual(44);
+          expect(queueMetrics.buttonRect.height).toBeGreaterThanOrEqual(44);
+          expect(queueMetrics.buttonRect.right).toBeLessThanOrEqual(width + 1);
+          expect(basketMetrics.buttonRect.width).toBeGreaterThanOrEqual(44);
+          expect(basketMetrics.buttonRect.height).toBeGreaterThanOrEqual(44);
+          expect(basketMetrics.buttonRect.right).toBeLessThanOrEqual(width + 1);
+        }
+
+        // 全页 axe-core WCAG 2.1 AA 审计（覆盖 1440×900 桌面侧栏与 390×844 / 320×720 移动顶栏）
+        if (width === 1440 || width === 390 || width === 320) {
+          const wcagAudit = await new AxeBuilder({ page })
+            .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+            .analyze();
+          expect(wcagAudit.violations.map((v) => [v.id, v.nodes.map((n) => n.target)])).toEqual([]);
+
+          const strictAudit = await new AxeBuilder({ page })
+            .withRules(["label-content-name-mismatch", "color-contrast"])
+            .analyze();
+          expect(strictAudit.violations.map((v) => [v.id, v.nodes.map((n) => n.target)])).toEqual([]);
+          expect(strictAudit.passes.some((p) => p.id === "label-content-name-mismatch")).toBe(true);
+        }
+
+        // 打开队列抽屉与选材篮抽屉，验证精确整数统计未截断
+        await queueTrigger.click();
+        const queueDrawer = page.getByRole("dialog", { name: "加工队列" });
+        await expect(queueDrawer).toBeVisible();
+        await expect(queueDrawer.locator(".queue-stats .queue-stat-value")).toHaveText(["2820", "5", "12"]);
+        await expect(queueDrawer.getByText("其中 40 项等待槽位")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(queueDrawer).toHaveCount(0);
+
+        await basketTrigger.click();
+        const basketDrawer = page.getByRole("dialog", { name: "报告选材篮" });
+        await expect(basketDrawer).toBeVisible();
+        await expect(basketDrawer.getByRole("status")).toHaveText("已选 150 / 200 篇");
+        await page.keyboard.press("Escape");
+        await expect(basketDrawer).toHaveCount(0);
+
+        expect(pageErrors).toEqual([]);
+      });
+    }
+  });
+}
+
+for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
+  test(`forced-colors 模式下 99+ 失败红点与按钮边界可见且零几何重叠（${width}×${height}）`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+    await mockQueueFixtures(page, "admin", LARGE_COUNT_OPTIONS);
+
+    await page.goto("/reader");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+
+    const isDesktop = width >= 1200;
+    const queueTrigger = isDesktop
+      ? page.getByTestId("queue-trigger-sidebar")
+      : page.getByTestId("queue-trigger-mobile");
+    const basketTrigger = isDesktop
+      ? page.getByTestId("basket-trigger-sidebar")
+      : page.getByTestId("basket-trigger-mobile");
+
+    await expect(queueTrigger.locator(".queue-trigger-count")).toHaveText("99+");
+    await expect(basketTrigger.locator(".basket-count")).toHaveText("99+");
+
+    const queueMetrics = await assertCompactTriggerGeometry(queueTrigger, {
+      expectLabel: isDesktop,
+      expectFailedDot: true,
+    });
+    const basketMetrics = await assertCompactTriggerGeometry(basketTrigger, {
+      expectLabel: isDesktop,
+      expectFailedDot: false,
+    });
+
+    expect(queueMetrics.borderTopStyle).not.toBe("none");
+    expect(queueMetrics.borderTopWidth).toBeGreaterThanOrEqual(1);
+    expect(basketMetrics.borderTopStyle).not.toBe("none");
+    expect(basketMetrics.borderTopWidth).toBeGreaterThanOrEqual(1);
+
+    const dotMetrics = await queueTrigger.locator(".queue-trigger-failed-dot").evaluate((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        borderTopStyle: style.borderTopStyle,
+        borderTopWidth: parseFloat(style.borderTopWidth),
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+    expect(dotMetrics.borderTopStyle).not.toBe("none");
+    expect(dotMetrics.borderTopWidth).toBeGreaterThanOrEqual(1);
+    expect(dotMetrics.width).toBeGreaterThanOrEqual(6);
+    expect(dotMetrics.height).toBeGreaterThanOrEqual(6);
   });
 }

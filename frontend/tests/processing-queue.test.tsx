@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { User } from "../src/api/accounts";
 import { AppShell } from "../src/components/layout/AppShell";
+import { COMPACT_COUNT_MAX, formatCompactCount } from "../src/components/ui/compactCount";
 import { FeedbackProvider } from "../src/components/ui/Feedback";
 import { ReaderPage } from "../src/features/reader/ReaderPage";
 import { SummaryRetryResult } from "../src/features/reader/SummaryRetryBatch";
@@ -675,4 +676,252 @@ it("选材篮抽屉采用 danger-ghost 清空与分层二次确认条，并将�
   await user.click(confirmButton);
   await waitFor(() => expect(cleared).toBe(true));
   expect(within(drawer).getByRole("status")).toHaveTextContent("已选 0 / 200 篇");
+});
+
+it("formatCompactCount 正确处理空值、非有限数、负数、小数与 99+ 上限", () => {
+  expect(COMPACT_COUNT_MAX).toBe(99);
+  expect(formatCompactCount(null)).toBeNull();
+  expect(formatCompactCount(undefined)).toBeNull();
+  expect(formatCompactCount(Number.NaN)).toBeNull();
+  expect(formatCompactCount(Number.POSITIVE_INFINITY)).toBeNull();
+  expect(formatCompactCount(Number.NEGATIVE_INFINITY)).toBeNull();
+  expect(formatCompactCount(-1)).toBe("0");
+  expect(formatCompactCount(0)).toBe("0");
+  expect(formatCompactCount(1)).toBe("1");
+  expect(formatCompactCount(99)).toBe("99");
+  expect(formatCompactCount(99.9)).toBe("99");
+  expect(formatCompactCount(100)).toBe("99+");
+  expect(formatCompactCount(2825)).toBe("99+");
+});
+
+it("队列与选材篮入口在加载中与多档边界数值下统一展示 99+ 上限并保留精确语义与抽屉精确统计", async () => {
+  const makeBasketItems = (count: number) => Array.from({ length: count }, (_, idx) => ({
+    id: `basket-item-${idx + 1}`,
+    added_at: NOW,
+    article: {
+      id: `019abc99-0000-7000-8000-${String(idx + 1).padStart(12, "0")}`,
+      title: `Basket Article ${idx + 1}`,
+      title_translated: `选材文章 ${idx + 1}`,
+      source_title: "科技日报",
+      published_at: NOW,
+      fetched_at: NOW,
+    },
+  }));
+
+  // 1. 加载中（summary / basket 为 null）：不渲染计数节点且不设置 title
+  const pendingPromise = new Promise<Response>(() => {});
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+    const url = String(input);
+    if (url.endsWith("/version")) return Promise.resolve(Response.json({ version: "dev", commit: "" }));
+    if (url.endsWith("/processing-queue/summary") || url.endsWith("/basket")) return pendingPromise;
+    return Promise.resolve(Response.json([]));
+  }));
+
+  const loadingClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const loadingView = render(
+    <MemoryRouter initialEntries={["/reader"]}>
+      <QueryClientProvider client={loadingClient}>
+        <FeedbackProvider>
+          <AppShell user={ADMIN_USER}>
+            <h1>加载中</h1>
+          </AppShell>
+        </FeedbackProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+
+  for (const id of ["queue-trigger-sidebar", "queue-trigger-mobile"] as const) {
+    const btn = screen.getByTestId(id);
+    expect(btn).toHaveAccessibleName("加工队列");
+    expect(btn).not.toHaveAttribute("title");
+    expect(btn.querySelector(".queue-trigger-count")).toBeNull();
+  }
+  for (const id of ["basket-trigger-sidebar", "basket-trigger-mobile"] as const) {
+    const btn = screen.getByTestId(id);
+    expect(btn).toHaveAccessibleName("报告选材篮");
+    expect(btn).not.toHaveAttribute("title");
+    expect(btn.querySelector(".basket-count")).toBeNull();
+  }
+  loadingView.unmount();
+
+  // 2. 边界值：0、1、99、100、2825（不含/含 failed）、150
+  const cases = [
+    {
+      active: 0,
+      pending: 0,
+      processing: 0,
+      failed: 0,
+      basketCount: 0,
+      queueDisplay: "0",
+      queueAria: "加工队列，0 项活跃",
+      queueTitle: "加工队列，0 项活跃",
+      basketDisplay: "0",
+      basketAria: "报告选材篮 0 篇",
+      basketTitle: "报告选材篮 0 篇",
+    },
+    {
+      active: 1,
+      pending: 1,
+      processing: 0,
+      failed: 0,
+      basketCount: 1,
+      queueDisplay: "1",
+      queueAria: "加工队列，1 项活跃",
+      queueTitle: "加工队列，1 项活跃",
+      basketDisplay: "1",
+      basketAria: "报告选材篮 1 篇",
+      basketTitle: "报告选材篮 1 篇",
+    },
+    {
+      active: 99,
+      pending: 95,
+      processing: 4,
+      failed: 0,
+      basketCount: 99,
+      queueDisplay: "99",
+      queueAria: "加工队列，99 项活跃",
+      queueTitle: "加工队列，99 项活跃",
+      basketDisplay: "99",
+      basketAria: "报告选材篮 99 篇",
+      basketTitle: "报告选材篮 99 篇",
+    },
+    {
+      active: 100,
+      pending: 96,
+      processing: 4,
+      failed: 0,
+      basketCount: 100,
+      queueDisplay: "99+",
+      queueAria: "加工队列 99+，共 100 项活跃",
+      queueTitle: "加工队列，100 项活跃",
+      basketDisplay: "99+",
+      basketAria: "报告选材篮 99+，共 100 篇",
+      basketTitle: "报告选材篮 100 篇",
+    },
+    {
+      active: 2825,
+      pending: 2820,
+      processing: 5,
+      failed: 0,
+      basketCount: 150,
+      queueDisplay: "99+",
+      queueAria: "加工队列 99+，共 2825 项活跃",
+      queueTitle: "加工队列，2825 项活跃",
+      basketDisplay: "99+",
+      basketAria: "报告选材篮 99+，共 150 篇",
+      basketTitle: "报告选材篮 150 篇",
+    },
+    {
+      active: 2825,
+      pending: 2820,
+      processing: 5,
+      failed: 12,
+      basketCount: 150,
+      queueDisplay: "99+",
+      queueAria: "加工队列 99+，共 2825 项活跃，12 项失败",
+      queueTitle: "加工队列，2825 项活跃，12 项失败",
+      basketDisplay: "99+",
+      basketAria: "报告选材篮 99+，共 150 篇",
+      basketTitle: "报告选材篮 150 篇",
+      checkDrawers: true,
+    },
+  ];
+
+  const user = userEvent.setup();
+  for (const scenario of cases) {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = String(input);
+      if (url.endsWith("/version")) return Promise.resolve(Response.json({ version: "dev", commit: "" }));
+      if (url.endsWith("/basket")) {
+        return Promise.resolve(Response.json({ items: makeBasketItems(scenario.basketCount), limit: 200 }));
+      }
+      if (url.endsWith("/processing-queue/summary")) {
+        return Promise.resolve(Response.json(makeSummary({
+          counts: {
+            pending: scenario.pending,
+            waiting_slot: scenario.pending > 0 ? Math.min(scenario.pending, 40) : 0,
+            processing: scenario.processing,
+            failed: scenario.failed,
+            active: scenario.active,
+            by_type: {
+              enrich: {
+                pending: scenario.pending,
+                waiting_slot: scenario.pending > 0 ? Math.min(scenario.pending, 40) : 0,
+                processing: scenario.processing,
+                failed: scenario.failed,
+                active: scenario.active,
+              },
+              translate: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
+              embed: { pending: 0, waiting_slot: 0, processing: 0, failed: 0, active: 0 },
+            },
+          },
+        })));
+      }
+      if (url.includes("/processing-queue/items")) {
+        return Promise.resolve(Response.json({ items: [], total: scenario.active, page: 1, page_size: 20, has_next: false }));
+      }
+      if (url.includes("/processing-queue/batches")) {
+        return Promise.resolve(Response.json({ items: [] }));
+      }
+      return Promise.resolve(Response.json([]));
+    }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <MemoryRouter initialEntries={["/reader"]}>
+        <QueryClientProvider client={client}>
+          <FeedbackProvider>
+            <AppShell user={ADMIN_USER}>
+              <h1>边界测试</h1>
+            </AppShell>
+          </FeedbackProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const queueDesktop = screen.getByTestId("queue-trigger-sidebar");
+    const queueMobile = screen.getByTestId("queue-trigger-mobile");
+    const basketDesktop = screen.getByTestId("basket-trigger-sidebar");
+    const basketMobile = screen.getByTestId("basket-trigger-mobile");
+
+    await waitFor(() => expect(queueDesktop).toHaveAccessibleName(scenario.queueAria));
+    expect(queueDesktop).toHaveAttribute("title", scenario.queueTitle);
+    expect(queueDesktop).toHaveTextContent(`队列${scenario.queueDisplay}`);
+    expect(queueDesktop.querySelector(".queue-trigger-count")).toHaveTextContent(scenario.queueDisplay);
+    expect(Boolean(queueDesktop.querySelector(".queue-trigger-failed-dot"))).toBe(scenario.failed > 0);
+
+    expect(queueMobile).toHaveAccessibleName(scenario.queueAria);
+    expect(queueMobile).toHaveAttribute("title", scenario.queueTitle);
+    expect(queueMobile.querySelector(".queue-trigger-count")).toHaveTextContent(scenario.queueDisplay);
+    expect(Boolean(queueMobile.querySelector(".queue-trigger-failed-dot"))).toBe(scenario.failed > 0);
+
+    await waitFor(() => expect(basketDesktop).toHaveAccessibleName(scenario.basketAria));
+    expect(basketDesktop).toHaveAttribute("title", scenario.basketTitle);
+    expect(basketDesktop).toHaveTextContent(`选材篮${scenario.basketDisplay}`);
+    expect(basketDesktop.querySelector(".basket-count")).toHaveTextContent(scenario.basketDisplay);
+
+    expect(basketMobile).toHaveAccessibleName(scenario.basketAria);
+    expect(basketMobile).toHaveAttribute("title", scenario.basketTitle);
+    expect(basketMobile.querySelector(".basket-count")).toHaveTextContent(scenario.basketDisplay);
+
+    if (scenario.checkDrawers) {
+      await user.click(queueDesktop);
+      const queueDrawer = await screen.findByRole("dialog", { name: "加工队列" });
+      const stats = queueDrawer.querySelector(".queue-stats")!;
+      expect(stats).not.toBeNull();
+      const statValues = Array.from(stats.querySelectorAll(".queue-stat-value")).map((el) => el.textContent?.trim());
+      expect(statValues).toEqual(["2820", "5", "12"]);
+      expect(within(queueDrawer).getByText("其中 40 项等待槽位")).toBeVisible();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "加工队列" })).toBeNull());
+
+      await user.click(basketDesktop);
+      const basketDrawer = await screen.findByRole("dialog", { name: "报告选材篮" });
+      expect(within(basketDrawer).getByRole("status")).toHaveTextContent("已选 150 / 200 篇");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "报告选材篮" })).toBeNull());
+    }
+
+    view.unmount();
+  }
 });

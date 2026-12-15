@@ -7,6 +7,7 @@ import { readerLists } from "../../api/reader";
 import { basketKey, type Basket } from "../../api/reports";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
+import { COMPACT_COUNT_MAX, formatCompactCount } from "../../components/ui/compactCount";
 import { useToast } from "../../components/ui/Feedback";
 import { Drawer } from "../../components/ui/Overlay";
 import { EmptyState, FormError, Skeleton } from "../../components/ui/Surfaces";
@@ -172,14 +173,28 @@ export function BasketContents({ close, compact = false }: { close?: () => void;
 export function BasketTrigger({ mobile = false, onClick }: { mobile?: boolean; onClick: (e: HTMLButtonElement) => void }) {
   const { query, ids } = useBasket();
   const count = query.data ? ids.size : null;
-  const label = count === null ? "报告选材篮" : `报告选材篮 ${count} 篇`;
-  return <Button variant="secondary" size="compact" className={mobile ? "basket-trigger-mobile" : "basket-trigger"}
-    aria-label={label}
-    aria-haspopup="dialog" onClick={(event) => onClick(event.currentTarget)}>
-    <ShoppingBasket aria-hidden="true" />
-    {!mobile && <span className="basket-trigger-label">选材篮</span>}
-    {count !== null && <span className="basket-count number">{count}</span>}
-  </Button>;
+  const displayCount = formatCompactCount(count);
+  const capped = count !== null && Number.isFinite(count) && Math.floor(count) > COMPACT_COUNT_MAX;
+  const exactLabel = count === null ? "报告选材篮" : `报告选材篮 ${count} 篇`;
+  const label = capped && displayCount !== null
+    ? `报告选材篮 ${displayCount}，共 ${count} 篇`
+    : exactLabel;
+  return (
+    <Button
+      variant="secondary"
+      size="compact"
+      className={mobile ? "basket-trigger-mobile" : "basket-trigger"}
+      aria-label={label}
+      title={count !== null ? exactLabel : undefined}
+      aria-haspopup="dialog"
+      data-testid={mobile ? "basket-trigger-mobile" : "basket-trigger-sidebar"}
+      onClick={(event) => onClick(event.currentTarget)}
+    >
+      <ShoppingBasket aria-hidden="true" />
+      {!mobile && <span className="basket-trigger-label">选材篮</span>}
+      {displayCount !== null && <span className="basket-count number">{displayCount}</span>}
+    </Button>
+  );
 }
 
 export function BasketDrawer({ open, onOpenChange, onNavigate, focusOnClose }: {
