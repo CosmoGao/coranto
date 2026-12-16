@@ -4,10 +4,59 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.9.1](https://github.com/CosmoGao/coranto/releases/tag/v0.9.1) - 2026-12-16
+
 ### 修复
 
-- **CLI Runner 只读 `/status` 与推理槽位解耦（零迁移、无新增环境变量）。** 大批量文章摘要或全局推理槽位满载期间，管理页查询原生 CLI 服务状态及点击「编辑」对应服务不再因争抢独占推理槽位误报 `503 CLI_RUNNER_BUSY`；同时保持凭据注销/交接与 `/models` 目录轮转的独占互斥、多引擎配置并发只读安全，以及同目标单飞合并与独立有界探测并发保护。详见 [原生 CLI 架构说明](docs/architecture-cli-providers.md)。
-- **管理页原生 CLI 状态按真实错误语义分级展示与交互加固。** 「LLM Provider 配置」不再将全部 `/cli-auth/status` 异常统报为「Runner 未连接」，而是准确区分 `Runner 未连接`、`Runner 正忙`、`检测超时` 与 `检测失败` 并附紧凑辅助说明；失败或离线态一律屏蔽过期缓存并禁用「网页连接登录」「注销凭据」，「重新检测」补齐加载防连点反馈，同时收口 `ProviderEditor` 与 `CLIRuntimeCard` 对 `CLI_RUNNER_TIMEOUT` 与真正离线的区分。本项修复维持 Alembic `0021_processing_queue_cancel_states`，无数据库迁移、无新增环境变量。
+- 批量生成摘要时，即使所有推理槽位都在使用，管理员也能查看原生 CLI 的登录状态、打开已有服务的编辑表单。只读 `/status`（含 `staged=true`）不占用推理槽位。同一目标的并发请求合并为一次探测，探测另设并发上限。凭据注销、交接和模型目录刷新仍与探测互斥。独占操作进行中或探测等待超时时，接口仍可能返回 `503 CLI_RUNNER_BUSY`。Codex 配置和凭据拒收标记采用原子替换，避免并发读取不完整的文件。[Runner 修复 #82](https://github.com/CosmoGao/coranto/pull/82) · [并发与凭据保护](https://github.com/CosmoGao/coranto/blob/v0.9.1/docs/architecture-cli-providers.md)
+- 「LLM Provider 配置」分别显示「Runner 未连接」「Runner 正忙」「检测超时」和「检测失败」。检测出错后，页面隐藏旧版本号，禁用「网页连接登录」和「注销凭据」。「重新检测」期间显示进度并防止重复提交。服务编辑器和运行环境卡片也会区分超时与断连。[管理页修复 #84](https://github.com/CosmoGao/coranto/pull/84)
+
+### 测试与文档
+
+- Playwright 检查配额时区弹层时启用减少动画模式，避免淡入过程影响对比度检测。向量服务测试会等到下拉框关闭、焦点返回后再触发模型查询。仅在 CI 中允许失败用例重试一次，本地默认不重试。[时区测试 #85](https://github.com/CosmoGao/coranto/pull/85) · [焦点修复与重试 #86](https://github.com/CosmoGao/coranto/pull/86)
+- 归档 [v0.9.0 的时区说明与固定镜像 #83](https://github.com/CosmoGao/coranto/pull/83)。[查看全部变更](https://github.com/CosmoGao/coranto/compare/v0.9.0...v0.9.1)
+
+### 安装与从 v0.9.0 升级
+
+**无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无后端 API 与环境变量变更。**
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.9.1/README.md#快速启动ghcr-预构建镜像)分别生成应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.9.1`。使用原生 CLI 时配置 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. 记录当前应用、PostgreSQL 和 Redis 的镜像及配置。暂停入口，排空任务，停止写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.9.1/README.md#升级前备份与回退)在同一停写窗口加密保存配置与密钥、PostgreSQL 逻辑备份以及 PostgreSQL 和 Redis 冷卷。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。验证备份可恢复后再切换。
+2. 保留原项目、网络、持久卷、`CORANTO_SECRET_KEY` 及仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.9.1`。
+3. 运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。使用 Portainer 时更新并重新部署原 Stack。
+4. 确认服务健康，`/api/v1/healthz` 和 `/api/v1/readyz` 均返回 HTTP 200，`/api/v1/version` 返回 `v0.9.1 / d95840d`。用 `docker compose exec backend alembic current` 核对数据库版本。启用 CLI 时，在批量摘要期间检查登录状态、打开编辑表单并核实重试反馈。模型目录繁忙时可稍后重试或手填模型 ID。
+
+### 回退至 v0.9.0
+
+暂停入口，排空任务，停止新版应用及已启用的 Runner。核对新增写入，保留密钥和所有卷，将上述服务一并切回 [v0.9.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0)和原配置后重建，**无需降级数据库**。确认服务健康、版本为 `v0.9.0 / 0ae4930`、数据库仍为 `0021_processing_queue_cancel_states` 后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.9.1`](https://github.com/CosmoGao/coranto/tree/v0.9.1) 指向 [`d95840da6ceaafd6ff5bad431509ad477467bacf`](https://github.com/CosmoGao/coranto/commit/d95840da6ceaafd6ff5bad431509ad477467bacf)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49850103210) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49853635886) 均通过七项检查及 `publish`。
+
+发布前复测了 Runner 的 84 项测试和管理页的 12 项 CLI 服务测试。发布后在 linux/amd64 Web 镜像上使用模拟 API 运行 Playwright，三档视口与浅深双主题共 6 项状态与重试测试全部通过。
+
+每张镜像的 `v0.9.1`、`0.9` 和 `latest` 在发布时指向同一多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.9.1@sha256:403e89093beebbaa690f5ef3d30d0e2fa1e5c71d2adb2fe36d381910d016d7ea`
+- `ghcr.io/cosmogao/coranto-web:v0.9.1@sha256:d06921681f0efb3858bd8619eaf6232671c8f99ad8badbb63ec7773137367b5f`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.9.1@sha256:c3508b2fcf942493355c9f329197216cb1562ca4233b15a0ca28f112553fa7f3`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.9.1@sha256:998d9fd90a7a9dcc66eb4fd88502c06015b2eba8680627efd4e7d973d6081c94`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:1a3075aa3a668e20f1b038484bd784a658332401d82b4459c411f6a91522cb08` | `sha256:b31cd06ebd95b493a51c5e930e67a5fe6a641061b4dd137d1a434039e530fee1` |
+| web | `sha256:f47a622d7c7ce6918f906ae759442dea17d17ffd1acb3640117628ba5ea9e117` | `sha256:e55018b1c14fcdb866fefc7c65990b60436320d75df7711f485c4f8c76166f7f` |
+| sandbox | `sha256:cea7ae1dc5d81fe6beb4a0a0be22606cf4c589e34a62d05a259578a2c4206c03` | `sha256:14cc9e1294099e70822468b8997de2a7e632524915994f97c1d51cdc6f865b30` |
+| cli-runner | `sha256:bee66ae74b6df9bee3a80052214a8108b92e33358673eb80682a618b4a065f93` | `sha256:8c3c409081c2206c5f75364c5ed199b81e82bd16093e476378aa647aeb352c9f` |
+
+八份平台配置的 OCI 来源、版本、完整提交号和许可证均与本仓库、`v0.9.1`、上述提交和 `Apache-2.0` 一致。四张镜像均已在空 Docker 配置下按索引摘要匿名拉取（linux/amd64）。两种架构的 Web 应用文件均与标签源码构建结果一致。
+
+</details>
 
 ## [v0.9.0](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0) - 2026-12-16
 
