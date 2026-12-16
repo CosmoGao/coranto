@@ -16,6 +16,8 @@ const SHARED_QUOTA: SharedQuotaView = {
   mode: "limited",
   daily_token_quota: 2_000_000,
   used_today: 12_450,
+  usage_date: "2026-12-16",
+  timezone: "Asia/Shanghai",
   usage_date_utc: "2026-12-15",
   source: "environment",
   env_default_mode: "limited",
@@ -34,7 +36,12 @@ async function saveShot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled" });
 }
 
-async function mockRoutes(page: Page) {
+async function mockRoutes(
+  page: Page,
+  options: { instanceTimeZone?: string; usageDate?: string } = {},
+) {
+  const instanceTimeZone = options.instanceTimeZone ?? "Asia/Shanghai";
+  const usageDate = options.usageDate ?? "2026-12-16";
   const usageUrls: string[] = [];
   const articleUrls: string[] = [];
 
@@ -53,7 +60,20 @@ async function mockRoutes(page: Page) {
     if (apiPath === "/admin/users") {
       return json({ items: [FIXTURE_USER], total: 1, page: 1, page_size: 100, has_next: false });
     }
-    if (apiPath === "/admin/shared-quota") return json(SHARED_QUOTA);
+    if (apiPath === "/admin/quota-timezone") {
+      return json({
+        timezone: instanceTimeZone,
+        usage_date: usageDate,
+        utc_offset: instanceTimeZone === "UTC" ? "+00:00" : "+08:00",
+        source: "environment",
+        env_default_timezone: "Asia/Shanghai",
+        updated_at: null,
+        updated_by: null,
+      });
+    }
+    if (apiPath === "/admin/shared-quota") {
+      return json({ ...SHARED_QUOTA, timezone: instanceTimeZone, usage_date: usageDate });
+    }
     if (apiPath === "/admin/llm-usage") {
       usageUrls.push(url.pathname + url.search);
       return json({
@@ -67,7 +87,7 @@ async function mockRoutes(page: Page) {
         },
         groups: [
           {
-            day: "2026-12-15",
+            day: usageDate,
             billed_scope: "user",
             user_id: FIXTURE_USER.id,
             task_type: "enrich",
@@ -96,6 +116,8 @@ async function mockRoutes(page: Page) {
             created_at: TIME,
           },
         ],
+        timezone: instanceTimeZone,
+        usage_date: usageDate,
         total: 1,
         page: 1,
         page_size: 20,
@@ -277,10 +299,10 @@ test("1. zh-CN 与 en-US 双 locale 下全站 4 处日期框清零原生 date �
       await page.goto("/admin?tab=llm-usage");
       await expect(page.getByRole("heading", { level: 2, name: "Token 用量审计" })).toBeVisible();
       await expect(page.locator('input[type="date"]')).toHaveCount(0);
-      await expect(page.getByLabel("开始日期（UTC）")).toHaveAttribute("type", "text");
-      await expect(page.getByLabel("开始日期（UTC）")).toHaveAttribute("placeholder", "YYYY-MM-DD");
-      await expect(page.getByLabel("结束日期（UTC）")).toHaveAttribute("type", "text");
-      await expect(page.getByLabel("结束日期（UTC）")).toHaveAttribute("placeholder", "YYYY-MM-DD");
+      await expect(page.getByLabel("开始日期")).toHaveAttribute("type", "text");
+      await expect(page.getByLabel("开始日期")).toHaveAttribute("placeholder", "YYYY-MM-DD");
+      await expect(page.getByLabel("结束日期")).toHaveAttribute("type", "text");
+      await expect(page.getByLabel("结束日期")).toHaveAttribute("placeholder", "YYYY-MM-DD");
 
       // 报告选材自定义日期
       await openReportsCustomDate(page);
@@ -295,7 +317,7 @@ test("1. zh-CN 与 en-US 双 locale 下全站 4 处日期框清零原生 date �
   }
 });
 
-test("2. Asia/Shanghai 跨日时钟下区分 UTC 今日（2026-12-15）与本地今日（2026-12-16）", async ({ browser }) => {
+test("2. Asia/Shanghai 跨日时钟下区分实例时区今日（UTC 2026-12-15）与本地今日（2026-12-16）", async ({ browser }) => {
   const context = await browser.newContext({
     locale: "zh-CN",
     timezoneId: "Asia/Shanghai",
@@ -304,18 +326,19 @@ test("2. Asia/Shanghai 跨日时钟下区分 UTC 今日（2026-12-15）与本地
   try {
     const page = await context.newPage();
     await page.clock.install({ time: new Date(FIXED_CROSS_DAY_UTC) });
-    await mockRoutes(page);
+    await mockRoutes(page, { instanceTimeZone: "UTC", usageDate: "2026-12-15" });
 
-    // LLMUsage: todayMode="utc" -> 2026-12-15
+    // LLMUsage: todayTimeZone="UTC" -> 2026-12-15
     await page.goto("/admin?tab=llm-usage");
     await expect(page.getByRole("heading", { level: 2, name: "Token 用量审计" })).toBeVisible();
-    await page.getByRole("button", { name: "选择开始日期（UTC）" }).click();
-    const utcDialog = page.getByRole("dialog", { name: "选择开始日期（UTC）" });
-    await expect(utcDialog).toBeVisible();
-    await expect(utcDialog.locator('button[data-today="true"]')).toHaveAttribute("data-iso", "2026-12-15");
-    await expect(utcDialog.locator('button[data-iso="2026-12-15"]')).toBeFocused();
-    await utcDialog.getByRole("button", { name: "今天（UTC）", exact: true }).click();
-    await expect(page.getByLabel("开始日期（UTC）")).toHaveValue("2026-12-15");
+    await expect(page.getByText("按实例时区（UTC）查看模型用量与配额拦截，与日配额切日口径一致。")).toBeVisible();
+    await page.getByRole("button", { name: "选择开始日期" }).click();
+    const zonedDialog = page.getByRole("dialog", { name: "选择开始日期" });
+    await expect(zonedDialog).toBeVisible();
+    await expect(zonedDialog.locator('button[data-today="true"]')).toHaveAttribute("data-iso", "2026-12-15");
+    await expect(zonedDialog.locator('button[data-iso="2026-12-15"]')).toBeFocused();
+    await zonedDialog.getByRole("button", { name: "今天", exact: true }).click();
+    await expect(page.getByLabel("开始日期")).toHaveValue("2026-12-15");
 
     // ArticleSelection: todayMode="local" (Asia/Shanghai) -> 2026-12-16
     await openReportsCustomDate(page);
@@ -340,9 +363,9 @@ test("3. 键盘导航、回焦、一键清除与两处页面非法日期/逆序�
   await expect.poll(() => usageUrls.length).toBeGreaterThanOrEqual(1);
   const initialUsageCalls = usageUrls.length;
 
-  const startInput = page.getByLabel("开始日期（UTC）");
-  const endInput = page.getByLabel("结束日期（UTC）");
-  const startTrigger = page.getByRole("button", { name: "选择开始日期（UTC）" });
+  const startInput = page.getByLabel("开始日期");
+  const endInput = page.getByLabel("结束日期");
+  const startTrigger = page.getByRole("button", { name: "选择开始日期" });
 
   // 非法日期清单在失焦与提交时阻断请求、保留输入并聚焦首个错误字段
   for (const invalid of ["2026-02-30", "2026-13-01", "0000-01-01", "10000-01-01", "not-a-date"]) {
@@ -358,7 +381,7 @@ test("3. 键盘导航、回焦、一键清除与两处页面非法日期/逆序�
 
   // 非法草稿打开日历可直接一键清除
   await startTrigger.click();
-  const clearDialog = page.getByRole("dialog", { name: "选择开始日期（UTC）" });
+  const clearDialog = page.getByRole("dialog", { name: "选择开始日期" });
   await clearDialog.getByRole("button", { name: "清除", exact: true }).click();
   await expect(startInput).toHaveValue("");
   await expect(page.getByText("请输入有效日期，格式为 YYYY-MM-DD。")).toHaveCount(0);
@@ -366,13 +389,13 @@ test("3. 键盘导航、回焦、一键清除与两处页面非法日期/逆序�
   // 键盘完整操作：ArrowDown 打开 -> 方向键 / Home / End / PageDown / Shift+PageDown -> Escape 回焦 -> Space 确认
   await startTrigger.focus();
   await page.keyboard.press("ArrowDown");
-  const kbDialog = page.getByRole("dialog", { name: "选择开始日期（UTC）" });
+  const kbDialog = page.getByRole("dialog", { name: "选择开始日期" });
   await expect(kbDialog).toBeVisible();
-  await expect(kbDialog.locator('button[data-iso="2026-12-15"]')).toBeFocused();
-  await page.keyboard.press("ArrowRight");
   await expect(kbDialog.locator('button[data-iso="2026-12-16"]')).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(kbDialog.locator('button[data-iso="2026-12-17"]')).toBeFocused();
   await page.keyboard.press("ArrowUp");
-  await expect(kbDialog.locator('button[data-iso="2026-12-09"]')).toBeFocused();
+  await expect(kbDialog.locator('button[data-iso="2026-12-10"]')).toBeFocused();
   await page.keyboard.press("Home");
   await expect(kbDialog.locator('button[data-iso="2026-12-07"]')).toBeFocused();
   await page.keyboard.press("End");
@@ -400,10 +423,10 @@ test("3. 键盘导航、回焦、一键清除与两处页面非法日期/逆序�
   await page.keyboard.press("Enter");
   await expect(kbDialog).toBeVisible();
   await page.keyboard.press("ArrowLeft");
-  await expect(kbDialog.locator('button[data-iso="2026-12-14"]')).toBeFocused();
+  await expect(kbDialog.locator('button[data-iso="2026-12-15"]')).toBeFocused();
   await page.keyboard.press("Space");
   await expect(kbDialog).toHaveCount(0);
-  await expect(startInput).toHaveValue("2026-12-14");
+  await expect(startInput).toHaveValue("2026-12-15");
   await expect(startTrigger).toBeFocused();
 
   // 区间逆序：统一报错文案并聚焦结束日期
@@ -415,10 +438,10 @@ test("3. 键盘导航、回焦、一键清除与两处页面非法日期/逆序�
   expect(usageUrls.length).toBe(initialUsageCalls);
 
   // 合法查询提交，验证 date_from / date_to 契约
-  await endInput.fill("2026-12-15");
+  await endInput.fill("2026-12-16");
   await page.getByRole("button", { name: "应用", exact: true }).click();
   await expect.poll(() =>
-    usageUrls.some((entry) => entry.includes("date_from=2026-12-14") && entry.includes("date_to=2026-12-15")),
+    usageUrls.some((entry) => entry.includes("date_from=2026-12-15") && entry.includes("date_to=2026-12-16")),
   ).toBe(true);
 
   // 报告选材同样验证非法日期、起止逆序与合法提交契约
@@ -472,7 +495,7 @@ test("4. 浅/深双主题、多视口（1440/1024/390/320）与 WCAG 2.1 AA 全�
         await saveShot(page, info, `date-input-llm-usage-empty-${theme}-1440`);
       }
 
-      await page.getByRole("button", { name: "选择开始日期（UTC）" }).click();
+      await page.getByRole("button", { name: "选择开始日期" }).click();
       await assertPopoverGeometry(page, width, height, `llm-usage-${width}-${theme}-open`);
       if (theme === "dark") await assertNoDarkLeak(page, `llm-usage-${width}-dark-open`);
       if (width === 1440 || width === 390 || width === 320) {
@@ -530,7 +553,7 @@ test("5. 200% 缩放（640×450, dpr=2）× 浅深双主题零挤压零溢出", 
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(page.getByRole("heading", { level: 2, name: "Token 用量审计" })).toBeVisible();
       await assertNoOverflowAndInputsFit(page, `zoom200-llm-usage-${theme}`);
-      await page.getByRole("button", { name: "选择开始日期（UTC）" }).click();
+      await page.getByRole("button", { name: "选择开始日期" }).click();
       await assertPopoverGeometry(page, 640, 450, `zoom200-llm-usage-open-${theme}`);
       await saveShot(page, info, `date-input-zoom200-llm-usage-${theme}`);
       await page.keyboard.press("Escape");
@@ -554,8 +577,8 @@ test("6. prefers-reduced-motion 与 forced-colors 模式样式门禁", async ({ 
   await page.goto("/admin?tab=llm-usage");
   await expect(page.getByRole("heading", { level: 2, name: "Token 用量审计" })).toBeVisible();
 
-  await page.getByLabel("开始日期（UTC）").fill("2026-12-10");
-  await page.getByRole("button", { name: "选择开始日期（UTC）" }).click();
+  await page.getByLabel("开始日期").fill("2026-12-10");
+  await page.getByRole("button", { name: "选择开始日期" }).click();
   const popover = page.locator(".date-picker-popover");
   await expect(popover).toBeVisible();
 

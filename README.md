@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 分别为轻量和推理模型选择默认、关闭或开启思考。开启后可选低、中、高三档。实际效果取决于模型和端点支持的参数，小米 MiMo 接口使用思考开关。上游拒绝思考参数时，Coranto 会去掉这些参数重试。由 `v0.2.0` 升级时，后端自动执行 `0014_llm_provider_thinking_config`，已有模型服务继续使用服务商的默认思考设置。 [小米 MiMo 思考模式](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
 
-按需创建成员和调整日 Token 配额。日配额按 UTC 日计算，个人日上限设为 `0` 时不限，共享日上限设为 `0` 时会拦截共享加工。使用网页搜索源前，在系统管理配置一个搜索 Provider。
+按需创建成员和调整日 Token 配额。个人日配额、共享加工日配额、原生 CLI 每日调用上限与「Token 用量审计」统一按实例「配额与审计时区」的自然日结算（优先级：管理页自定义 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > 默认 `Asia/Shanghai`，无需重启即时生效）；个人日上限设为 `0` 时不限，共享日上限设为 `0` 时会拦截共享加工。从 `v0.8.2` 及更早版本升级无需数据库迁移或修改环境变量，切日口径将自动由 UTC 平滑切为实例默认时区（通常为 `Asia/Shanghai`），且不改动任何历史用量记录；如需维持 UTC 结算，可在「系统管理 → 用户与日配额 → 配额与审计时区」一键切回 `UTC` 或配置 `CORANTO_QUOTA_TIMEZONE=UTC`。使用网页搜索源前，在系统管理配置一个搜索 Provider。
 
 从 v0.5.0 起，向量服务拥有独立的全局默认项。在同一页下方的「向量模型服务（可选）」新建服务，选择 OpenRouter 等预设，填写凭据并获取模型列表，或手填模型 ID。保存后用「测试连接」确认 `/embeddings` 返回 1536 维向量，再设为全局默认。向量服务与对话服务分别管理，向量调用计入 Token 用量和日配额。未配置时采集、摘要、翻译、报告和关键词搜索仍可使用。配置后后台分批补算已跳过的文章，无需默认对话服务。
 
@@ -164,7 +164,7 @@ v0.8.2 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Gr
 | `CORANTO_CLI_RUNNER_MAX_CONCURRENCY` | 原生 CLI Runner 全局并发上限，默认 `2`，须为正整数（留空或非法值回退为 `2`）。管理页「原生 CLI 运行环境」会展示当前生效值；调高并发时须结合 `docker-compose.yml` 中 `cli-runner` 默认的 `mem_limit: 2048m`、`pids_limit: 512` 与 `cpus: 2.0` 评估容器内存与进程上限，避免并发拉起多个 CLI 子进程触及容器限额。 |
 | `CORANTO_CLI_RUNNER_TIMEOUT_SECONDS`、`CORANTO_CLI_RUNNER_DEFAULT_TIMEOUT_SECONDS` | 后端与 Runner 侧原生 CLI 单次调用默认超时，均为 `180` 秒（可配置范围 `30–600` 秒）。 |
 | `CORANTO_WORKER_MAX_JOBS`、`CORANTO_BASKET_LIMIT` | Worker 最大并发任务数和每用户选材篮上限，默认 `16`、`200`。启用原生 CLI 时无需调低 `CORANTO_WORKER_MAX_JOBS`：Worker 会按 Runner 全局上限通过 Redis 槽位非阻塞排队消化 CLI 任务，保留剩余并发处理抓取、向量化与推送等非 CLI 任务。 |
-| `CORANTO_ENV`、`TZ` | 默认 `production` 和 `Asia/Shanghai`。日 Token 配额仍按 UTC 日计算。 |
+| `CORANTO_ENV`、`TZ`、`CORANTO_QUOTA_TIMEZONE` | `CORANTO_ENV` 默认 `production`，`TZ` 默认 `Asia/Shanghai`，`CORANTO_QUOTA_TIMEZONE` 默认留空。配额切日与 Token 用量审计统一按实例「配额与审计时区」计算，优先级为「管理页数据库配置 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > `Asia/Shanghai`」，仅接受标准 IANA 时区名（如 `Asia/Shanghai`、`UTC`、`America/New_York`）；环境变量填非法值会在启动阶段报错拒绝。 |
 
 ## Zoraxy / Nginx HTTPS 反向代理
 

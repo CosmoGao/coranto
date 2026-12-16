@@ -165,7 +165,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
-          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts shared-quota.browser.spec.ts processing-queue.browser.spec.ts date-input.browser.spec.ts editorial-phase1.browser.spec.ts editorial-phase2.browser.spec.ts
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts shared-quota.browser.spec.ts quota-timezone.browser.spec.ts processing-queue.browser.spec.ts date-input.browser.spec.ts editorial-phase1.browser.spec.ts editorial-phase2.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest
@@ -291,10 +291,13 @@ jobs:
           ' "$commit"
           docker run --rm coranto-backend python -c '
           import sys
+          from zoneinfo import ZoneInfo
           from app.core.buildinfo import BUILD_INFO_PATH, BuildInfo, get_build_info
 
           assert get_build_info() == BuildInfo("ci", sys.argv[1])
           assert BUILD_INFO_PATH.stat().st_mode & 0o777 == 0o444
+          for tz_name in ("Asia/Shanghai", "UTC", "America/New_York", "Europe/London"):
+              assert ZoneInfo(tz_name).key == tz_name
           ' "${commit:0:7}"
           docker run --rm coranto-web nginx -t
           docker run --rm coranto-web sh -ec '

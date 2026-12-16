@@ -304,6 +304,8 @@ describe("LLMUsage 日期输入集成与校验", () => {
           summary: { total_tokens: 100, prompt_tokens: 60, completion_tokens: 40, calls: 1, errors: 0, quota_blocked: 0 },
           groups: [],
           items: [],
+          timezone: "Asia/Shanghai",
+          usage_date: "2026-12-16",
           total: 0,
           page: 1,
           page_size: 20,
@@ -317,8 +319,8 @@ describe("LLMUsage 日期输入集成与校验", () => {
     await waitFor(() => expect(usageRequests).toHaveLength(1));
 
     expect(container.querySelector('input[type="date"]')).toBeNull();
-    const startInput = screen.getByLabelText("开始日期（UTC）");
-    const endInput = screen.getByLabelText("结束日期（UTC）");
+    const startInput = screen.getByLabelText("开始日期");
+    const endInput = screen.getByLabelText("结束日期");
     expect(startInput).toHaveAttribute("placeholder", "YYYY-MM-DD");
     expect(endInput).toHaveAttribute("placeholder", "YYYY-MM-DD");
 

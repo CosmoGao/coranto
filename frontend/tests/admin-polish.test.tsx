@@ -32,11 +32,24 @@ function assertNoHeadingLevelSkips(container: HTMLElement) {
 function mockAdminFetch(options: { empty?: boolean } = {}) {
   vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
     const url = String(input);
+    if (url.includes("/admin/quota-timezone")) {
+      return Promise.resolve(Response.json({
+        timezone: "Asia/Shanghai",
+        usage_date: "2026-12-16",
+        utc_offset: "+08:00",
+        source: "environment",
+        env_default_timezone: "Asia/Shanghai",
+        updated_at: null,
+        updated_by: null,
+      }));
+    }
     if (url.includes("/admin/shared-quota")) {
       return Promise.resolve(Response.json({
         mode: "limited",
         daily_token_quota: 2_000_000,
         used_today: 12_450,
+        usage_date: "2026-12-16",
+        timezone: "Asia/Shanghai",
         usage_date_utc: "2026-12-15",
         source: "environment",
         env_default_mode: "limited",
@@ -132,6 +145,8 @@ function mockAdminFetch(options: { empty?: boolean } = {}) {
         summary: { total_tokens: 120, prompt_tokens: 80, completion_tokens: 40, calls: 2, errors: 0, quota_blocked: 0 },
         groups: [],
         items: [],
+        timezone: "Asia/Shanghai",
+        usage_date: "2026-12-16",
         total: 0,
         page: 1,
         page_size: 20,
@@ -213,6 +228,7 @@ describe("系统管理台与标签管理二期收口", () => {
     // Tab 1: 用户与日配额
     expect(await screen.findByRole("heading", { level: 2, name: "用户与日配额" })).toBeVisible();
     expect(await screen.findByRole("heading", { level: 3, name: "共享加工日配额" })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 3, name: "配额与审计时区" })).toBeVisible();
     assertNoHeadingLevelSkips(container);
 
     // 方向键 automatic 激活：ArrowRight 直接切换至 Search Provider 并同步 URL

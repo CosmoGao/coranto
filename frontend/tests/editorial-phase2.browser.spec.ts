@@ -361,6 +361,8 @@ const LLM_USAGE_PAGE: UsagePage = {
   page: 1,
   page_size: 20,
   has_next: false,
+  timezone: "Asia/Shanghai",
+  usage_date: "2026-12-16",
   summary: {
     prompt_tokens: 6_620,
     completion_tokens: 1_480,
@@ -1410,11 +1412,24 @@ async function setupPhase2Mocks(page: Page, options: MockOptions = {}): Promise<
     if (apiPath === "/api-keys") return json(API_KEYS);
     if (apiPath === "/auth/oauth/identities") return json(EXTERNAL_IDENTITIES);
 
+    if (apiPath === "/admin/quota-timezone") {
+      return json({
+        timezone: "Asia/Shanghai",
+        usage_date: "2026-12-16",
+        utc_offset: "+08:00",
+        source: "environment",
+        env_default_timezone: "Asia/Shanghai",
+        updated_at: null,
+        updated_by: null,
+      });
+    }
     if (apiPath === "/admin/shared-quota") {
       return json({
         mode: "limited",
         daily_token_quota: 2_000_000,
         used_today: 12_450,
+        usage_date: "2026-12-16",
+        timezone: "Asia/Shanghai",
         usage_date_utc: "2026-12-15",
         source: "environment",
         env_default_mode: "limited",

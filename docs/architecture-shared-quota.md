@@ -1,6 +1,6 @@
 # 共享加工日配额动态配置
 
-管理员可在系统管理「用户与日配额」（`/admin`）顶部的「共享加工日配额」卡片查看今日 UTC 共享加工用量并动态调整日限额，也可在「Token 用量审计」（`/admin?tab=llm-usage`）筛选 `计费归属 = 共享加工` 时查看只读状态并一键跳转回配额卡片。
+管理员可在系统管理「用户与日配额」（`/admin`）顶部的「共享加工日配额」卡片查看当前实例时区当日共享加工用量并动态调整日限额，也可在「Token 用量审计」（`/admin?tab=llm-usage`）筛选 `计费归属 = 共享加工` 时查看只读状态并一键跳转回配额卡片。配额与审计切日时区由同页的「配额与审计时区」统一控制，详见 [实例级配额与审计时区架构说明](architecture-quota-timezone.md)。
 
 ## 零迁移持久化（维持 `0021_processing_queue_cancel_states`）
 
@@ -23,7 +23,7 @@
 ## 多进程免重启实时生效与并发闭环
 
 - `backend/app/services/ai/quota.py` 不在进程内缓存共享日配额：`Quota._budget()` 每次针对 `charge.user_id is None`（`billed_scope == "system_shared"`）实时读取数据库 `shared_daily_token_quota`，因此 `backend` 与 `worker` 多进程（含自动摘要、向量化、阅读器/加工队列重试、定时任务与 MCP 调用点）无需重启即可立即按最新策略执行。
-- 当日 UTC 用量统一经 `quota.py` 内的 `shared_usage_today` / `shared_usage_snapshot` 计算（UTC 00:00 / 北京时间 08:00 重置），计费范围仅覆盖 `billed_scope == "system_shared"`，个人手动触发、全文翻译、报告生成及私有源加工仍计入个人日配额。
+- 当日共享加工用量统一经 `quota.py` 内的 `shared_usage_today` / `shared_usage_snapshot` 按当前生效实例配额时区（默认 `Asia/Shanghai`，每日 00:00 按 DST 安全自然日边界重置，详见 [实例级配额与审计时区架构说明](architecture-quota-timezone.md)）计算，计费范围仅覆盖 `billed_scope == "system_shared"`，个人手动触发、全文翻译、报告生成及私有源加工仍计入个人日配额。API 主字段返回 `usage_date` 与 `timezone`，并短期向后兼容保留已废弃的 `usage_date_utc`（真实 UTC 自然日）。
 - **不限模式**：`Quota._budget()` 返回 `(None, 0)`，`reserve()` 跳过 `LLMQuotaReservation` 写入与旧预留阻塞；`finish()` 仍照常写入 `LLMUsageLog` 供用量审计统计；原生 CLI 服务的 `daily_call_limit` 计数与 `running` 预登记继续生效。
 - **调低或暂停**：不修改历史 `LLMUsageLog`，仅拦截后续新的 `check()` / `reserve()`；已持有 `reservation` 的在途任务正常完成 `finish()` 或 `release()` 并清理 `LLMQuotaReservation`，不会泄露预留。
 - **429 文案区分**：拦截均维持 HTTP `429`、`code = "QUOTA_EXCEEDED"` 与 `details = {"daily_quota": limit, "used_today": used}`；当共享限额为 `0`（暂停）时返回「共享加工已暂停（当前共享日限额为 0），请联系管理员调整后再试。」，当 `limit > 0` 且已耗尽时保持「今日共享加工 Token 预算已用尽。」。从暂停或已用尽调高/切为不限后，新共享任务及失败重试立即可执行。

@@ -41,6 +41,8 @@ async def app():
             coranto_allowed_origins=(
                 f"{ORIGIN},https://coranto.example.com:443,https://coranto.example.com:5443"
             ),
+            coranto_quota_timezone="",
+            tz="",
         )
         process = await asyncio.create_subprocess_exec(
             sys.executable,

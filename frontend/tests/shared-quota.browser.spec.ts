@@ -1,16 +1,28 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import type { SharedQuotaView } from "../src/api/ai";
+import type { QuotaTimezoneView, SharedQuotaView } from "../src/api/ai";
 import { FIXTURE_USER, TIME } from "./fixtures/drift";
 
 const INITIAL_QUOTA: SharedQuotaView = {
   mode: "limited",
   daily_token_quota: 2_000_000,
   used_today: 12_450,
+  usage_date: "2026-12-16",
+  timezone: "Asia/Shanghai",
   usage_date_utc: "2026-12-15",
   source: "environment",
   env_default_mode: "limited",
   env_default_quota: 2_000_000,
+  updated_at: null,
+  updated_by: null,
+};
+
+const INITIAL_TIMEZONE: QuotaTimezoneView = {
+  timezone: "Asia/Shanghai",
+  usage_date: "2026-12-16",
+  utc_offset: "+08:00",
+  source: "environment",
+  env_default_timezone: "Asia/Shanghai",
   updated_at: null,
   updated_by: null,
 };
@@ -47,6 +59,9 @@ async function setup(page: Page, options: { initial?: SharedQuotaView; role?: "a
     if (path === "/admin/users") {
       return json({ items: [FIXTURE_USER], total: 1, page: 1, page_size: 20, has_next: false });
     }
+    if (path === "/admin/quota-timezone") {
+      return json(INITIAL_TIMEZONE);
+    }
     if (path === "/admin/llm-usage") {
       return json({
         summary: {
@@ -59,6 +74,8 @@ async function setup(page: Page, options: { initial?: SharedQuotaView; role?: "a
         },
         groups: [],
         items: [],
+        timezone: quota.timezone,
+        usage_date: quota.usage_date,
         total: 0,
         page: 1,
         page_size: 20,

@@ -576,6 +576,8 @@ async def test_ingest_once_translate_on_demand_and_shared_cache(
             "quota_blocked": 0,
         }
         assert summary.json()["groups"][0]["billed_scope"] == "user"
+        assert summary.json()["timezone"] == "Asia/Shanghai"
+        assert summary.json()["usage_date"] == summary.json()["groups"][0]["day"]
         assert (await member.get(USAGE)).status_code == 403
 
 
