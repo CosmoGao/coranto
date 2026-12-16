@@ -155,6 +155,7 @@ for (const [width, height, length] of [[390, 844, 48], [320, 720, 128], [320, 21
 }
 
 test("向量服务可单独发现模型、手填、启停、测试、改址和删除", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await setup(page, { empty: true });
   await expect(page.getByText("尚未配置向量服务")).toBeVisible();
   const add = page.getByRole("button", { name: "新建向量模型服务" });
@@ -164,10 +165,17 @@ test("向量服务可单独发现模型、手填、启停、测试、改址和�
   for (const name of ["OpenAI", "OpenRouter"]) {
     await presets.press("Enter");
     await page.getByRole("option", { name, exact: true }).press("Enter");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await expect(presets).toBeFocused();
     await expect(drawer.getByRole("textbox", { name: "名称" })).toHaveValue(name);
   }
   await drawer.getByLabel("API Key", { exact: true }).fill("fixture-only");
-  await drawer.getByRole("button", { name: "获取模型列表" }).press("Enter");
+  const fetchModels = drawer.getByRole("button", { name: "获取模型列表" });
+  await expect(fetchModels).toBeEnabled();
+  await fetchModels.focus();
+  await expect(fetchModels).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(drawer.getByRole("status").getByText("已获取 2 个模型。")).toBeVisible();
   const field = drawer.getByRole("combobox", { name: "向量模型 ID", exact: true });
   await field.press("ArrowDown");
   await expect(drawer.getByRole("listbox")).toBeVisible();
