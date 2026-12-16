@@ -113,7 +113,7 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.8.1 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.8.2 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
 Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
 
@@ -255,6 +255,14 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.8.1 to v0.8.2
+
+All four date fields in the token usage audit and the custom date range for report selection now use `YYYY-MM-DD`. Type or paste a date, or choose one from the calendar. The audit uses UTC for “Today” and report selection uses the browser’s local time zone. **No database migration, backend API changes or environment variable changes are required.**
+
+1. Verify that backups taken during the same write freeze are recoverable. Keep the existing configuration, keys and all persistent volumes, including `cli_homes` if enabled. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.8.2 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2). If using tags, set `CORANTO_VERSION=v0.8.2`. Recreate the application containers with the existing Compose project and profiles.
+2. Check service health. Confirm that `/api/v1/version` returns `v0.8.2 / 0e7a84c` and `docker compose exec backend alembic current` still reports `0021_processing_queue_cancel_states`. In a browser set to Simplified Chinese, check all four placeholders and verify that invalid dates and reversed ranges block submission.
+3. **To roll back to v0.8.1**, pause traffic, drain jobs and stop the new application services and optional runner. Check recent writes, keep the keys and volumes, restore the [pinned v0.8.1 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1) and original configuration, then recreate the application containers. No database downgrade is required. Check for `v0.8.1 / 06d6682` and healthy services before resuming traffic.
 
 #### Upgrade from v0.8.0 to v0.8.1
 
