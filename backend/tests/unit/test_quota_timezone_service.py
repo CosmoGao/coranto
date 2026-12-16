@@ -133,11 +133,11 @@ def test_beijing_early_morning_window_day_bounds():
         # 英国夏令时：23 小时春跳与 25 小时秋拨
         ("Europe/London", date(2026, 3, 29), 23),
         ("Europe/London", date(2026, 10, 25), 25),
-        # 午夜跳时区（00:00 -> 01:00 春跳与秋拨）
-        ("America/Havana", date(2026, 3, 8), 23),
-        ("America/Havana", date(2026, 11, 1), 25),
-        ("America/Santiago", date(2026, 9, 6), 23),
-        ("America/Santiago", date(2026, 4, 4), 25),
+        # 午夜跳时区（00:00 -> 01:00 春跳与秋拨，采用历史固定年份避免各国政策变动差异）
+        ("America/Havana", date(2025, 3, 9), 23),
+        ("America/Havana", date(2025, 11, 2), 25),
+        ("America/Santiago", date(2025, 9, 7), 23),
+        ("America/Santiago", date(2025, 4, 5), 25),
     ],
 )
 def test_dst_day_bounds_are_exact_and_seamless(tz_name: str, day: date, expected_hours: int):

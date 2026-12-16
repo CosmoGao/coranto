@@ -514,7 +514,7 @@ async def test_quota_timezone_beijing_00_08_window_five_surfaces_and_multiproces
         ("America/New_York", date(2026, 11, 1)),
         ("Europe/London", date(2026, 3, 29)),
         ("Europe/London", date(2026, 10, 25)),
-        ("America/Havana", date(2026, 3, 8)),
+        ("America/Havana", date(2025, 3, 9)),
     ],
 )
 async def test_quota_timezone_dst_boundaries_seamless_in_postgres(
