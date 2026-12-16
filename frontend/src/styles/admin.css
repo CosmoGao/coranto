@@ -627,6 +627,12 @@
   gap: var(--space-1);
   min-width: 0;
 }
+.cli-connection-detail {
+  min-width: 0;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+}
 .llm-provider-identity .llm-actions { margin-block-start: var(--space-1); }
 .llm-provider-editor { overflow: clip; }
 .llm-provider-delete { display: flex; flex-direction: column; }

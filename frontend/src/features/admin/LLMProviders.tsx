@@ -138,6 +138,7 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [retryingAuth, setRetryingAuth] = useState(false);
   const [httpModels, setHttpModels] = useState<string[]>([]);
   const [discard, setDiscard] = useState(false);
   const keep = useRef<HTMLButtonElement>(null);
@@ -159,6 +160,7 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
 
   async function changeTarget(type: LLMProvider["provider_type"], engine: CLIEngine) {
     setBusy(true);
+    setRetryingAuth(false);
     setError("");
     try {
       await removeStaging();
@@ -215,6 +217,15 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
       setError(errorMessage(failure));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function retryAuth() {
+    setRetryingAuth(true);
+    try {
+      await auth.refetch();
+    } finally {
+      setRetryingAuth(false);
     }
   }
 
@@ -291,7 +302,8 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
             ]} onValueChange={(value) => void changeTarget(value as LLMProvider["provider_type"], draft.cli_engine)} />}
           </Field>
           {cli && <Field label="CLI 引擎" help={runner?.healthy ? (detected?.installed ? `已安装 · ${detected.version}` : "尚未安装该引擎")
-              : runner?.enabled ? "无法连接 Runner" : "Runner 尚未启用或状态未知"}>
+              : runner?.enabled ? (runner.code === "CLI_RUNNER_TIMEOUT" ? "Runner 响应超时" : "无法连接 Runner")
+                : "Runner 尚未启用或状态未知"}>
               {(props) => <Select {...props} value={draft.cli_engine} disabled={busy} options={CLI_ENGINES.map((value) => ({ value, label: CLI_ENGINE_LABELS[value] }))}
                 onValueChange={(value) => void changeTarget(draft.provider_type, value as CLIEngine)} />}
             </Field>}
@@ -300,7 +312,8 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
               auth.error ? errorMessage(auth.error) : provider && !switching && !pendingSetup(provider)
                 ? "请重新登录 " + engineLabel + "。授权完成后将刷新当前账号的模型目录。"
                 : "登录 " + engineLabel + " 后，即可选择该账号的轻量和推理模型。"}</p>
-            {auth.isError && !expiredStaging ? <Button variant="secondary" onClick={() => void auth.refetch()}>重新检测</Button> :
+            {(auth.isError || retryingAuth) && !expiredStaging ? <Button variant="secondary" loading={retryingAuth || auth.isFetching} loadingLabel="正在检测…"
+              onClick={() => void retryAuth()}>重新检测</Button> :
               <Button ref={loginButton} variant="secondary" loading={busy} loadingLabel="正在准备登录…"
                 disabled={!!target && auth.isFetching} onClick={() => void openLogin()}>网页连接登录</Button>}
             {target && !provider && <p className="muted">关闭后，可在模型服务列表继续配置或删除此服务。</p>}
@@ -460,6 +473,13 @@ export function LLMProviders({ userId }: { userId: string }) {
       void client.invalidateQueries({ queryKey: ["admin", "llm-usage", userId] });
     }
   }
+  async function refreshRunner() {
+    const result = await runner.refetch();
+    if (result.isSuccess && result.data.healthy) {
+      await client.invalidateQueries({ queryKey: ["admin", "cli-auth", userId] }, { cancelRefetch: false });
+    }
+    return result;
+  }
   async function remove(provider: LLMProvider) {
     setRemoving(true);
     setError("");
@@ -513,7 +533,7 @@ export function LLMProviders({ userId }: { userId: string }) {
           </>}
           </div>
           <div className="llm-provider-auth">{pendingSetup(provider) ? null : provider.provider_type === "cli_native" ? <CLIConnection provider={provider} userId={userId}
-            offline={runner.data?.healthy === false} refreshRunner={() => void runner.refetch()}
+            runner={runner.data} runnerFetching={runner.isFetching} refreshRunner={refreshRunner}
             test={() => void testProvider(provider)} probe={probe} /> : <p>{provider.credential_configured ? "凭据已配置" : "凭据未配置"}</p>}
             {provider.credential_updated_at && <p className="muted number">{formatTime(provider.credential_updated_at)}</p>}
           </div>

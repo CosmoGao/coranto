@@ -3,7 +3,7 @@ import { useRef } from "react";
 import {
   CLI_ENGINE_LABELS, validRunnerConcurrency, type CLIUpdateRow, type CLIUpdates, type CLIUpgrade,
 } from "../../api/ai";
-import { api, errorMessage } from "../../api/client";
+import { api, ApiError, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
 import { Badge, Card, FormError, Skeleton } from "../../components/ui/Surfaces";
@@ -83,7 +83,7 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
       force.current = false;
       if (!refresh && previous?.engines?.some(row => row.upgrade.status === "running")) {
         const local = await api<CLIUpdates>(base + "/upgrades", { signal });
-        if (!local.healthy) throw new Error("offline");
+        if (!local.healthy) return local;
         syncServices(previous, local);
         if (local.engines.some(row => row.upgrade.status === "running")) {
           const engines = previous.engines.map(row => {
@@ -102,6 +102,9 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
     },
   });
   const offline = query.isError || query.data?.healthy === false;
+  const timedOut = query.isError
+    ? query.error instanceof ApiError && query.error.code === "CLI_RUNNER_TIMEOUT"
+    : query.data?.healthy === false && query.data.code === "CLI_RUNNER_TIMEOUT";
   const globalConcurrency = !offline && validRunnerConcurrency(maxConcurrency) ? maxConcurrency : null;
   return <Card className="llm-results" role="region" aria-label="原生 CLI 运行环境">
     <div className="page-header">
@@ -115,7 +118,7 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
           </span>
         </div>}
       </div>
-      <Button variant="secondary" loading={query.isFetching && !query.data?.engines?.some(row => row.upgrade.status === "running")}
+      <Button variant="secondary" loading={query.isFetching && (offline || !query.data?.engines?.some(row => row.upgrade.status === "running"))}
         loadingLabel="正在检查…" onClick={() => {
           force.current = true;
           void query.refetch();
@@ -123,7 +126,7 @@ export function CLIRuntimeCard({ userId, maxConcurrency }: { userId: string; max
         }}>{offline ? "重新检测" : "检查更新"}</Button>
     </div>
     {query.isPending && <Skeleton label="正在获取 CLI 版本…" rows={4} variant="list" />}
-    {offline && <p role="status">无法连接 Runner，请重新检测。</p>}
+    {offline && <p role="status">{timedOut ? "Runner 响应超时，请重新检测。" : "无法连接 Runner，请重新检测。"}</p>}
     {!offline && query.data?.engines?.map(row => <RuntimeRow key={row.engine} row={row} onStart={async job => {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData<CLIUpdates>(key, data => data && { ...data,

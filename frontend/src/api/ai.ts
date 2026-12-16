@@ -51,7 +51,7 @@ export const CLI_ENGINE_LABELS = {
 } as const;
 export type CLIEngine = typeof CLI_ENGINES[number];
 export type RunnerCapabilities = {
-  enabled: boolean; healthy: boolean; max_concurrency?: number | null;
+  enabled: boolean; healthy: boolean; max_concurrency?: number | null; code?: string | null;
   engines: { engine: CLIEngine; installed: boolean; version: string | null }[];
 };
 export function validRunnerConcurrency(value?: number | null): value is number {
@@ -145,4 +145,4 @@ export type CLIUpdateRow = {
   check_error: string | null;
   upgrade: CLIUpgrade;
 };
-export type CLIUpdates = { healthy: boolean; engines: CLIUpdateRow[] };
+export type CLIUpdates = { healthy: boolean; code?: string | null; engines: CLIUpdateRow[] };
