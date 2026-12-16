@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { CLI_ENGINE_LABELS, cliAuthStatusKey, type CLIEngine, type CLIAuthStatus, type LLMProvider, type LLMProviderProbe } from "../../api/ai";
-import { api, errorMessage } from "../../api/client";
+import {
+  CLI_ENGINE_LABELS, cliAuthStatusKey,
+  type CLIEngine, type CLIAuthStatus, type LLMProvider, type LLMProviderProbe, type RunnerCapabilities,
+} from "../../api/ai";
+import { api, ApiError, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { Field, Input, Select } from "../../components/ui/Fields";
 import { Dialog, Drawer } from "../../components/ui/Overlay";
@@ -140,14 +143,87 @@ export function CLILoginDrawer({ engine, providerName, stagingId, path, close, f
   </Drawer>;
 }
 
-export function CLIConnection({ provider, userId, test, probe, offline, refreshRunner }: {
-  offline: boolean; refreshRunner: () => void; provider: LLMProvider; userId: string; test: () => void; probe?: Probe;
+export type CLIStatusState = {
+  isPending: boolean;
+  isError: boolean;
+  error: unknown;
+  data?: CLIAuthStatus;
+};
+
+export type CLIStatusPresentation = {
+  label: string;
+  tone: "neutral" | "success" | "warning";
+  detail?: string;
+  failed: boolean;
+  refreshRunnerOnRetry: boolean;
+};
+
+export function classifyCLIStatus(
+  runner: RunnerCapabilities | undefined,
+  status: CLIStatusState,
+): CLIStatusPresentation {
+  if (runner?.healthy === false) {
+    if (runner.code === "CLI_RUNNER_TIMEOUT") {
+      return {
+        label: "检测超时",
+        tone: "warning",
+        detail: "Runner 响应超时，请稍后重新检测。",
+        failed: true,
+        refreshRunnerOnRetry: true,
+      };
+    }
+    const disabled = runner.enabled === false || runner.code === "CLI_RUNNER_DISABLED";
+    return {
+      label: "Runner 未连接",
+      tone: "warning",
+      detail: disabled ? "尚未启用 CLI Runner。" : "无法连接 CLI Runner，请检查内部服务配置。",
+      failed: true,
+      refreshRunnerOnRetry: true,
+    };
+  }
+  if (status.isError) {
+    const detail = errorMessage(status.error);
+    if (status.error instanceof ApiError) {
+      if (status.error.code === "CLI_RUNNER_UNAVAILABLE" || status.error.code === "CLI_RUNNER_DISABLED") {
+        return { label: "Runner 未连接", tone: "warning", detail, failed: true, refreshRunnerOnRetry: true };
+      }
+      if (status.error.code === "CLI_RUNNER_BUSY") {
+        return { label: "Runner 正忙", tone: "warning", detail, failed: true, refreshRunnerOnRetry: false };
+      }
+      if (status.error.code === "CLI_RUNNER_TIMEOUT") {
+        return { label: "检测超时", tone: "warning", detail, failed: true, refreshRunnerOnRetry: false };
+      }
+    }
+    return { label: "检测失败", tone: "warning", detail, failed: true, refreshRunnerOnRetry: false };
+  }
+  if (status.isPending) {
+    return { label: "正在检测…", tone: "neutral", failed: false, refreshRunnerOnRetry: false };
+  }
+  if (!status.data?.installed) {
+    return { label: "CLI 未安装", tone: "warning", failed: false, refreshRunnerOnRetry: false };
+  }
+  if (status.data.authenticated) {
+    return { label: "已登录", tone: "success", failed: false, refreshRunnerOnRetry: false };
+  }
+  return { label: "未登录", tone: "neutral", failed: false, refreshRunnerOnRetry: false };
+}
+
+export function CLIConnection({ provider, userId, test, probe, runner, runnerFetching, refreshRunner }: {
+  runner?: RunnerCapabilities;
+  runnerFetching?: boolean;
+  refreshRunner: () => Promise<unknown> | void;
+  provider: LLMProvider;
+  userId: string;
+  test: () => void;
+  probe?: Probe;
 }) {
   const path = "/admin/llm-providers/" + provider.id + "/cli-auth";
   const client = useQueryClient();
   const queryKey = cliAuthStatusKey(userId, provider.id, provider.cli_engine);
+  const offline = runner?.healthy === false;
   const status = useQuery({ queryKey, enabled: !offline, queryFn: ({ signal }) => api<CLIAuthStatus>(path + "/status", { signal }), retry: false });
   const [dialog, setDialog] = useState<"login" | "logout" | null>(null);
+  const [retryingManual, setRetryingManual] = useState(false);
   const focusTarget = useRef<HTMLButtonElement>(null);
   const loginButton = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -163,26 +239,39 @@ export function CLIConnection({ provider, userId, test, probe, offline, refreshR
       void client.invalidateQueries({ queryKey: ["admin", "llm-providers", userId] });
     },
   });
-  const info = offline ? undefined : status.data;
-  const badgeTone = offline || status.isError
-    ? "warning"
-    : status.isPending
-      ? "neutral"
-      : !info?.installed
-        ? "warning"
-        : info.authenticated
-          ? "success"
-          : "neutral";
+  const presentation = classifyCLIStatus(runner, status);
+  // 离线或探测出错时一律忽略可能陈旧的缓存数据，防止误放行登录或注销。
+  const info = presentation.failed || retryingManual ? undefined : status.data;
+  const retrying = retryingManual || status.isFetching || (presentation.refreshRunnerOnRetry && !!runnerFetching);
+  async function retry() {
+    setRetryingManual(true);
+    try {
+      if (presentation.refreshRunnerOnRetry) {
+        const result = await refreshRunner();
+        const capabilities = typeof result === "object" && result !== null && "isSuccess" in result && result.isSuccess && "data" in result
+          ? result.data as RunnerCapabilities | undefined
+          : undefined;
+        if (!offline && capabilities?.healthy === undefined) {
+          await status.refetch();
+        }
+        return;
+      }
+      await status.refetch();
+    } finally {
+      setRetryingManual(false);
+    }
+  }
   return <>
-    <Badge tone={badgeTone}>{offline || status.isError ? "Runner 未连接" : status.isPending ? "正在检测…" : !info?.installed ? "CLI 未安装" :
-      info.authenticated ? "已登录" : "未登录"}</Badge>
+    <Badge tone={presentation.tone}>{presentation.label}</Badge>
+    {presentation.detail && <p className="muted cli-connection-detail" role="status">{presentation.detail}</p>}
     {info?.version && <p className="muted number">{provider.cli_engine === "grok_build" ? "grok" : provider.cli_engine} {info.version}</p>}
     <div className="llm-actions">
       <Button ref={loginButton} variant="secondary" size="compact" disabled={!info?.installed || info.authenticated}
         onClick={(e) => { focusTarget.current = e.currentTarget; setDialog("login"); }}>网页连接登录</Button>
-      <Button variant="danger-ghost" size="compact" disabled={!info || status.isError}
+      <Button variant="danger-ghost" size="compact" disabled={!info}
         onClick={(e) => { focusTarget.current = e.currentTarget; logout.reset(); setDialog("logout"); }}>注销凭据</Button>
-      {(status.isError || offline) && <Button variant="ghost" size="compact" onClick={() => offline ? refreshRunner() : void status.refetch()}>重新检测</Button>}
+      {(presentation.failed || retryingManual) && <Button variant="ghost" size="compact" loading={retrying} loadingLabel="正在检测…"
+        onClick={() => void retry()}>重新检测</Button>}
     </div>
     {dialog === "login" && provider.cli_engine && <CLILoginDrawer engine={provider.cli_engine} providerName={provider.name} path={path} test={test} probe={probe}
       close={() => setDialog(null)} focusOnClose={focusOnClose}

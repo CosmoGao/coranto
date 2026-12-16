@@ -538,3 +538,250 @@ for (const [width, height] of [[1440, 900], [320, 720]]) {
     });
   }
 }
+
+for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`原生 CLI 状态语义分级、重试加载态与超时恢复 · ${width} × ${height} · ${theme}`, async ({ page }, info) => {
+      let runnerTimeout = false;
+      let capabilityCalls = 0;
+      let busyRecovered = false;
+      let timeoutRecovered = false;
+      let unavailableRecovered = false;
+      let releaseBusyRetry: (() => void) | null = null;
+      const busyRetryStarted = new Promise<void>((resolve) => {
+        releaseBusyRetry = resolve;
+      });
+      let busyRetryGate: Promise<void> | null = null;
+      let resolveBusyRetryGate: (() => void) | null = null;
+
+      const providers = [
+        {
+          id: "p-busy", name: "繁忙订阅", provider_type: "cli_native", cli_engine: "codex",
+          base_url: "", light_model: "m-fast", reasoning_model: "m-deep", is_enabled: true, is_default: true,
+          cli_config: { max_concurrency: 2, timeout_seconds: 180, daily_call_limit: null },
+        },
+        {
+          id: "p-timeout", name: "超时订阅", provider_type: "cli_native", cli_engine: "agy",
+          base_url: "", light_model: "m-fast", reasoning_model: "m-deep", is_enabled: true, is_default: false,
+          cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: null },
+        },
+        {
+          id: "p-failed", name: "失败订阅", provider_type: "cli_native", cli_engine: "codebuddy",
+          base_url: "", light_model: "m-fast", reasoning_model: "m-deep", is_enabled: true, is_default: false,
+          cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: null },
+        },
+        {
+          id: "p-unavail", name: "离线订阅", provider_type: "cli_native", cli_engine: "grok_build",
+          base_url: "", light_model: "m-fast", reasoning_model: "m-deep", is_enabled: true, is_default: false,
+          cli_config: { max_concurrency: 1, timeout_seconds: 180, daily_call_limit: null },
+        },
+        {
+          id: "p-online", name: "在线订阅", provider_type: "cli_native", cli_engine: "codex",
+          base_url: "", light_model: "m-fast", reasoning_model: "m-deep", is_enabled: true, is_default: false,
+          cli_config: { max_concurrency: 2, timeout_seconds: 180, daily_call_limit: null },
+        },
+      ];
+
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.route("**/api/v1/**", async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith("/auth/me")) return route.fulfill({ json: FIXTURE_USER });
+        if (path.endsWith("/system-settings")) return route.fulfill({ json: { auto_enrich_enabled: true } });
+        if (path.endsWith("/capabilities")) {
+          capabilityCalls++;
+          if (runnerTimeout) {
+            return route.fulfill({
+              json: { enabled: true, healthy: false, max_concurrency: null, code: "CLI_RUNNER_TIMEOUT", engines: [] },
+            });
+          }
+          return route.fulfill({
+            json: {
+              enabled: true, healthy: true, max_concurrency: 4,
+              engines: [
+                { engine: "codex", installed: true, version: "1.2.4" },
+                { engine: "agy", installed: true, version: "2.0.0" },
+              ],
+            },
+          });
+        }
+        if (path.endsWith("/updates")) {
+          if (runnerTimeout) {
+            return route.fulfill({
+              json: { enabled: true, healthy: false, code: "CLI_RUNNER_TIMEOUT", engines: [] },
+            });
+          }
+          return route.fulfill({
+            json: {
+              enabled: true, healthy: true,
+              engines: [{
+                engine: "codex", current_version: "1.2.4", target_version: "1.2.4",
+                update_available: false, check_error: null, upgrade: { status: "idle" },
+              }],
+            },
+          });
+        }
+        if (path.endsWith("/llm-providers")) return route.fulfill({ json: providers });
+        if (path.includes("/p-busy/cli-auth/status")) {
+          if (busyRetryGate) {
+            releaseBusyRetry?.();
+            await busyRetryGate;
+          }
+          if (busyRecovered) {
+            return route.fulfill({ json: { installed: true, version: "1.2.4", authenticated: true } });
+          }
+          return route.fulfill({
+            status: 503,
+            json: { error: { code: "CLI_RUNNER_BUSY", message: "CLI Runner 正忙，请稍后重试。" } },
+          });
+        }
+        if (path.includes("/p-timeout/cli-auth/status")) {
+          if (timeoutRecovered) {
+            return route.fulfill({ json: { installed: true, version: "2.0.0", authenticated: false } });
+          }
+          return route.fulfill({
+            status: 504,
+            json: { error: { code: "CLI_RUNNER_TIMEOUT", message: "原生 CLI 调用超时。" } },
+          });
+        }
+        if (path.includes("/p-failed/cli-auth/status")) {
+          return route.fulfill({
+            status: 502,
+            json: { error: { code: "CLI_EXECUTION_FAILED", message: "原生 CLI 未能完成调用。" } },
+          });
+        }
+        if (path.includes("/p-unavail/cli-auth/status")) {
+          if (unavailableRecovered) {
+            return route.fulfill({ json: { installed: true, version: "0.9.1", authenticated: true } });
+          }
+          return route.fulfill({
+            status: 503,
+            json: { error: { code: "CLI_RUNNER_UNAVAILABLE", message: "无法连接 CLI Runner，请检查内部服务配置。" } },
+          });
+        }
+        if (path.includes("/p-online/cli-auth/status")) {
+          return route.fulfill({ json: { installed: true, version: "1.2.4", authenticated: true } });
+        }
+        if (path.endsWith("/models")) {
+          return route.fulfill({
+            status: 503,
+            json: { error: { code: "CLI_RUNNER_BUSY", message: "CLI Runner 正忙，请稍后重试。" } },
+          });
+        }
+        return route.fulfill({ json: [] });
+      });
+
+      await page.goto("/admin?tab=llm-providers");
+      const list = page.getByRole("list", { name: "对话模型服务列表" });
+      const busyRow = list.getByRole("listitem").filter({ hasText: "繁忙订阅" });
+      const timeoutRow = list.getByRole("listitem").filter({ hasText: "超时订阅" });
+      const failedRow = list.getByRole("listitem").filter({ hasText: "失败订阅" });
+      const unavailRow = list.getByRole("listitem").filter({ hasText: "离线订阅" });
+      const onlineRow = list.getByRole("listitem").filter({ hasText: "在线订阅" });
+
+      await expect(busyRow.getByText("Runner 正忙", { exact: true })).toBeVisible();
+      await expect(busyRow.getByText("CLI Runner 正忙，请稍后重试。")).toBeVisible();
+      await expect(busyRow.getByText("Runner 未连接", { exact: true })).toHaveCount(0);
+      await expect(busyRow.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
+      await expect(busyRow.getByRole("button", { name: "注销凭据" })).toBeDisabled();
+
+      await expect(timeoutRow.getByText("检测超时", { exact: true })).toBeVisible();
+      await expect(timeoutRow.getByText("原生 CLI 调用超时。")).toBeVisible();
+      await expect(timeoutRow.getByText("Runner 未连接", { exact: true })).toHaveCount(0);
+      await expect(timeoutRow.getByRole("button", { name: "网页连接登录" })).toBeDisabled();
+      await expect(timeoutRow.getByRole("button", { name: "注销凭据" })).toBeDisabled();
+
+      await expect(failedRow.getByText("检测失败", { exact: true })).toBeVisible();
+      await expect(failedRow.getByText("原生 CLI 未能完成调用。")).toBeVisible();
+      await expect(failedRow.getByText("Runner 未连接", { exact: true })).toHaveCount(0);
+
+      await expect(unavailRow.getByText("Runner 未连接", { exact: true })).toBeVisible();
+      await expect(unavailRow.getByText("无法连接 CLI Runner，请检查内部服务配置。")).toBeVisible();
+
+      await expect(onlineRow.getByText("已登录", { exact: true })).toBeVisible();
+      await expect(onlineRow.getByText("codex 1.2.4", { exact: true })).toBeVisible();
+
+      // 校验桌面与移动端视口无横向滚动条、状态列不溢出、触控/紧凑高度与 WCAG 2.1 AA 零违规。
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+      const authOverflow = await list.evaluate((el) => {
+        const listRect = el.getBoundingClientRect();
+        return Array.from(el.querySelectorAll<HTMLElement>(".llm-provider-auth, .cli-connection-detail")).map((node) => ({
+          scrollOverflow: node.scrollWidth - node.clientWidth,
+          rightOverflow: node.getBoundingClientRect().right - listRect.right,
+        }));
+      });
+      for (const metric of authOverflow) {
+        expect(metric.scrollOverflow).toBeLessThanOrEqual(1);
+        expect(metric.rightOverflow).toBeLessThanOrEqual(1);
+      }
+      const retryBox = await busyRow.getByRole("button", { name: "重新检测" }).boundingBox();
+      expect(retryBox).not.toBeNull();
+      expect(retryBox!.height).toBeGreaterThanOrEqual(width <= 767 ? 44 : 32);
+
+      const axeMain = await new AxeBuilder({ page }).include("main")
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(axeMain.violations.map((v) => v.id)).toEqual([]);
+
+      await list.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`cli-status-matrix-${width}-${theme}.png`) });
+
+      // 键盘触发「重新检测」呈现加载态并在恢复后切换为「已登录」与「未登录」。
+      busyRetryGate = new Promise<void>((resolve) => { resolveBusyRetryGate = resolve; });
+      busyRecovered = true;
+      const busyRetryBtn = busyRow.getByRole("button", { name: "重新检测" });
+      await busyRetryBtn.focus();
+      await page.keyboard.press("Enter");
+      await busyRetryStarted;
+      const loadingBtn = busyRow.getByRole("button", { name: "正在检测…" });
+      await expect(loadingBtn).toBeDisabled();
+      await expect(loadingBtn).toHaveAttribute("aria-busy", "true");
+      resolveBusyRetryGate!();
+      busyRetryGate = null;
+      await expect(busyRow.getByText("已登录", { exact: true })).toBeVisible();
+      await expect(busyRow.getByText("codex 1.2.4", { exact: true })).toBeVisible();
+      await expect(busyRow.getByRole("button", { name: "注销凭据" })).toBeEnabled();
+
+      timeoutRecovered = true;
+      await timeoutRow.getByRole("button", { name: "重新检测" }).click();
+      await expect(timeoutRow.getByText("未登录", { exact: true })).toBeVisible();
+      await expect(timeoutRow.getByRole("button", { name: "网页连接登录" })).toBeEnabled();
+      await expect(timeoutRow.getByRole("button", { name: "注销凭据" })).toBeEnabled();
+
+      const capsBefore = capabilityCalls;
+      unavailableRecovered = true;
+      await unavailRow.getByRole("button", { name: "重新检测" }).click();
+      await expect(unavailRow.getByText("已登录", { exact: true })).toBeVisible();
+      await expect.poll(() => capabilityCalls).toBeGreaterThan(capsBefore);
+
+      // 满载推理场景下（/status 200 + /models 503）点击「编辑」仍正常展开配置表单。
+      await onlineRow.getByRole("button", { name: "编辑 在线订阅" }).click();
+      const editor = page.getByRole("dialog", { name: "编辑对话模型服务" });
+      await expect(editor.getByText(/CLI Runner 正忙，请稍后重试。 可重试或手工输入模型 ID。/)).toBeVisible();
+      await expect(editor.getByRole("textbox", { name: "轻量模型", exact: true })).toHaveValue("m-fast");
+      expect(await editor.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      const axeDialog = await new AxeBuilder({ page }).include('[role="dialog"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(axeDialog.violations.map((v) => v.id)).toEqual([]);
+      await editor.getByRole("button", { name: "取消" }).click();
+      await expect(editor).toHaveCount(0);
+
+      // Runner 级超时场景：运行环境卡片与列表行均展示超时语义，不误报「Runner 未连接」。
+      runnerTimeout = true;
+      await page.reload();
+      const runtimeCard = page.getByRole("region", { name: "原生 CLI 运行环境" });
+      await expect(runtimeCard.getByText("Runner 响应超时，请重新检测。")).toBeVisible();
+      await expect(runtimeCard.getByText("无法连接 Runner，请重新检测。")).toHaveCount(0);
+      await expect(onlineRow.getByText("检测超时", { exact: true })).toBeVisible();
+      await expect(onlineRow.getByText("Runner 响应超时，请稍后重新检测。")).toBeVisible();
+      await expect(onlineRow.getByText("Runner 未连接", { exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+      const axeTimeout = await new AxeBuilder({ page }).include("main")
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(axeTimeout.violations.map((v) => v.id)).toEqual([]);
+
+      expect(pageErrors).toEqual([]);
+    });
+  }
+}

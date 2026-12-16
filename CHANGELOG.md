@@ -4,6 +4,11 @@
 
 ## 未发布 [Unreleased]
 
+### 修复
+
+- **CLI Runner 只读 `/status` 与推理槽位解耦（零迁移、无新增环境变量）。** 大批量文章摘要或全局推理槽位满载期间，管理页查询原生 CLI 服务状态及点击「编辑」对应服务不再因争抢独占推理槽位误报 `503 CLI_RUNNER_BUSY`；同时保持凭据注销/交接与 `/models` 目录轮转的独占互斥、多引擎配置并发只读安全，以及同目标单飞合并与独立有界探测并发保护。详见 [原生 CLI 架构说明](docs/architecture-cli-providers.md)。
+- **管理页原生 CLI 状态按真实错误语义分级展示与交互加固。** 「LLM Provider 配置」不再将全部 `/cli-auth/status` 异常统报为「Runner 未连接」，而是准确区分 `Runner 未连接`、`Runner 正忙`、`检测超时` 与 `检测失败` 并附紧凑辅助说明；失败或离线态一律屏蔽过期缓存并禁用「网页连接登录」「注销凭据」，「重新检测」补齐加载防连点反馈，同时收口 `ProviderEditor` 与 `CLIRuntimeCard` 对 `CLI_RUNNER_TIMEOUT` 与真正离线的区分。本项修复维持 Alembic `0021_processing_queue_cancel_states`，无数据库迁移、无新增环境变量。
+
 ## [v0.9.0](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0) - 2026-12-16
 
 ### 配额与审计使用同一时区
