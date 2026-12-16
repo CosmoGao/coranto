@@ -1,13 +1,14 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Activity, ChevronLeft, ChevronRight, CircleAlert } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FocusEvent, type FormEvent } from "react";
 import type { UserPage } from "../../api/accounts";
 import { sharedQuotaKey, type SharedQuotaView, type UsagePage, type UsageTask } from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
-import { Field, Input, Select } from "../../components/ui/Fields";
+import { DateInput, Field, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
+import { INVALID_RANGE_MESSAGE, validateDateInput, validateDateRange } from "../../components/ui/dateValue";
 import { formatSharedQuotaUsage, sharedQuotaBadge } from "./SharedQuotaCard";
 
 const TASKS: Record<UsageTask, string> = {
@@ -20,6 +21,7 @@ const TIERS = { light: "轻量", reasoning: "推理", embedding: "向量模型" 
 const STATUSES = { running: "调用中", ok: "成功", error: "失败", quota_blocked: "配额拦截" };
 const SCOPES = [{ value: "all", label: "全部归属" }, { value: "user", label: "个人用量" }, { value: "system_shared", label: "共享加工" }];
 const EMPTY = { user_id: "all", billed_scope: "all", task_type: "all", model_tier: "all", date_from: "", date_to: "" };
+const EMPTY_DATE_ERRORS = { start: "", end: "" };
 const number = new Intl.NumberFormat("zh-CN");
 
 export function LLMUsage({
@@ -33,7 +35,11 @@ export function LLMUsage({
   const [filters, setFilters] = useState(EMPTY);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
-  const [dateError, setDateError] = useState("");
+  const [dateErrors, setDateErrors] = useState(EMPTY_DATE_ERRORS);
+  const startDateRef = useRef<HTMLInputElement>(null);
+  const endDateRef = useRef<HTMLInputElement>(null);
+  const submitButtonRef = useRef<HTMLButtonElement>(null);
+  const resetButtonRef = useRef<HTMLButtonElement>(null);
   const isSharedScope = filters.billed_scope === "system_shared";
   const sharedQuota = useQuery({
     queryKey: [...sharedQuotaKey, userId],
@@ -70,25 +76,67 @@ export function LLMUsage({
       ...(key === "billed_scope" && value === "system_shared" ? { user_id: "all" } : {}),
       ...(key === "user_id" && value !== "all" ? { billed_scope: "user" } : {}),
     }));
-    if (key.startsWith("date_")) setDateError("");
+    if (key === "date_from") {
+      setDateErrors((current) => ({
+        start: "",
+        end: current.end === INVALID_RANGE_MESSAGE ? "" : current.end,
+      }));
+    } else if (key === "date_to") {
+      setDateErrors((current) => ({ ...current, end: "" }));
+    }
+  }
+
+  function handleDateBlur(side: "start" | "end", event: FocusEvent<HTMLInputElement>) {
+    const nextTarget = event.relatedTarget as Node | null;
+    // 点击本表单重置或提交按钮时跳过失焦校验，避免报错行撑开导致点击落空，由重置/提交统一处理。
+    if (nextTarget && (resetButtonRef.current?.contains(nextTarget) || submitButtonRef.current?.contains(nextTarget))) {
+      return;
+    }
+    const key = side === "start" ? "date_from" : "date_to";
+    const raw = draft[key];
+    const error = validateDateInput(raw);
+    if (!error) {
+      const trimmed = raw.trim();
+      if (trimmed !== raw) {
+        setDraft((current) => ({ ...current, [key]: trimmed }));
+      }
+      setDateErrors((current) => {
+        if (side === "start") return current.start ? { ...current, start: "" } : current;
+        if (current.end === INVALID_RANGE_MESSAGE) {
+          const startTrimmed = draft.date_from.trim();
+          if (startTrimmed && trimmed && startTrimmed > trimmed) return current;
+        }
+        return current.end ? { ...current, end: "" } : current;
+      });
+      return;
+    }
+    setDateErrors((current) => ({ ...current, [side]: error }));
   }
 
   function apply(event: FormEvent) {
     event.preventDefault();
-    if (draft.date_from && draft.date_to && draft.date_from > draft.date_to) {
-      setDateError("结束日期须晚于或等于开始日期。");
-      document.querySelector<HTMLInputElement>('input[name="llm-date-to"]')?.focus();
+    const { startError, endError } = validateDateRange(draft.date_from, draft.date_to);
+    if (startError || endError) {
+      setDateErrors({ start: startError, end: endError });
+      (startError ? startDateRef : endDateRef).current?.focus();
       return;
     }
+    const normalized = {
+      ...draft,
+      date_from: draft.date_from.trim(),
+      date_to: draft.date_to.trim(),
+    };
+    setDateErrors(EMPTY_DATE_ERRORS);
+    setDraft(normalized);
     setPage(1);
-    setFilters(draft);
+    setFilters(normalized);
   }
 
   function reset() {
     setDraft(EMPTY);
     setFilters(EMPTY);
     setPage(1);
-    setDateError("");
+    setDateErrors(EMPTY_DATE_ERRORS);
   }
 
   function account(entry: { user_id: string | null; billed_scope: string }) {
@@ -115,15 +163,37 @@ export function LLMUsage({
           {(props) => <Select {...props} value={draft.model_tier} onValueChange={(v) => field("model_tier", v)}
             options={[{ value: "all", label: "全部档位" }, ...Object.entries(TIERS).map(([value, label]) => ({ value, label }))]} />}
         </Field>
-        <Field label="开始日期（UTC）">
-          {(props) => <Input {...props} type="date" value={draft.date_from} onChange={(e) => field("date_from", e.target.value)} />}
+        <Field label="开始日期（UTC）" error={dateErrors.start || undefined}>
+          {(props) => (
+            <DateInput
+              {...props}
+              ref={startDateRef}
+              name="llm-date-from"
+              todayMode="utc"
+              calendarLabel="开始日期（UTC）"
+              value={draft.date_from}
+              onValueChange={(value) => field("date_from", value)}
+              onBlur={(event) => handleDateBlur("start", event)}
+            />
+          )}
         </Field>
-        <Field label="结束日期（UTC）" error={dateError}>
-          {(props) => <Input {...props} name="llm-date-to" type="date" value={draft.date_to} onChange={(e) => field("date_to", e.target.value)} />}
+        <Field label="结束日期（UTC）" error={dateErrors.end || undefined}>
+          {(props) => (
+            <DateInput
+              {...props}
+              ref={endDateRef}
+              name="llm-date-to"
+              todayMode="utc"
+              calendarLabel="结束日期（UTC）"
+              value={draft.date_to}
+              onValueChange={(value) => field("date_to", value)}
+              onBlur={(event) => handleDateBlur("end", event)}
+            />
+          )}
         </Field>
         <div className="llm-actions">
-          <Button type="submit" variant="secondary">应用</Button>
-          <Button variant="ghost" onClick={reset}>重置</Button>
+          <Button ref={submitButtonRef} type="submit" variant="secondary">应用</Button>
+          <Button ref={resetButtonRef} variant="ghost" onClick={reset}>重置</Button>
           {users.isError && <Button variant="ghost" onClick={() => void users.refetch()}>重试用户列表</Button>}
         </div>
       </form>

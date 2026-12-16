@@ -1,15 +1,16 @@
 import * as Popover from "@radix-ui/react-popover";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Inbox, Search, SlidersHorizontal } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FocusEvent, type FormEvent } from "react";
 import { Link } from "react-router";
 import type { User } from "../../api/accounts";
 import { errorMessage } from "../../api/client";
 import { listQuery, readerSourcesQuery, tagOptions, tagQuery, type ArticleFilters, type ArticleSort } from "../../api/reader";
 import { formatTime } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
-import { Checkbox, Field, Input, Select } from "../../components/ui/Fields";
+import { Checkbox, DateInput, Field, Input, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton } from "../../components/ui/Surfaces";
+import { INVALID_RANGE_MESSAGE, validateDateInput, validateDateRange } from "../../components/ui/dateValue";
 import { useBasket } from "./Basket";
 import { ReportPagination, ReportReadError } from "./ReportControls";
 
@@ -57,6 +58,7 @@ const DEFAULTS = {
 };
 
 type FilterDraft = typeof DEFAULTS;
+const EMPTY_DATE_ERRORS = { start: "", end: "" };
 
 function BoolSelection(value: string) {
   return value === "any" || value === "all" ? undefined : value === "true";
@@ -155,14 +157,17 @@ export function ArticleSelection({ user, filters, setFilters }: {
   const basket = useBasket();
   const [draft, setDraft] = useState(DEFAULTS);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [dateError, setDateError] = useState("");
+  const [dateErrors, setDateErrors] = useState(EMPTY_DATE_ERRORS);
   const [checked, setChecked] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [sort, setSort] = useState<ArticleSort>("published_desc");
   const searchId = useId();
   const advancedPanelId = useId();
+  const formRef = useRef<HTMLFormElement>(null);
+  const startDateRef = useRef<HTMLInputElement>(null);
   const endDateRef = useRef<HTMLInputElement>(null);
+  const resetButtonRef = useRef<HTMLButtonElement>(null);
   const tags = useQuery(tagQuery(user.id));
   const sources = useQuery(readerSourcesQuery(user.id));
   const results = useQuery({ ...listQuery(user, filters, sort, page, size), placeholderData: keepPreviousData });
@@ -181,20 +186,66 @@ export function ArticleSelection({ user, filters, setFilters }: {
   function setField<K extends keyof FilterDraft>(name: K, value: FilterDraft[K]) {
     setDraft((current) => ({ ...current, [name]: value }));
   }
+  function clearDateErrorsFor(side: "start" | "end") {
+    setDateErrors((current) => ({
+      start: side === "start" ? "" : current.start,
+      end: side === "end" || current.end === INVALID_RANGE_MESSAGE ? "" : current.end,
+    }));
+  }
+  function handleDateBlur(side: "start" | "end", event: FocusEvent<HTMLInputElement>) {
+    const nextTarget = event.relatedTarget as Node | null;
+    // 点击本表单重置或提交按钮时跳过失焦校验，避免报错行撑开导致点击落空，由重置/提交统一处理。
+    if (
+      nextTarget
+      && (resetButtonRef.current?.contains(nextTarget)
+        || (nextTarget instanceof Element
+          && Boolean(nextTarget.closest('button[type="submit"]'))
+          && Boolean(formRef.current?.contains(nextTarget))))
+    ) {
+      return;
+    }
+    const raw = draft[side];
+    const error = validateDateInput(raw);
+    if (!error) {
+      const trimmed = raw.trim();
+      if (trimmed !== raw) setField(side, trimmed);
+      setDateErrors((current) => {
+        if (side === "start") return current.start ? { ...current, start: "" } : current;
+        if (current.end === INVALID_RANGE_MESSAGE) {
+          const startTrimmed = draft.start.trim();
+          if (startTrimmed && trimmed && startTrimmed > trimmed) return current;
+        }
+        return current.end ? { ...current, end: "" } : current;
+      });
+      return;
+    }
+    setDateErrors((current) => ({ ...current, [side]: error }));
+  }
   function pageTo(value: number) {
     setPage(value);
     setChecked([]);
   }
   function applyDraft(nextDraft: FilterDraft) {
-    if (nextDraft.preset === "custom" && nextDraft.start && nextDraft.end && nextDraft.start > nextDraft.end) {
-      setAdvancedOpen(true);
-      setDateError("开始日期须早于或等于结束日期。");
-      requestAnimationFrame(() => endDateRef.current?.focus());
-      return;
+    if (nextDraft.preset === "custom") {
+      const { startError, endError } = validateDateRange(nextDraft.start, nextDraft.end);
+      if (startError || endError) {
+        const targetRef = startError ? startDateRef : endDateRef;
+        setDateErrors({ start: startError, end: endError });
+        if (advancedOpen) {
+          targetRef.current?.focus();
+        } else {
+          setAdvancedOpen(true);
+          requestAnimationFrame(() => targetRef.current?.focus());
+        }
+        return;
+      }
     }
-    setDateError("");
-    setDraft(nextDraft);
-    setFilters(toArticleFilters(nextDraft));
+    const normalizedDraft = nextDraft.preset === "custom"
+      ? { ...nextDraft, start: nextDraft.start.trim(), end: nextDraft.end.trim() }
+      : nextDraft;
+    setDateErrors(EMPTY_DATE_ERRORS);
+    setDraft(normalizedDraft);
+    setFilters(toArticleFilters(normalizedDraft));
     pageTo(1);
   }
   function apply(event: FormEvent) {
@@ -206,7 +257,7 @@ export function ArticleSelection({ user, filters, setFilters }: {
   }
   function reset() {
     setDraft(DEFAULTS);
-    setDateError("");
+    setDateErrors(EMPTY_DATE_ERRORS);
     setFilters({});
     setSort("published_desc");
     pageTo(1);
@@ -214,7 +265,7 @@ export function ArticleSelection({ user, filters, setFilters }: {
 
   return <Card className="report-block" aria-labelledby="report-selection-title">
     <h2 id="report-selection-title">筛选文章</h2>
-    <form className="report-filters" role="search" aria-label="报告文章筛选" onSubmit={apply}>
+    <form ref={formRef} className="report-filters" role="search" aria-label="报告文章筛选" onSubmit={apply}>
       <div className="report-search-row">
         <label htmlFor={searchId} className="visually-hidden">关键词</label>
         <Input id={searchId} value={draft.q} maxLength={255} onChange={(event) => setField("q", event.target.value)}
@@ -265,14 +316,38 @@ export function ArticleSelection({ user, filters, setFilters }: {
             <MultiSelect label="排除标签" options={tagChoices} selected={draft.exclude} change={(value) => setField("exclude", value)}
               loading={tags.isPending} error={tags.error} retry={() => void tags.refetch()} />
             <Field label="日期范围">{(field) => <Select {...field} value={draft.preset} options={DATES}
-              onValueChange={(value) => { setField("preset", value); setDateError(""); }} />}</Field>
+              onValueChange={(value) => { setField("preset", value); setDateErrors(EMPTY_DATE_ERRORS); }} />}</Field>
             <Field label="日期字段">{(field) => <Select {...field} value={draft.dateField} options={DATE_FIELDS}
               onValueChange={(value) => setField("dateField", value as typeof draft.dateField)} />}</Field>
             {draft.preset === "custom" && <>
-              <Field label="开始日期">{(field) => <Input {...field} type="date" value={draft.start} max="9999-12-31"
-                onChange={(event) => { setField("start", event.target.value); setDateError(""); }} />}</Field>
-              <Field label="结束日期" error={dateError}>{(field) => <Input {...field} ref={endDateRef} type="date" value={draft.end} max="9999-12-31"
-                onChange={(event) => { setField("end", event.target.value); setDateError(""); }} />}</Field>
+              <Field label="开始日期" error={dateErrors.start || undefined}>{(field) => (
+                <DateInput
+                  {...field}
+                  ref={startDateRef}
+                  todayMode="local"
+                  calendarLabel="开始日期"
+                  value={draft.start}
+                  onValueChange={(value) => {
+                    setField("start", value);
+                    clearDateErrorsFor("start");
+                  }}
+                  onBlur={(event) => handleDateBlur("start", event)}
+                />
+              )}</Field>
+              <Field label="结束日期" error={dateErrors.end || undefined}>{(field) => (
+                <DateInput
+                  {...field}
+                  ref={endDateRef}
+                  todayMode="local"
+                  calendarLabel="结束日期"
+                  value={draft.end}
+                  onValueChange={(value) => {
+                    setField("end", value);
+                    clearDateErrorsFor("end");
+                  }}
+                  onBlur={(event) => handleDateBlur("end", event)}
+                />
+              )}</Field>
             </>}
             <Field label="阅读状态">{(field) => <Select {...field} value={draft.read} options={STATES}
               onValueChange={(value) => setField("read", value)} />}</Field>
@@ -285,7 +360,7 @@ export function ArticleSelection({ user, filters, setFilters }: {
           </div>
           <div className="report-actions">
             <Button type="submit" variant="secondary"><Search aria-hidden="true" />应用筛选</Button>
-            <Button type="button" variant="ghost" onClick={reset}>重置筛选</Button>
+            <Button ref={resetButtonRef} type="button" variant="ghost" onClick={reset}>重置筛选</Button>
           </div>
         </>}
       </div>
