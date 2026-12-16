@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SharedQuotaView } from "../src/api/ai";
+import type { QuotaTimezoneView, SharedQuotaView } from "../src/api/ai";
 import { FeedbackProvider } from "../src/components/ui/Feedback";
 import { AdminPage } from "../src/features/admin/AdminPage";
 import { FIXTURE_USER, TIME } from "./fixtures/drift";
@@ -12,10 +12,22 @@ const ENV_LIMITED: SharedQuotaView = {
   mode: "limited",
   daily_token_quota: 2_000_000,
   used_today: 12_450,
+  usage_date: "2026-12-16",
+  timezone: "Asia/Shanghai",
   usage_date_utc: "2026-12-15",
   source: "environment",
   env_default_mode: "limited",
   env_default_quota: 2_000_000,
+  updated_at: null,
+  updated_by: null,
+};
+
+const DEFAULT_TIMEZONE: QuotaTimezoneView = {
+  timezone: "Asia/Shanghai",
+  usage_date: "2026-12-16",
+  utc_offset: "+08:00",
+  source: "environment",
+  env_default_timezone: "Asia/Shanghai",
   updated_at: null,
   updated_by: null,
 };
@@ -55,11 +67,16 @@ function setupMock(initial: SharedQuotaView = ENV_LIMITED, options: { putError?:
         has_next: false,
       }));
     }
+    if (url.includes("/admin/quota-timezone")) {
+      return Promise.resolve(Response.json(DEFAULT_TIMEZONE));
+    }
     if (url.includes("/admin/llm-usage")) {
       return Promise.resolve(Response.json({
         summary: { total_tokens: 12_450, prompt_tokens: 8_000, completion_tokens: 4_450, calls: 6, errors: 0, quota_blocked: 0 },
         groups: [],
         items: [],
+        timezone: current.timezone,
+        usage_date: current.usage_date,
         total: 0,
         page: 1,
         page_size: 20,
@@ -124,10 +141,13 @@ describe("共享加工日配额卡片与审计联动", () => {
     const user = userEvent.setup();
     mountAdmin("/admin");
 
-    expect(await screen.findByRole("heading", { level: 3, name: "共享加工日配额" })).toBeVisible();
-    expect(await screen.findByText("12,450 / 2,000,000 Token")).toHaveClass("number");
-    expect(screen.getByText("环境变量默认")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "恢复环境变量默认" })).toBeNull();
+    const heading = await screen.findByRole("heading", { level: 3, name: "共享加工日配额" });
+    expect(heading).toBeVisible();
+    const card = heading.closest(".shared-quota-card") as HTMLElement;
+    expect(await within(card).findByText("12,450 / 2,000,000 Token")).toHaveClass("number");
+    expect(within(card).getByText("环境变量默认")).toBeVisible();
+    expect(within(card).getByText(/按当前实例时区（Asia\/Shanghai）每日 00:00 重置/)).toBeVisible();
+    expect(within(card).queryByRole("button", { name: "恢复环境变量默认" })).toBeNull();
 
     // 实时拦截 0、负数、小数、超大数与空输入，且不发 PUT 请求
     const input = screen.getByRole("textbox", { name: /每日共享加工上限/ });
@@ -148,9 +168,9 @@ describe("共享加工日配额卡片与审计联动", () => {
     await user.clear(input);
     await user.type(input, "500000");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
-    expect(await screen.findByText("12,450 / 500,000 Token")).toBeVisible();
-    expect(screen.getByText("页面自定义")).toBeVisible();
-    expect(screen.getByText(/值班编辑（@fixture-editor）/)).toBeVisible();
+    expect(await within(card).findByText("12,450 / 500,000 Token")).toBeVisible();
+    expect(within(card).getByText("页面自定义")).toBeVisible();
+    expect(within(card).getByText(/值班编辑（@fixture-editor）/)).toBeVisible();
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
       mode: "limited",
       daily_token_quota: 500_000,

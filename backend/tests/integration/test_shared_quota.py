@@ -1,11 +1,13 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import delete, func, select
 
 from app.core.errors import AppError
+from app.core.timezone import DEFAULT_QUOTA_TIMEZONE
 from app.models.accounts import User
 from app.models.providers import LLMQuotaReservation, LLMUsageLog, SystemSetting
 from app.models.sources import Article
@@ -82,15 +84,19 @@ async def test_shared_quota_permissions_csrf_validation_deleted_operator_and_com
                 assert del_res.status_code == 403
                 assert del_res.json()["error"]["code"] == "CSRF_REJECTED"
 
-        # 初始回退环境变量（默认 2,000,000）
+        # 初始回退环境变量（默认 2,000,000，默认时区 Asia/Shanghai）
         initial = await admin.get(SHARED_QUOTA)
         assert initial.status_code == 200
         assert initial.headers.get("cache-control") == "no-store"
-        today_utc = datetime.now(UTC).date().isoformat()
+        now_utc = datetime.now(UTC)
+        today_utc = now_utc.date().isoformat()
+        today_quota = now_utc.astimezone(ZoneInfo(DEFAULT_QUOTA_TIMEZONE)).date().isoformat()
         assert initial.json() == {
             "mode": "limited",
             "daily_token_quota": 2_000_000,
             "used_today": 0,
+            "usage_date": today_quota,
+            "timezone": DEFAULT_QUOTA_TIMEZONE,
             "usage_date_utc": today_utc,
             "source": "environment",
             "env_default_mode": "limited",
@@ -107,6 +113,8 @@ async def test_shared_quota_permissions_csrf_validation_deleted_operator_and_com
             "mode": "disabled",
             "daily_token_quota": 0,
             "used_today": 0,
+            "usage_date": today_quota,
+            "timezone": DEFAULT_QUOTA_TIMEZONE,
             "usage_date_utc": today_utc,
             "source": "environment",
             "env_default_mode": "disabled",

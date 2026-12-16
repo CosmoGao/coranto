@@ -1,14 +1,20 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Activity, ChevronLeft, ChevronRight, CircleAlert } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, CircleAlert, Info } from "lucide-react";
 import { useRef, useState, type FocusEvent, type FormEvent } from "react";
 import type { UserPage } from "../../api/accounts";
 import { sharedQuotaKey, type SharedQuotaView, type UsagePage, type UsageTask } from "../../api/ai";
 import { api, errorMessage } from "../../api/client";
-import { formatTime } from "../../api/sources";
+import { formatTime, formatTimeInTimeZone } from "../../api/sources";
 import { Button } from "../../components/ui/Button";
 import { DateInput, Field, Select } from "../../components/ui/Fields";
 import { Badge, Card, EmptyState, Skeleton, Table } from "../../components/ui/Surfaces";
-import { INVALID_RANGE_MESSAGE, validateDateInput, validateDateRange } from "../../components/ui/dateValue";
+import {
+  getBrowserTimeZone,
+  INVALID_RANGE_MESSAGE,
+  isSameTimeZone,
+  validateDateInput,
+  validateDateRange,
+} from "../../components/ui/dateValue";
 import { formatSharedQuotaUsage, sharedQuotaBadge } from "./SharedQuotaCard";
 
 const TASKS: Record<UsageTask, string> = {
@@ -27,9 +33,11 @@ const number = new Intl.NumberFormat("zh-CN");
 export function LLMUsage({
   userId,
   onAdjustSharedQuota,
+  onAdjustQuotaTimezone,
 }: {
   userId: string;
   onAdjustSharedQuota?: () => void;
+  onAdjustQuotaTimezone?: () => void;
 }) {
   const [draft, setDraft] = useState(EMPTY);
   const [filters, setFilters] = useState(EMPTY);
@@ -144,8 +152,26 @@ export function LLMUsage({
     return users.data?.find(({ value }) => value === entry.user_id)?.label ?? entry.user_id ?? "账号已删除";
   }
 
+  const effectiveTimezone = audit.data?.timezone ?? sharedQuota.data?.timezone;
+  const browserTimezone = getBrowserTimeZone();
+  const showCrossTimezoneNotice = Boolean(
+    effectiveTimezone && browserTimezone && !isSameTimeZone(browserTimezone, effectiveTimezone),
+  );
+
   return <section className="admin-page" aria-labelledby="usage-title">
-    <header className="page-header"><div><h2 id="usage-title">Token 用量审计</h2><p>按 UTC 日期查看模型用量与配额拦截。</p></div></header>
+    <header className="page-header">
+      <div>
+        <h2 id="usage-title">Token 用量审计</h2>
+        <p>
+          {effectiveTimezone
+            ? `按实例时区（${effectiveTimezone}）查看模型用量与配额拦截，与日配额切日口径一致。`
+            : "按实例时区查看模型用量与配额拦截，与日配额切日口径一致。"}
+        </p>
+      </div>
+      {onAdjustQuotaTimezone && (
+        <Button variant="secondary" onClick={onAdjustQuotaTimezone}>调整统计时区</Button>
+      )}
+    </header>
     <Card className="llm-results">
       <form className="usage-filters" onSubmit={apply} aria-label="筛选 Token 用量">
         <Field label="计费归属">
@@ -163,28 +189,30 @@ export function LLMUsage({
           {(props) => <Select {...props} value={draft.model_tier} onValueChange={(v) => field("model_tier", v)}
             options={[{ value: "all", label: "全部档位" }, ...Object.entries(TIERS).map(([value, label]) => ({ value, label }))]} />}
         </Field>
-        <Field label="开始日期（UTC）" error={dateErrors.start || undefined}>
+        <Field label="开始日期" error={dateErrors.start || undefined}>
           {(props) => (
             <DateInput
               {...props}
               ref={startDateRef}
               name="llm-date-from"
-              todayMode="utc"
-              calendarLabel="开始日期（UTC）"
+              todayTimeZone={effectiveTimezone}
+              todayFallback={audit.data?.usage_date}
+              calendarLabel="开始日期"
               value={draft.date_from}
               onValueChange={(value) => field("date_from", value)}
               onBlur={(event) => handleDateBlur("start", event)}
             />
           )}
         </Field>
-        <Field label="结束日期（UTC）" error={dateErrors.end || undefined}>
+        <Field label="结束日期" error={dateErrors.end || undefined}>
           {(props) => (
             <DateInput
               {...props}
               ref={endDateRef}
               name="llm-date-to"
-              todayMode="utc"
-              calendarLabel="结束日期（UTC）"
+              todayTimeZone={effectiveTimezone}
+              todayFallback={audit.data?.usage_date}
+              calendarLabel="结束日期"
               value={draft.date_to}
               onValueChange={(value) => field("date_to", value)}
               onBlur={(event) => handleDateBlur("end", event)}
@@ -197,6 +225,15 @@ export function LLMUsage({
           {users.isError && <Button variant="ghost" onClick={() => void users.refetch()}>重试用户列表</Button>}
         </div>
       </form>
+      {showCrossTimezoneNotice && (
+        <div className="usage-timezone-notice" role="note">
+          <Info aria-hidden="true" />
+          <p>
+            当前审计页统一按实例时区 <strong>{effectiveTimezone}</strong> 统计与展示，与浏览器本地时区{" "}
+            <strong>{browserTimezone}</strong> 不同；筛选器、日历「今天」、按日汇总与明细时间保持一致。
+          </p>
+        </div>
+      )}
       {audit.isPending && <Skeleton label="正在加载用量记录…" variant="table" />}
       {audit.isError && <EmptyState heading="h3" icon={CircleAlert} title="无法加载用量记录" description={errorMessage(audit.error)}
         action={<Button variant="secondary" onClick={() => void audit.refetch()}>重试</Button>} />}
@@ -214,7 +251,7 @@ export function LLMUsage({
                   <>
                     <Badge tone={badge.tone}>{badge.label}</Badge>
                     <span>
-                      今日共享已用（UTC <span className="number">{sharedQuota.data.usage_date_utc}</span>）：
+                      今日共享已用（<span className="number">{sharedQuota.data.usage_date}</span> · {sharedQuota.data.timezone}）：
                       <strong className="number">{formatSharedQuotaUsage(sharedQuota.data)}</strong>
                     </span>
                     <span className="muted">
@@ -242,7 +279,12 @@ export function LLMUsage({
         </dl>
         {!!audit.data.groups.length && <details className="usage-groups">
           <summary>按日、计费方、任务和档位汇总</summary>
-          <Table label="分组用量汇总" caption="按 UTC 日期、用户、任务和模型档位汇总">
+          <Table
+            label="分组用量汇总"
+            caption={effectiveTimezone
+              ? `按实例时区（${effectiveTimezone}）日期、用户、任务和模型档位汇总`
+              : "按实例时区日期、用户、任务和模型档位汇总"}
+          >
             <thead><tr><th scope="col">日期</th><th scope="col">计费方</th><th scope="col">任务与档位</th>
               <th scope="col" className="number">总 Token</th><th scope="col" className="number">配额拦截</th></tr></thead>
             <tbody>{audit.data.groups.map((group) => <tr key={[group.day, group.billed_scope, group.user_id, group.task_type, group.model_tier].join("/")}>
@@ -253,10 +295,17 @@ export function LLMUsage({
         </details>}
         {!!audit.data.items.length && <p className="usage-overflow-hint">横向滚动用量表可查看全部列。</p>}
         {audit.data.items.length ? <Table label="用量记录" caption="模型调用及配额拦截记录">
-          <thead><tr><th scope="col">时间（本地）</th><th scope="col">计费方</th><th scope="col">任务 / 模型</th>
+          <thead><tr><th scope="col">{effectiveTimezone ? `时间（${effectiveTimezone}）` : "时间"}</th><th scope="col">计费方</th><th scope="col">任务 / 模型</th>
             <th scope="col" className="number">输入 / 输出 / 总 Token</th><th scope="col">结果</th></tr></thead>
           <tbody>{audit.data.items.map((entry) => <tr key={entry.id}>
-            <td className="usage-time number">{formatTime(entry.created_at)}</td><td>{account(entry)}</td>
+            <td className="usage-time number">
+              <time
+                dateTime={entry.created_at}
+                title={`浏览器本地：${formatTime(entry.created_at)} · UTC：${formatTimeInTimeZone(entry.created_at, "UTC")}（${entry.created_at}）`}
+              >
+                {formatTimeInTimeZone(entry.created_at, effectiveTimezone)}
+              </time>
+            </td><td>{account(entry)}</td>
             <td>{TASKS[entry.task_type]}<div className="muted">{TIERS[entry.model_tier]} · {entry.model_name}</div></td>
             <td className="number">{[entry.prompt_tokens, entry.completion_tokens, entry.total_tokens].map((value) => number.format(value)).join(" / ")}</td>
             <td><Badge tone={entry.status === "ok" ? "success" : entry.status === "error" ? "danger" : "warning"}>{STATUSES[entry.status]}</Badge>

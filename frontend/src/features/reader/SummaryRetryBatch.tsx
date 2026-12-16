@@ -25,7 +25,7 @@ export function SummaryRetryConfirmation({ selection, close, submitted, focusOnC
     onSuccess: submitted,
   });
 
-  return <Dialog open title="补跑所选摘要" description="补跑会消耗 Token，按实际执行时的 UTC 日额度核算。"
+  return <Dialog open title="补跑所选摘要" description="补跑会消耗 Token，按实际执行时的实例当日配额核算。"
     onOpenChange={(open) => { if (!open && !submit.isPending) close(); }}
     focusOnOpen={() => cancel.current} focusOnClose={focusOnClose}>
     <form className="overlay-form" onSubmit={(event) => {

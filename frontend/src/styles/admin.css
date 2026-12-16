@@ -318,6 +318,186 @@
   gap: var(--space-2);
   flex-shrink: 0;
 }
+.quota-timezone-card {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  min-width: 0;
+}
+.quota-timezone-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.quota-timezone-error {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.quota-timezone-summary {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.quota-timezone-current-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+}
+.quota-timezone-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.quota-timezone-current {
+  font-size: var(--font-size-title-md);
+  line-height: var(--line-height-title-md);
+  font-weight: var(--font-weight-heading);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.quota-timezone-offset {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+.quota-timezone-date {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+}
+.quota-timezone-date strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-label);
+}
+.quota-timezone-meta,
+.quota-timezone-scope {
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+}
+.quota-timezone-meta strong {
+  font-weight: var(--font-weight-label);
+}
+.quota-timezone-form {
+  display: grid;
+  gap: var(--space-4);
+  padding-block-start: var(--space-4);
+  border-block-start: var(--border-width) solid var(--color-border);
+  min-width: 0;
+}
+.quota-timezone-presets-group {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.quota-timezone-presets-label {
+  font-weight: var(--font-weight-label);
+}
+.quota-timezone-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.quota-timezone-preset {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  max-width: 100%;
+  min-height: var(--control-h-compact);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-weight: var(--font-weight-label);
+  cursor: pointer;
+  text-align: start;
+  overflow-wrap: anywhere;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
+}
+.quota-timezone-preset:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  border-color: var(--color-control-border-hover);
+}
+.quota-timezone-preset:active:not(:disabled) {
+  background: var(--color-surface-active);
+  border-color: var(--color-control-border-active);
+}
+.quota-timezone-preset[aria-pressed="true"] {
+  background: var(--color-selected-bg);
+  border-color: var(--color-selected-indicator);
+  color: var(--color-selected-fg);
+}
+.quota-timezone-preset[aria-pressed="true"] .quota-timezone-preset-label {
+  color: var(--color-selected-fg);
+}
+.quota-timezone-preset:disabled {
+  background: var(--color-disabled-bg);
+  border-color: var(--color-disabled-border);
+  color: var(--color-disabled-fg);
+  cursor: not-allowed;
+}
+.quota-timezone-preset:disabled .quota-timezone-preset-label {
+  color: var(--color-disabled-fg);
+}
+.quota-timezone-preset-id {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+.quota-timezone-preset-label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-weight: var(--font-weight-body);
+}
+.quota-timezone-input-field {
+  max-width: 24rem;
+  width: 100%;
+  min-width: 0;
+}
+.quota-timezone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.usage-timezone-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-info-subtle);
+  color: var(--color-info-on-subtle);
+  overflow-wrap: anywhere;
+}
+.usage-timezone-notice > svg {
+  flex: none;
+  margin-block-start: 0.2em;
+}
+.usage-timezone-notice > p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.usage-timezone-notice strong {
+  font-weight: var(--font-weight-label);
+}
 .user-filters {
   display: grid;
   grid-template-columns: minmax(200px, 1.6fr) minmax(120px, 0.6fr) minmax(120px, 0.6fr) auto;
@@ -527,7 +707,7 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 }
 @media (max-width: 767px) {
   .admin-page, .tags-page { gap: var(--space-4); }
-  .llm-results, .tag-preferences, .shared-quota-card { padding: var(--space-4); }
+  .llm-results, .tag-preferences, .shared-quota-card, .quota-timezone-card { padding: var(--space-4); }
   .shared-quota-options { grid-template-columns: minmax(0, 1fr); }
   .shared-quota-audit-bar { padding: var(--space-3); }
   .tag-list { padding: var(--space-2) var(--space-3); }
@@ -559,19 +739,27 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 @media (max-width: 767px), (pointer: coarse) {
   .inline-link,
   .usage-groups summary,
-  .shared-quota-option { min-height: var(--control-h-touch); }
+  .shared-quota-option,
+  .quota-timezone-preset { min-height: var(--control-h-touch); }
   .usage-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
   .usage-filters .llm-actions { min-height: var(--control-h-touch); }
 }
 @media (prefers-reduced-motion: reduce) {
   .admin-page .provider-list > li,
   .tag-row,
-  .shared-quota-option {
+  .shared-quota-option,
+  .quota-timezone-preset {
     transition-duration: 0ms;
   }
 }
 @media (forced-colors: active) {
   .llm-model-options .select-option[aria-selected="true"] { outline-color: Highlight; }
   .shared-quota-option[data-checked="true"] { border-color: Highlight; }
-  .shared-quota-notice { border: var(--border-width) solid CanvasText; }
+  .shared-quota-notice,
+  .usage-timezone-notice { border: var(--border-width) solid CanvasText; }
+  .quota-timezone-preset[aria-pressed="true"] {
+    border-color: Highlight;
+    outline: var(--focus-width) solid Highlight;
+    outline-offset: -2px;
+  }
 }

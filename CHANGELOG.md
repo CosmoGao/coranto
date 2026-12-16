@@ -4,6 +4,22 @@
 
 ## 未发布 [Unreleased]
 
+### 新增与改进
+
+- **实例级「配额与审计时区」统一配置（免重启、零迁移）。** 全站 4 处按自然日切分逻辑（个人日配额 `used_today` 与限流、共享加工日配额 `used_today` 与限流、原生 CLI 每日调用上限 `daily_call_limit`、Token 用量审计筛选与按日汇总）统一按实例时区结算，消除 UTC 切日与本地展示的 8 小时割裂。配置优先级为「系统管理页数据库配置 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > 默认 `Asia/Shanghai`」，复用 `system_settings` 表独立键 `quota_timezone`（维持 Alembic `0021_processing_queue_cancel_states`），在 `backend` 与 `worker` 间免重启即时生效。详见 [实例级配额与审计时区架构说明](docs/architecture-quota-timezone.md)。
+- **系统管理页可视化配置与审计页四处口径对齐。** 在「系统管理 → 用户与日配额」新增紧凑的「配额与审计时区」卡片（支持常用 IANA 快捷选择、任意标准 IANA 手填校验与「恢复默认时区」二次确认）。「Token 用量审计」页的日期筛选器（`开始日期` / `结束日期`）、日历「今天」、共享配额条、按日汇总与明细 `时间（<timezone>）` 列全部统一按当前生效实例时区统计与呈现；浏览器时区与实例时区不一致时自动展示跨时区提示，并提供「调整统计时区」快捷跳转。同步统一全站配额卡片、用户编辑、原生 CLI 上限及重试确认弹窗文案，移除硬编码 `UTC` 口径。
+- **DST 安全自然日边界与容器 `tzdata` 显式保障。** 自然日查询与配额切日按目标 IANA 时区真实日历自然日 `[D 00:00, D+1 00:00)` 换算 UTC 半开区间，正确处理 23 小时春跳日、25 小时秋拨日、午夜跳时区及 `0001-01-01`/`9999-12-31` 边界。`backend/pyproject.toml` 显式声明 `tzdata>=2025.1`，并在 `backend/Dockerfile` 构建期与 CI 镜像冒烟中校验 IANA 时区加载。
+- **API 契约演进与向后兼容。**
+  - 新增 [`GET/PUT/DELETE /api/v1/admin/quota-timezone`](docs/api.md#配额与审计时区)，仅限管理员浏览器会话，写请求受 `Origin` CSRF 校验，响应携带 `Cache-Control: no-store`，执行 Python `zoneinfo` 与 PostgreSQL `pg_timezone_names` 双校验。既有 `GET/PATCH /api/v1/admin/system-settings` 保持仅处理 `auto_enrich_enabled`。
+  - `GET /api/v1/admin/llm-usage`（`UsagePage`）向后兼容新增 `timezone` 与 `usage_date` 字段。
+  - `GET/PUT/DELETE /api/v1/admin/shared-quota`（`SharedQuotaView`）新增规范主字段 `usage_date` 与 `timezone`；原 `usage_date_utc` 标注为 **deprecated** 并短期保留（继续返回真实 UTC 自然日以保证语义一致），新调用方应迁移至 `usage_date` 与 `timezone`。
+
+### 升级说明（零迁移行为变更）
+
+- **无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无新增必填环境变量。**
+- 既有部署（包含已配置 `TZ=Asia/Shanghai` 的部署）升级后，个人/共享日配额切日、原生 CLI 每日调用上限与 Token 用量审计将自动由 UTC 平滑切换为实例默认时区（`Asia/Shanghai` 或部署环境中的 `TZ`），不会修改或删除任何历史 `llm_usage_logs`。
+- 如某部署希望维持按 UTC 结算，可在升级后前往「系统管理 → 用户与日配额 → 配额与审计时区」一键选择并保存 `UTC`，或在部署环境中设置 `CORANTO_QUOTA_TIMEZONE=UTC`（或 `TZ=UTC`）。
+
 ## [v0.8.2](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2) - 2026-12-16
 
 ### 修复

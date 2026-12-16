@@ -1,7 +1,8 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from socket import AF_INET, SOCK_STREAM, socket
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from arq import func
@@ -11,12 +12,13 @@ from sqlalchemy import select
 from uvicorn import Config, Server
 
 from app.core import ssrf
+from app.core import timezone as tz_core
 from app.core.errors import AppError
 from app.core.redis import make_redis
+from app.core.timezone import DEFAULT_QUOTA_TIMEZONE, current_day_bounds_utc
 from app.models.providers import LLMProvider, LLMUsageLog
 from app.models.reader import ArticleEnrichment, Tag
 from app.models.sources import Article, JobRun, Source, Subscription
-from app.services.ai import quota as quota_module
 from app.services.ai.enricher import EnrichedArticle
 from app.services.ai.provider import LLMClient
 from app.services.ai.queue import ai_job_id, enqueue_ai
@@ -362,15 +364,9 @@ async def test_retry_shared_summary_visibility_and_utc_budget(
         stale = await admin.post(retry_url, json=body)
         assert stale.status_code == 409 and stale.json()["error"]["details"] == {"status": "failed"}
 
-        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        _, midnight, _ = current_day_bounds_utc(ZoneInfo(DEFAULT_QUOTA_TIMEZONE))
         quota_now = midnight - timedelta(seconds=1)
-
-        class QuotaClock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return quota_now.astimezone(tz)
-
-        monkeypatch.setattr(quota_module, "datetime", QuotaClock)
+        monkeypatch.setattr(tz_core, "utc_now", lambda: quota_now)
         app.state.settings.coranto_shared_daily_token_quota = 23
         async with app.state.sessions() as db:
             db.add(
@@ -576,6 +572,8 @@ async def test_ingest_once_translate_on_demand_and_shared_cache(
             "quota_blocked": 0,
         }
         assert summary.json()["groups"][0]["billed_scope"] == "user"
+        assert summary.json()["timezone"] == "Asia/Shanghai"
+        assert summary.json()["usage_date"] == summary.json()["groups"][0]["day"]
         assert (await member.get(USAGE)).status_code == 403
 
 

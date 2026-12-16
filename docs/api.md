@@ -293,11 +293,11 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 
 ## 共享加工日配额
 
-下列路径相对于 `/api/v1`，仅允许管理员浏览器会话（未登录返回 `401 UNAUTHORIZED`，普通成员返回 `403 FORBIDDEN`，API Key 返回 `403 SESSION_REQUIRED`）。写请求须通过 `Origin` 校验（失败返回 `403 CSRF_REJECTED`），全部响应携带 `Cache-Control: no-store`。数据库保存的配置优先于部署环境变量 `CORANTO_SHARED_DAILY_TOKEN_QUOTA`，在后端与 Worker 间免重启实时生效；架构细节见 [共享加工日配额架构说明](architecture-shared-quota.md)。
+下列路径相对于 `/api/v1`，仅允许管理员浏览器会话（未登录返回 `401 UNAUTHORIZED`，普通成员返回 `403 FORBIDDEN`，API Key 返回 `403 SESSION_REQUIRED`）。写请求须通过 `Origin` 校验（失败返回 `403 CSRF_REJECTED`），全部响应携带 `Cache-Control: no-store`。数据库保存的配置优先于部署环境变量 `CORANTO_SHARED_DAILY_TOKEN_QUOTA`，在后端与 Worker 间免重启实时生效；切日口径遵循实例「配额与审计时区」，架构细节见 [共享加工日配额架构说明](architecture-shared-quota.md) 与 [实例级配额与审计时区架构说明](architecture-quota-timezone.md)。
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| `GET /admin/shared-quota` | 返回当前生效共享日配额视图（`mode`、`daily_token_quota`、`used_today`、`usage_date_utc`、`source`、`env_default_mode`、`env_default_quota`、`updated_at`、`updated_by`）。若最近操作人账号已被删除，`updated_by` 回退为 `null`。 |
+| `GET /admin/shared-quota` | 返回当前生效共享日配额视图（`mode`、`daily_token_quota`、`used_today`、`usage_date`、`timezone`、`usage_date_utc`（deprecated）、`source`、`env_default_mode`、`env_default_quota`、`updated_at`、`updated_by`）。若最近操作人账号已被删除，`updated_by` 回退为 `null`。 |
 | `PUT /admin/shared-quota` | 更新共享日配额覆盖配置（`extra="forbid"`），返回更新后的 `SharedQuotaView`。 |
 | `DELETE /admin/shared-quota` | 幂等清除数据库覆盖配置，立即回退至环境变量 `CORANTO_SHARED_DAILY_TOKEN_QUOTA` 默认语义与数值，返回 HTTP 200 及更新后的 `SharedQuotaView`。 |
 
@@ -307,6 +307,8 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 - **不限**：`{"mode": "unlimited", "daily_token_quota": null}`（可省略 `daily_token_quota`；传入 `0` 或任意整数返回 `422`）。不限模式下仍正常写入 `llm_usage_logs`，且原生 CLI 服务的 `daily_call_limit` 限制继续生效。
 - **暂停共享加工（0）**：`{"mode": "disabled", "daily_token_quota": 0}`（`daily_token_quota` 仅接受 `null` 或 `0`；传入正整数返回 `422`）。暂停后，新的 `system_shared` 调用拦截并返回 HTTP `429 QUOTA_EXCEEDED`（提示「共享加工已暂停（当前共享日限额为 0），请联系管理员调整后再试。」）；按日限额已耗尽时仍返回 HTTP `429 QUOTA_EXCEEDED`（提示「今日共享加工 Token 预算已用尽。」）。
 
+> 字段过渡说明：`usage_date`（当前生效实例时区自然日 `YYYY-MM-DD`，与 `used_today` 严格对齐）与 `timezone` 为规范主字段；`usage_date_utc` 标注为 **deprecated**，短期保留并返回真实 UTC 自然日以维持语义一致与向后兼容，新调用方应使用 `usage_date` 与 `timezone`。
+
 响应示例（`GET /api/v1/admin/shared-quota`）：
 
 ```json
@@ -314,6 +316,8 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
   "mode": "limited",
   "daily_token_quota": 2000000,
   "used_today": 12450,
+  "usage_date": "2026-12-16",
+  "timezone": "Asia/Shanghai",
   "usage_date_utc": "2026-12-15",
   "source": "environment",
   "env_default_mode": "limited",
@@ -322,6 +326,37 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
   "updated_by": null
 }
 ```
+
+## 配额与审计时区
+
+下列路径相对于 `/api/v1`，权限与安全边界与 `/admin/shared-quota` 一致（仅限管理员浏览器会话：未登录 `401 UNAUTHORIZED`、普通成员 `403 FORBIDDEN`、API Key `403 SESSION_REQUIRED`；写请求校验 `Origin`，失败返回 `403 CSRF_REJECTED`；全部响应携带 `Cache-Control: no-store`）。解析优先级为「页面数据库配置 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > `Asia/Shanghai`」，修改后在后端与 Worker 间免重启实时生效，架构细节见 [实例级配额与审计时区架构说明](architecture-quota-timezone.md)。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /admin/quota-timezone` | 返回当前生效实例时区视图（`timezone`、`usage_date`、`utc_offset`、`source`、`env_default_timezone`、`updated_at`、`updated_by`）。若操作人账号已删除，`updated_by` 回退为 `null`。 |
+| `PUT /admin/quota-timezone` | 更新数据库时区覆盖配置（请求体 `{"timezone": "<IANA>"}`，`extra="forbid"`，严格字符串且上限 64 字符），先后执行 Python `zoneinfo` 严格标准 IANA 校验与 PostgreSQL `pg_timezone_names` 校验，非法值返回 `422 VALIDATION_ERROR`（并在 `error.details.fields.timezone` 返回中文提示），成功返回更新后的 `QuotaTimezoneView`。 |
+| `DELETE /admin/quota-timezone` | 幂等清除数据库覆盖配置，立即回退至环境变量默认时区（`CORANTO_QUOTA_TIMEZONE` > `TZ` > `Asia/Shanghai`），返回 HTTP 200 及更新后的 `QuotaTimezoneView`。 |
+
+响应示例（`GET /api/v1/admin/quota-timezone`）：
+
+```json
+{
+  "timezone": "Asia/Shanghai",
+  "usage_date": "2026-12-16",
+  "utc_offset": "+08:00",
+  "source": "environment",
+  "env_default_timezone": "Asia/Shanghai",
+  "updated_at": null,
+  "updated_by": null
+}
+```
+
+### Token 用量审计查询
+
+`GET /admin/llm-usage`（仅管理员浏览器会话，`Cache-Control: no-store`）支持 `user_id`、`billed_scope`、`task_type`、`model_tier`、`date_from`、`date_to`（`YYYY-MM-DD`）、`page`、`page_size`（`20`/`50`/`100`）：
+
+- `date_from` / `date_to` 统一按当前生效实例时区的 DST 安全自然日半开区间 `[start_utc, end_utc)` 过滤，起止逆序返回 `422 VALIDATION_ERROR`（「开始日期须早于或等于结束日期。」）。
+- `groups[].day` 按 `timezone(<effective_tz>, created_at)::date` 分组输出 `YYYY-MM-DD`，与日配额 `used_today` 100% 一致；响应体向后兼容返回 `timezone`（当前生效 IANA 时区）与 `usage_date`（当前实例自然日 `YYYY-MM-DD`）。
 
 在 `POST /admin/llm-providers` 或对应 PATCH 中指定 `provider_type=cli_native`、`cli_engine`、轻量/推理模型及可选 `cli_config`（`max_concurrency`、`timeout_seconds`、`daily_call_limit`）。引擎标识为 `codex`、`agy`、`codebuddy`、`grok_build`。`GET /admin/cli-runner/capabilities` 返回 `enabled`、`healthy`、`max_concurrency`（当前生效的 Runner 全局并发上限，未启用、离线或旧版 Runner 为 `null`）与 `engines`（各引擎安装状态和版本），离线或异常时另返回错误码 `code`。`POST /admin/llm-providers/{id}/test` 仅测试对话模型，成功返回 `ok` 和 `latency_ms`；原生 CLI 遇 `503 CLI_RUNNER_BUSY` 时快速失败且不写入错误用量日志、不扣减 `daily_call_limit`。从 `0020` 起，对话服务的创建、更新和视图移除向量模型与绑定字段。旧客户端需改用下方独立接口。
 

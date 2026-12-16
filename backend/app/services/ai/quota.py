@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from uuid import UUID
 
@@ -8,34 +8,56 @@ from sqlalchemy import Date, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from uuid6 import uuid7
 
+from app.core import timezone as tz_core
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.timezone import current_day_bounds_utc, local_day_end_utc, local_day_start_utc
 from app.models.accounts import User
 from app.models.providers import EmbeddingProvider, LLMProvider, LLMQuotaReservation, LLMUsageLog
 from app.schemas.ai import ModelTier, TaskType, UsagePage, UsageStatus, UsageView
 from app.services.auth_service import usage_today
-from app.services.system_settings_service import effective_shared_quota_limit
+from app.services.system_settings_service import (
+    effective_quota_timezone,
+    effective_shared_quota_limit,
+)
 
 RESERVATION_TTL = timedelta(seconds=45)
 STUDIO_TASKS = ("scraper_generate", "scraper_refine")
 
 
-async def shared_usage_snapshot(db: AsyncSession) -> tuple[int, str]:
-    today = datetime.now(UTC).date()
-    start = datetime.combine(today, time.min, UTC)
+@dataclass(frozen=True)
+class SharedUsageSnapshot:
+    used_today: int
+    usage_date: str
+    timezone: str
+    usage_date_utc: str
+
+
+async def shared_usage_snapshot(
+    db: AsyncSession, settings: Settings, *, now: datetime | None = None
+) -> SharedUsageSnapshot:
+    current_utc = tz_core.utc_now() if now is None else now.astimezone(UTC)
+    tz_name, tz = await effective_quota_timezone(db, settings)
+    today, start, end = current_day_bounds_utc(tz, now=current_utc)
     used = await db.scalar(
         select(func.sum(LLMUsageLog.total_tokens)).where(
             LLMUsageLog.billed_scope == "system_shared",
             LLMUsageLog.created_at >= start,
-            LLMUsageLog.created_at < start + timedelta(days=1),
+            LLMUsageLog.created_at < end,
         )
     )
-    return int(used or 0), today.isoformat()
+    return SharedUsageSnapshot(
+        used_today=int(used or 0),
+        usage_date=today.isoformat(),
+        timezone=tz_name,
+        usage_date_utc=current_utc.date().isoformat(),
+    )
 
 
-async def shared_usage_today(db: AsyncSession) -> int:
-    used, _ = await shared_usage_snapshot(db)
-    return used
+async def shared_usage_today(
+    db: AsyncSession, settings: Settings, *, now: datetime | None = None
+) -> int:
+    return (await shared_usage_snapshot(db, settings, now=now)).used_today
 
 
 @dataclass(frozen=True)
@@ -83,12 +105,15 @@ class Quota:
                 raise AppError(404, "NOT_FOUND", "计费账号已不可用。")
             if limit == 0:
                 return None, 0
-            return limit, (await usage_today(db, [charge.user_id])).get(charge.user_id, 0)
+            now = tz_core.utc_now()
+            return limit, (await usage_today(db, [charge.user_id], self.settings, now=now)).get(
+                charge.user_id, 0
+            )
 
         limit = await effective_shared_quota_limit(db, self.settings)
         if limit is None:
             return None, 0
-        return limit, await shared_usage_today(db)
+        return limit, await shared_usage_today(db, self.settings, now=tz_core.utc_now())
 
     @staticmethod
     async def _lock(db: AsyncSession, charge: Charge) -> None:
@@ -184,14 +209,15 @@ class Quota:
         )
         limit = (config or {}).get("daily_call_limit")
         if limit:
-            start = datetime.combine(datetime.now(UTC).date(), time.min, UTC)
+            _, tz = await effective_quota_timezone(db, self.settings)
+            _, start, end = current_day_bounds_utc(tz, now=tz_core.utc_now())
             calls = await db.scalar(
                 select(func.count())
                 .select_from(LLMUsageLog)
                 .where(
                     LLMUsageLog.provider_id == charge.provider_id,
                     LLMUsageLog.created_at >= start,
-                    LLMUsageLog.created_at < start + timedelta(days=1),
+                    LLMUsageLog.created_at < end,
                     LLMUsageLog.status != "quota_blocked",
                 )
             )
@@ -224,7 +250,7 @@ class Quota:
                     await self._reserve_cli_call(db, charge, reservation)
                     await db.commit()
                     return reservation
-                now = datetime.now(UTC)
+                now = tz_core.utc_now()
                 held = (
                     await db.scalar(
                         select(func.sum(LLMQuotaReservation.tokens)).where(
@@ -323,6 +349,7 @@ def _usage_columns():
 
 async def usage_page(
     db: AsyncSession,
+    settings: Settings,
     *,
     user_id: UUID | None,
     scope: str | None,
@@ -332,9 +359,12 @@ async def usage_page(
     date_to: date | None,
     page: int,
     page_size: int,
+    now: datetime | None = None,
 ) -> UsagePage:
     if date_from and date_to and date_from > date_to:
         raise AppError(422, "VALIDATION_ERROR", "开始日期须早于或等于结束日期。")
+    tz_name, tz = await effective_quota_timezone(db, settings)
+    today, _, _ = current_day_bounds_utc(tz, now=now)
     filters = [
         field == value
         for field, value in (
@@ -346,18 +376,20 @@ async def usage_page(
         if value is not None
     ]
     if date_from:
-        filters.append(LLMUsageLog.created_at >= datetime.combine(date_from, time.min, UTC))
-    if date_to and date_to < date.max:
-        filters.append(
-            LLMUsageLog.created_at < datetime.combine(date_to + timedelta(days=1), time.min, UTC)
-        )
+        start_utc = local_day_start_utc(date_from, tz)
+        if start_utc is not None:
+            filters.append(LLMUsageLog.created_at >= start_utc)
+    if date_to:
+        end_utc = local_day_end_utc(date_to, tz)
+        if end_utc is not None:
+            filters.append(LLMUsageLog.created_at < end_utc)
 
     totals = (
         (await db.execute(select(*_usage_columns()).select_from(LLMUsageLog).where(*filters)))
         .mappings()
         .one()
     )
-    day = func.timezone("UTC", LLMUsageLog.created_at).cast(Date).label("day")
+    day = func.timezone(tz_name, LLMUsageLog.created_at).cast(Date).label("day")
     group_by = (
         LLMUsageLog.user_id,
         LLMUsageLog.billed_scope,
@@ -385,6 +417,8 @@ async def usage_page(
         items=[UsageView.model_validate(record) for record in records],
         summary=totals,
         groups=[{**row, "day": row["day"].isoformat()} for row in groups],
+        timezone=tz_name,
+        usage_date=today.isoformat(),
         total=total,
         page=page,
         page_size=page_size,

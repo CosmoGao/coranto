@@ -85,7 +85,7 @@ async def login(data: Login, request: Request, response: Response, db: DB) -> Us
 
     token = create_session(request, db, user)
     await flush_account(db)
-    result = await user_view(db, user)
+    result = await user_view(db, user, request.app.state.settings)
     await db.commit()
     set_session_cookie(request, response, token)
     return result
@@ -103,8 +103,8 @@ async def logout(request: Request, response: Response, identity: SessionSignedIn
 
 
 @router.get("/me")
-async def me(identity: SignedIn, db: DB) -> UserView:
-    return await user_view(db, identity.user)
+async def me(request: Request, identity: SignedIn, db: DB) -> UserView:
+    return await user_view(db, identity.user, request.app.state.settings)
 
 
 @router.patch("/me/preferences")
@@ -140,6 +140,6 @@ async def update_preferences(
     ).items():
         setattr(user, field, value)
     await flush_account(db)
-    result = await user_view(db, user)
+    result = await user_view(db, user, request.app.state.settings)
     await db.commit()
     return result

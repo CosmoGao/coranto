@@ -68,11 +68,71 @@ export function getWeekdayMon0(year: number, month: number, day: number): number
   return (makeUtcDate(year, month, day).getUTCDay() + 6) % 7;
 }
 
+const isoDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
 export function getTodayIsoDate(mode: TodayMode = "local", now: Date = new Date()): string {
   if (mode === "utc") {
     return formatIsoDate(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
   }
   return formatIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate());
+}
+
+export function getTodayIsoDateInTimeZone(timeZone: string, now: Date = new Date()): string | null {
+  const trimmed = timeZone.trim();
+  if (!trimmed) return null;
+  let formatter = isoDateFormatterCache.get(trimmed);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", {
+        timeZone: trimmed,
+        calendar: "gregory",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      isoDateFormatterCache.set(trimmed, formatter);
+    } catch {
+      return null;
+    }
+  }
+  const parts = formatter.formatToParts(now);
+  const year = Number(parts.find((part) => part.type === "year")?.value);
+  const month = Number(parts.find((part) => part.type === "month")?.value);
+  const day = Number(parts.find((part) => part.type === "day")?.value);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return null;
+  }
+  return formatIsoDate(year, month, day);
+}
+
+export function getBrowserTimeZone(): string | null {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return resolved || null;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalTimeZone(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).resolvedOptions().timeZone;
+    if (resolved === "Etc/UTC" || resolved === "Etc/GMT" || resolved === "GMT") {
+      return "UTC";
+    }
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+export function isSameTimeZone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = canonicalTimeZone(a);
+  const right = canonicalTimeZone(b);
+  if (!left || !right) return false;
+  return left === right;
 }
 
 export function addDaysClamped(parts: IsoDateParts, deltaDays: number): IsoDateParts {
