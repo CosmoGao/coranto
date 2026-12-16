@@ -4,11 +4,63 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.8.2](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2) - 2026-12-16
+
 ### 修复
 
-- **全站日期输入框占位与交互统一。** 将「系统管理 → Token 用量审计」与「报告 → 选材 → 高级筛选 → 自定义日期」全部 4 处原生 `<input type="date">` 替换为共享受控 `DateInput` 日历组件，空态占位与输入格式统一为 `YYYY-MM-DD`，彻底消除 Chromium 中文环境下的 `yyyy/mm/日` 中英混杂占位缺陷；支持键盘输入/粘贴、日历弹层点选、年月切换、一键清除与完整键盘导航，并区分 UTC 今日（Token 用量审计）与本地今日（报告选材）。
-- **日期校验与报错文案统一。** 两处页面统一执行 `0001-01-01` 至 `9999-12-31` 严格公历校验，非法日期在失焦或提交时提示「请输入有效日期，格式为 YYYY-MM-DD。」并聚焦首个错误字段；将「Token 用量审计」区间逆序报错文案统一为「开始日期须早于或等于结束日期。」。
-- **中文浏览器回归防线。** `frontend/playwright.config.ts` 全局启用 `locale: "zh-CN"`，`frontend-ci` 新增 `date-input.browser.spec.ts` 必跑回归，覆盖中/英文 locale、多视口、200% 缩放、浅深主题、无障碍（WCAG 2.1 AA）及定时简报运行时间只读核查。
+- **四个日期框统一使用 `YYYY-MM-DD`。** 「系统管理 → Token 用量审计」和「报告 → 选材 → 高级筛选 → 自定义日期」均改用共享的 `DateInput`，解决中文 Chromium 显示 `yyyy/mm/日` 的问题。支持输入、粘贴、日历点选、切换年月、键盘导航和一键清除。审计页的「今天」按 UTC 计算，报告选材按本地时区计算。[日期控件 #78](https://github.com/CosmoGao/coranto/pull/78)
+- **两页采用相同的校验规则。** 日期范围为 `0001-01-01` 至 `9999-12-31`。输入框失焦或提交时检查日期是否合法，提交失败时保留输入并聚焦首个错误字段。
+  - 无效日期提示「请输入有效日期，格式为 YYYY-MM-DD。」
+  - 起止逆序提示「开始日期须早于或等于结束日期。」
+
+### 测试与构建
+
+- Playwright 默认使用 `zh-CN`。`frontend-ci` 新增日期专项回归，覆盖中英文浏览器、桌面和移动端、200% 缩放、浅深主题、无障碍和定时简报运行时间的默认显示。
+- `sandbox-ci` 与 `frontend-ci` 在安装 Playwright 依赖前移除运行器预装的 Microsoft apt 源，避免该源返回 HTTP 403 阻断构建。[CI 修复 #79](https://github.com/CosmoGao/coranto/pull/79)
+
+### 安装与从 v0.8.1 升级
+
+**无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无后端 API 与环境变量变更。**
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.8.2/README.md#快速启动ghcr-预构建镜像)生成独立的应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.8.2`。使用原生 CLI 时配置 Runner 地址、共享密钥并启用 `cli` profile。
+
+1. 记录 [v0.8.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1)、PostgreSQL 和 Redis 镜像版本及原配置。暂停流量，等待在途任务结束，停止应用写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.8.2/README.md#升级前备份与回退)加密保存并验证同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 和 Redis 冷卷、配置和密钥。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。
+2. 保留原 Compose 项目、网络、持久卷、`CORANTO_SECRET_KEY`、仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.8.2`。
+3. 运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。使用 Portainer 时更新并重新部署原 Stack。
+4. 检查各服务健康状态，确认 `/api/v1/healthz` 与 `/api/v1/readyz` 返回 HTTP 200，`/api/v1/version` 返回 `v0.8.2 / 0e7a84c`。用 `docker compose exec backend alembic current` 核对数据库版本。在中文浏览器中检查四个空日期框是否显示 `YYYY-MM-DD`，验证日历选取、非法日期和逆序提示。
+
+### 回退至 v0.8.1
+
+暂停流量，等待任务排空，停止新版应用及已启用的 Runner。核对升级后的写入，保留原密钥和 PostgreSQL、Redis、`cli_homes` 卷，直接切回 [v0.8.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1)及对应配置，重建应用容器，**无需数据库降级**。确认版本为 `v0.8.1 / 06d6682`、数据库仍为 `0021_processing_queue_cancel_states` 且各服务健康后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.8.2`](https://github.com/CosmoGao/coranto/tree/v0.8.2) 指向 [`0e7a84ca5dbb78b57cd165c251b7f0fa939108fa`](https://github.com/CosmoGao/coranto/commit/0e7a84ca5dbb78b57cd165c251b7f0fa939108fa)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49712704686) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49714880909) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.8.2`、`0.8` 和 `latest` 均指向该镜像的同一多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.8.2@sha256:bc0cd842ec9280a3e682ea07b4bd828d4e131a0f80a1a83f96c7a8ca2122bb73`
+- `ghcr.io/cosmogao/coranto-web:v0.8.2@sha256:c31ae499f97327570659ee9b05a8c5ba2ed2415db2c4411fdae07530a4e439c5`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.8.2@sha256:39e910beb0cbed0227ce6298e5defd0c76300aec8eba3a55292f3a1bc5f09317`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.8.2@sha256:9a639b6ce197887bfffbde75e75ebe4e367be7cdb1f92de9b1e1d7b77567be88`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:c524973279fd05a036d4050c948a729012c9b998fe3b5d124f23b723eeb3e8b3` | `sha256:76ef869acfd4912d635726d8057b3c9a6d80b1da9ae861810b6bb2c81cc7d4f8` |
+| web | `sha256:5c7ca9a7781092502b906c52bca4e1f5bf8532785b2908e0b0027d6b1ed56202` | `sha256:1a60c27ae9a71386a53c11ac4f2412036533fcf9112a3b316955f73a8f25142f` |
+| sandbox | `sha256:7505063dd53a6e294772e141f13665786ff67d677beb3a5e8c0d71cd88afe0e9` | `sha256:653b2443443737cc954233647af6ba2b873e2db43e7658989bc00a1684b6d4ac` |
+| cli-runner | `sha256:5aad7d48087f96802714b78a3a2476fbb00033481fa7d60996f9248247de4faf` | `sha256:cc3f03df27257dfb406fd29fcb699a1ae68601b046e5af5f886006fea758324c` |
+
+八份平台配置的 OCI 标签均与来源 `https://github.com/CosmoGao/coranto`、版本 `v0.8.2`、上述完整提交和许可证 `Apache-2.0` 一致。使用空 Docker 配置，按索引摘要匿名拉取四张 `linux/amd64` 镜像和 `linux/arm64` Web 镜像。
+
+两个架构的 Web 静态产物与发布提交的本地构建一致，Nginx 配置、9 个 SVG/PNG 文件和站点清单与源码一致。`linux/amd64` Web 容器的 `/site.webmanifest` 返回 HTTP 200 和 `application/manifest+json`，保留 CSP、`X-Content-Type-Options`、`X-Frame-Options` 和 `Referrer-Policy`。CSP 与内联主题脚本哈希匹配。使用模拟数据在该容器上运行的 7 项日期专项浏览器测试全部通过。
+
+</details>
+
+本版还包含 [v0.8.1 发布文档 #77](https://github.com/CosmoGao/coranto/pull/77)。[完整变更](https://github.com/CosmoGao/coranto/compare/v0.8.1...v0.8.2)
 
 ## [v0.8.1](https://github.com/CosmoGao/coranto/releases/tag/v0.8.1) - 2026-12-15
 
