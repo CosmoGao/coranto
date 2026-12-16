@@ -1,3 +1,6 @@
+import os
+import stat
+import tempfile
 from pathlib import Path
 
 
@@ -8,13 +11,19 @@ def credential_dir(engine, home):
 
 
 def account_files(directory):
-    return sorted(
-        path
-        for path in directory.glob("*.info")
-        if path.is_file()
-        and path.stat().st_size
-        and not path.with_suffix(".info.logged-out").exists()
-    )
+    files = []
+    for path in directory.glob("*.info"):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        if (
+            stat.S_ISREG(info.st_mode)
+            and info.st_size
+            and not path.with_suffix(".info.logged-out").exists()
+        ):
+            files.append(path)
+    return sorted(files)
 
 
 def auth_revision(config: Path, engine="codex") -> str | None:
@@ -40,5 +49,16 @@ def rejected_auth(config, engine="codex"):
 
 
 def mark_rejected(config, engine, revision):
-    if revision and revision == auth_revision(config, engine):
-        (config / ".coranto-rejected-auth").write_text(revision)
+    if not revision or revision != auth_revision(config, engine):
+        return
+    target = config / ".coranto-rejected-auth"
+    fd, raw_tmp = tempfile.mkstemp(prefix=".coranto-rejected-auth.", dir=config)
+    tmp = Path(raw_tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(revision)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

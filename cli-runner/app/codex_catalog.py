@@ -8,7 +8,7 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 
-from app.credentials import auth_revision
+from app.credentials import auth_revision, mark_rejected
 from app.output import RunnerError
 from app.runtime_upgrade import resolve_binary
 
@@ -86,5 +86,5 @@ async def retry_catalog(run, env, max_bytes):
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())
     if status == 401 and revision is not None and revision == auth_revision(config):
-        (config / ".coranto-rejected-auth").write_text(revision)
+        mark_rejected(config, "codex", revision)
         raise RunnerError("CLI_AUTH_REQUIRED")

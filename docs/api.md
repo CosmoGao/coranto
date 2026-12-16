@@ -366,7 +366,7 @@ coranto packs subscribe "$PACK_ID" --create-group "团队观测" -o json
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| GET /status | 返回 installed、version、authenticated |
+| GET /status | 返回 installed、version、authenticated；只读探测与推理执行槽位解耦，不受推理满载阻塞，仅在凭据注销、目录交接、模型目录独占刷新或独立探测并发超限时返回 `503 CLI_RUNNER_BUSY` |
 | POST /sessions | JSON 对象，可选 mode；默认依引擎选择 device、authorization_code 或 callback，Grok 可选 oauth。201 返回 session_id、provider_id、engine、mode、status、expires_at |
 | GET /sessions/{id}/events | SSE 事件 output、auth_prompt、status、heartbeat，断线携带 Last-Event-ID 续传。终态 authenticated、failed、expired、closed |
 | POST /sessions/{id}/input | 单个 text 或 key。当前登录步骤接受单行文本或 enter、up、down、tab、escape、ctrl_c |

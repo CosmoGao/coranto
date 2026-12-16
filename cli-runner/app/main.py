@@ -11,21 +11,11 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app import upgrade_api
+from app import executor, upgrade_api
 from app.adapters import ADAPTER_REGISTRY, Command, Engine, Execute
 from app.auth_api import router as auth_router
 from app.auth_api import sessions
 from app.catalog import provider_model_names
-from app.executor import (
-    STATUSES,
-    capacity,
-    capture,
-    execute,
-    inspect_binary,
-    is_authenticated,
-    max_concurrency,
-    workspace,
-)
 from app.handoffs import router as handoff_router
 from app.output import RunnerError
 from app.runtime_upgrade import clean_staging
@@ -40,6 +30,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        await executor.capacity.close()
         await upgrade_api.upgrades.close()
         pending = list(sessions.sessions.values())
         for session in pending:
@@ -68,7 +59,7 @@ async def invalid(request, error):
 
 @app.exception_handler(RunnerError)
 async def failure(request, error):
-    return JSONResponse({"code": error.code}, status_code=STATUSES[error.code])
+    return JSONResponse({"code": error.code}, status_code=executor.STATUSES[error.code])
 
 
 @app.get("/healthz")
@@ -79,7 +70,7 @@ async def health():
 @router.get("/capabilities")
 async def capabilities():
     async def info(engine, adapter):
-        version = await inspect_binary(adapter)
+        version = await executor.inspect_binary(adapter)
         return dict(
             engine=engine,
             display_name=adapter.display_name,
@@ -91,7 +82,7 @@ async def capabilities():
         )
 
     return {
-        "max_concurrency": max_concurrency(),
+        "max_concurrency": executor.max_concurrency(),
         "engines": await asyncio.gather(*(info(k, v) for k, v in ADAPTER_REGISTRY.items())),
     }
 
@@ -99,26 +90,36 @@ async def capabilities():
 @router.get("/providers/{provider_id}/status")
 async def status(provider_id: UUID, engine: Engine, staged: bool = False):
     adapter = ADAPTER_REGISTRY[engine]
-    version = await inspect_binary(adapter)
-    authenticated = False
-    if version:
-        async with capacity.slot(provider_id, 1, staged=staged):
-            with workspace(provider_id, adapter, staged=staged) as (run, home, env):
-                authenticated = await is_authenticated(engine, run, home, env)
-    return dict(
-        installed=bool(version),
-        version=version,
-        authenticated=authenticated,
-        account_hint=None,
-        detail=None,
+
+    async def probe():
+        version = await executor.inspect_binary(adapter)
+        authenticated = False
+        if version:
+            async with executor.capacity.probe(provider_id, staged=staged):
+                with executor.workspace(provider_id, adapter, staged=staged) as (
+                    run,
+                    home,
+                    env,
+                ):
+                    authenticated = await executor.is_authenticated(engine, run, home, env)
+        return dict(
+            installed=bool(version),
+            version=version,
+            authenticated=authenticated,
+            account_hint=None,
+            detail=None,
+        )
+
+    return await executor.capacity.run_status_probe(
+        provider_id, engine, staged=staged, runner=probe
     )
 
 
 @router.get("/providers/{provider_id}/models")
 async def models(provider_id: UUID, engine: Engine, staged: bool = False):
     adapter = ADAPTER_REGISTRY[engine]
-    async with capacity.slot(provider_id, 1, staged=staged):
-        with workspace(provider_id, adapter, staged=staged) as (run, home, env):
+    async with executor.capacity.slot(provider_id, 1, staged=staged, exclusive=True):
+        with executor.workspace(provider_id, adapter, staged=staged) as (run, home, env):
             return {"models": await provider_model_names(engine, run, home, env)}
 
 
@@ -136,13 +137,15 @@ async def logout(provider_id: UUID, engine: Engine, staged: bool = False):
 
 async def clear_credentials(provider_id, engine, staged):
     adapter = ADAPTER_REGISTRY[engine]
-    async with capacity.slot(provider_id, 1, staged=staged):
-        with workspace(provider_id, adapter, staged=staged) as (run, home, env):
+    async with executor.capacity.slot(provider_id, 1, staged=staged, exclusive=True):
+        with executor.workspace(provider_id, adapter, staged=staged) as (run, home, env):
             try:
                 if adapter.logout_args:
                     # 厂商命令失败时仍可完成本地注销。
                     with suppress(RunnerError):
-                        await capture(Command([adapter.binary, *adapter.logout_args]), run, env)
+                        await executor.capture(
+                            Command([adapter.binary, *adapter.logout_args]), run, env
+                        )
             finally:
                 shutil.rmtree(home)
     return {"authenticated": False}
@@ -154,7 +157,7 @@ async def inference(provider_id: UUID, body: Execute, request: Request):
         raise HTTPException(422)
 
     async def invoke():
-        async with aclosing(execute(provider_id, body, False)) as results:
+        async with aclosing(executor.execute(provider_id, body, False)) as results:
             return await anext(results)
 
     async def disconnect():
@@ -181,7 +184,7 @@ async def stream(provider_id: UUID, body: Execute, request: Request):
 
     async def events():
         try:
-            async with aclosing(execute(provider_id, body, True)) as results:
+            async with aclosing(executor.execute(provider_id, body, True)) as results:
                 async for event in results:
                     yield json.dumps(event) + "\n"
         except RunnerError as error:
