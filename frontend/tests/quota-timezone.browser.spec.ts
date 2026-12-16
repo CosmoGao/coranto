@@ -250,6 +250,7 @@ test("1. 同向时区（浏览器 Asia/Shanghai + 实例 Asia/Shanghai）审计�
     locale: "zh-CN",
     timezoneId: "Asia/Shanghai",
     viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
   });
   try {
     const page = await context.newPage();
@@ -297,6 +298,7 @@ for (const browserTz of ["UTC", "America/New_York"] as const) {
       locale: "zh-CN",
       timezoneId: browserTz,
       viewport: { width: 1440, height: 900 },
+      reducedMotion: "reduce",
     });
     try {
       const page = await context.newPage();
@@ -343,6 +345,7 @@ test("3. 审计页快捷跳转回焦、快捷选择/手填保存、非法 422 �
     locale: "zh-CN",
     timezoneId: "Asia/Shanghai",
     viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
   });
   try {
     const page = await context.newPage();
