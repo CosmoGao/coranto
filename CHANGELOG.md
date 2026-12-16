@@ -4,21 +4,64 @@
 
 ## 未发布 [Unreleased]
 
-### 新增与改进
+## [v0.9.0](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0) - 2026-12-16
 
-- **实例级「配额与审计时区」统一配置（免重启、零迁移）。** 全站 4 处按自然日切分逻辑（个人日配额 `used_today` 与限流、共享加工日配额 `used_today` 与限流、原生 CLI 每日调用上限 `daily_call_limit`、Token 用量审计筛选与按日汇总）统一按实例时区结算，消除 UTC 切日与本地展示的 8 小时割裂。配置优先级为「系统管理页数据库配置 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > 默认 `Asia/Shanghai`」，复用 `system_settings` 表独立键 `quota_timezone`（维持 Alembic `0021_processing_queue_cancel_states`），在 `backend` 与 `worker` 间免重启即时生效。详见 [实例级配额与审计时区架构说明](docs/architecture-quota-timezone.md)。
-- **系统管理页可视化配置与审计页四处口径对齐。** 在「系统管理 → 用户与日配额」新增紧凑的「配额与审计时区」卡片（支持常用 IANA 快捷选择、任意标准 IANA 手填校验与「恢复默认时区」二次确认）。「Token 用量审计」页的日期筛选器（`开始日期` / `结束日期`）、日历「今天」、共享配额条、按日汇总与明细 `时间（<timezone>）` 列全部统一按当前生效实例时区统计与呈现；浏览器时区与实例时区不一致时自动展示跨时区提示，并提供「调整统计时区」快捷跳转。同步统一全站配额卡片、用户编辑、原生 CLI 上限及重试确认弹窗文案，移除硬编码 `UTC` 口径。
-- **DST 安全自然日边界与容器 `tzdata` 显式保障。** 自然日查询与配额切日按目标 IANA 时区真实日历自然日 `[D 00:00, D+1 00:00)` 换算 UTC 半开区间，正确处理 23 小时春跳日、25 小时秋拨日、午夜跳时区及 `0001-01-01`/`9999-12-31` 边界。`backend/pyproject.toml` 显式声明 `tzdata>=2025.1`，并在 `backend/Dockerfile` 构建期与 CI 镜像冒烟中校验 IANA 时区加载。
-- **API 契约演进与向后兼容。**
-  - 新增 [`GET/PUT/DELETE /api/v1/admin/quota-timezone`](docs/api.md#配额与审计时区)，仅限管理员浏览器会话，写请求受 `Origin` CSRF 校验，响应携带 `Cache-Control: no-store`，执行 Python `zoneinfo` 与 PostgreSQL `pg_timezone_names` 双校验。既有 `GET/PATCH /api/v1/admin/system-settings` 保持仅处理 `auto_enrich_enabled`。
-  - `GET /api/v1/admin/llm-usage`（`UsagePage`）向后兼容新增 `timezone` 与 `usage_date` 字段。
-  - `GET/PUT/DELETE /api/v1/admin/shared-quota`（`SharedQuotaView`）新增规范主字段 `usage_date` 与 `timezone`；原 `usage_date_utc` 标注为 **deprecated** 并短期保留（继续返回真实 UTC 自然日以保证语义一致），新调用方应迁移至 `usage_date` 与 `timezone`。
+### 配额与审计使用同一时区
 
-### 升级说明（零迁移行为变更）
+设置为 `Asia/Shanghai` 时，凌晨 02:30 的用量会计入北京时间当天的配额，也能在审计页选择「今天」查到。个人日配额、共享加工日配额、原生 CLI 每日调用上限和 Token 用量审计共用一个自然日。[时区配置与审计改进 #81](https://github.com/CosmoGao/coranto/pull/81)
 
-- **无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无新增必填环境变量。**
-- 既有部署（包含已配置 `TZ=Asia/Shanghai` 的部署）升级后，个人/共享日配额切日、原生 CLI 每日调用上限与 Token 用量审计将自动由 UTC 平滑切换为实例默认时区（`Asia/Shanghai` 或部署环境中的 `TZ`），不会修改或删除任何历史 `llm_usage_logs`。
-- 如某部署希望维持按 UTC 结算，可在升级后前往「系统管理 → 用户与日配额 → 配额与审计时区」一键选择并保存 `UTC`，或在部署环境中设置 `CORANTO_QUOTA_TIMEZONE=UTC`（或 `TZ=UTC`）。
+- 在「系统管理 → 用户与日配额 → 配额与审计时区」选择或输入 IANA 时区并保存，Backend 和 Worker 立即使用新时区，无需重启。「恢复默认时区」经确认后清除页面设置。优先级依次为页面设置、`CORANTO_QUOTA_TIMEZONE`、`TZ`、`Asia/Shanghai`。
+- 审计页的日期筛选与日历「今天」、共享配额条、按日汇总和明细时间都使用实例时区。浏览器时区不同时会显示提示，可通过「调整统计时区」跳到设置。报告选材仍按浏览器本地日期筛选，定时简报保留各自的时区。
+- 按当地日历将当天零点到次日零点换算为 UTC 半开区间，支持夏令时切换时只有 23 小时或长达 25 小时的自然日，也处理午夜跳时和极值日期。后端显式依赖 `tzdata>=2025.1`，镜像构建和 CI 均检查 IANA 时区加载。[时区设计](https://github.com/CosmoGao/coranto/blob/v0.9.0/docs/architecture-quota-timezone.md)
+
+### API 兼容性
+
+- 新增 [`GET/PUT/DELETE /api/v1/admin/quota-timezone`](https://github.com/CosmoGao/coranto/blob/v0.9.0/docs/api.md#配额与审计时区)，仅限管理员浏览器会话。写请求校验 `Origin`，响应使用 `Cache-Control: no-store`。保存时由 Python `zoneinfo` 和 PostgreSQL `pg_timezone_names` 双重校验。原 `GET/PATCH /api/v1/admin/system-settings` 仍仅处理 `auto_enrich_enabled`。
+- `GET /api/v1/admin/llm-usage` 和 `GET/PUT/DELETE /api/v1/admin/shared-quota` 均新增 `timezone` 和 `usage_date`。调用方请用这两个字段确定结算日。共享配额暂时保留已弃用的 `usage_date_utc`，它始终表示真实 UTC 日期。
+
+本版同时包含 [v0.8.2 发布文档归档 #80](https://github.com/CosmoGao/coranto/pull/80)。[全部变更](https://github.com/CosmoGao/coranto/compare/v0.8.2...v0.9.0)
+
+### 安装与从 v0.8.2 升级
+
+**无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无新增必填环境变量。** 升级后日配额和审计默认从 UTC 切换到 `TZ` 指定的时区（缺省为 `Asia/Shanghai`）。历史 `llm_usage_logs` 保持原样，当日已用额度和按日汇总可能随日期边界变化。
+
+如需保留 UTC 切日，可在管理页保存 `UTC`。也可在没有页面覆盖时给 Backend 和 Worker 同时传入 `CORANTO_QUOTA_TIMEZONE=UTC` 并重建这两个服务。沿用旧 Compose 文件时，请先补上该可选变量的透传。升级前检查实际使用的环境时区，`CST`、`+08:00` 等无效值会导致启动失败。
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.9.0/README.md#快速启动ghcr-预构建镜像)生成独立的应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.9.0`。使用原生 CLI 时配置 Runner 地址和共享密钥，启用 `cli` profile。
+
+1. 记录 [v0.8.2 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2)、PostgreSQL 与 Redis 镜像和原配置。暂停流量，等待任务排空，停止应用写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.9.0/README.md#升级前备份与回退)加密保存并验证同一恢复点的 PostgreSQL 逻辑备份、PostgreSQL 与 Redis 冷卷、配置及密钥。启用 CLI 时完整备份 `cli_homes`，保留属主和权限。
+2. 保留原 Compose 项目、网络、持久卷、`CORANTO_SECRET_KEY` 及仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一并切换到下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.9.0`。
+3. 运行 `docker compose up -d --wait`，启用 CLI 时用 `docker compose --profile cli up -d --wait`。使用 Portainer 时更新并重新部署原 Stack。
+4. 确认服务健康，`/api/v1/healthz` 与 `/api/v1/readyz` 返回 HTTP 200，`/api/v1/version` 返回 `v0.9.0 / 0ae4930`。用 `docker compose exec backend alembic current` 核对版本。在管理页确认生效时区和结算日，核对审计页「今天」、分组日期与明细时间。
+
+### 回退至 v0.8.2
+
+暂停入口，排空任务，停止新版应用和已启用的 Runner。核对新增写入，保留原密钥和所有持久卷，直接切回 [v0.8.2 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2)及原配置并重建应用容器，**无需降级数据库**。确认版本为 `v0.8.2 / 0e7a84c`、数据库仍为 `0021_processing_queue_cancel_states`、配额与审计恢复 UTC 切日且各服务健康后再恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.9.0`](https://github.com/CosmoGao/coranto/tree/v0.9.0) 指向 [`0ae49300c9d7a1c4be4e5e2b6290b8cf154352e6`](https://github.com/CosmoGao/coranto/commit/0ae49300c9d7a1c4be4e5e2b6290b8cf154352e6)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/49766923024) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/49771327253) 均通过七项检查及 `publish`。
+
+发布时，每张镜像的 `v0.9.0`、`0.9` 和 `latest` 均指向同一个多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.9.0@sha256:73294def8bb72283e8e332003807c6549e3c222abf0cc44baa1dd61f591181b4`
+- `ghcr.io/cosmogao/coranto-web:v0.9.0@sha256:02bcd4351cd7eabfc8a4c5733c09e1c14199b5a72fbef0dc3ee3961d2b90fa03`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.9.0@sha256:29453105d81c937ca9802063efeba94dd227cc58f5dcf55756ebb5da36e792f8`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.9.0@sha256:1bc33b77a94f59802045c846369c409b2c1c7e440a9279fb1782b5039900578c`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:7c8deed25b5d941188d5cb6c538e6854b9567a11d5b95be19865778432be2940` | `sha256:4ac0e94cd221f9b4e764efc9eab197a0dbf23abb5f74bec9404e50c84266e1b3` |
+| web | `sha256:3cca0b27ad3fa837d8d95591d411f7cb93f0d875db605b205695c39d2f7c1e4c` | `sha256:91f5e2ab660b73234ff9fc056f5fc7c6f0acaf94bb08d63fb949b94578330b97` |
+| sandbox | `sha256:bc08ac7cb10e7653a16afd011c5b6297c1300bb396b9886a5d68983427be777b` | `sha256:5cc63f68538fe1b390f9a56d50740f4240382d0e8e746ecc089444449b386ea6` |
+| cli-runner | `sha256:6d9fc05cb4712e88fa429532d12bade9312fe3ea2fea049edb15bf0d761bb6ce` | `sha256:0f78793f797674a2a6e70bca060190495bdbceca9c33e6000e9a4e144a201940` |
+
+八份平台配置的 OCI 来源、版本、提交和许可证均与本仓库、`v0.9.0`、`0ae4930` 对应的完整提交和 `Apache-2.0` 一致。四张镜像均已在空 Docker 配置下按索引摘要匿名拉取（linux/amd64）。两种架构的 Web 静态产物均与标签源码构建结果一致。
+
+</details>
 
 ## [v0.8.2](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2) - 2026-12-16
 
