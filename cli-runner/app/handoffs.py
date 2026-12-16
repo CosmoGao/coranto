@@ -135,7 +135,7 @@ class Transfer:
 async def prepare_handoff(provider_id: UUID, data: Handoff):
     async with (
         sessions.lock,
-        executor.capacity.slot(provider_id, 1, staging_id=data.staging_id),
+        executor.capacity.slot(provider_id, 1, staging_id=data.staging_id, exclusive=True),
     ):
         try:
             await Transfer(provider_id, data).prepare()
@@ -168,7 +168,7 @@ async def resolve_handoff(provider_id: UUID, handoff_id: UUID, decision: Decisio
                 if data.handoff_id == handoff_id:
                     transfer = Transfer(provider_id, data)
                     async with executor.capacity.slot(
-                        provider_id, 1, staging_id=data.staging_id
+                        provider_id, 1, staging_id=data.staging_id, exclusive=True
                     ):
                         if decision.committed:
                             await transfer.finish()

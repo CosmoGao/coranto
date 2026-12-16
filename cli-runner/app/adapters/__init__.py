@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -94,11 +96,29 @@ def combined(request: Execute) -> str:
     return "\n\n".join(filter(None, (request.system, request.prompt)))
 
 
+CODEX_CONFIG_TEXT = 'cli_auth_credentials_store = "file"\n'
+
+
 class Codex(CLIAdapter):
     def prepare_home(self, home):
         super().prepare_home(home)
         config = home / self.config_dir
-        (config / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        target = config / "config.toml"
+        try:
+            if target.read_text(encoding="utf-8") == CODEX_CONFIG_TEXT:
+                return {"CODEX_HOME": str(config)}
+        except (FileNotFoundError, UnicodeDecodeError):
+            pass
+        fd, raw_tmp = tempfile.mkstemp(prefix=".config.toml.", dir=config)
+        tmp = Path(raw_tmp)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(CODEX_CONFIG_TEXT)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return {"CODEX_HOME": str(config)}
 
     def command(self, request, run, stream, timeout):

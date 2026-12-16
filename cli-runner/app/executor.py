@@ -20,6 +20,8 @@ from app.runtime_upgrade import ENGINE_BY_BINARY, resolve_binary
 
 MAX_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_CONCURRENCY = 2
+STATUS_PROBE_MAX_CONCURRENCY = 4
+STATUS_PROBE_WAIT_TIMEOUT = 4.0
 HOMES = Path("/data/cli-homes")
 STATUSES = {
     "CALLBACK_PORT_NOT_OWNED": 400,
@@ -54,56 +56,224 @@ def max_concurrency() -> int:
     return value if value >= 1 else DEFAULT_MAX_CONCURRENCY
 
 
-class Capacity:
+async def _unlock_and_notify(condition: asyncio.Condition, release) -> None:
+    cancelled = False
+    while True:
+        try:
+            async with condition:
+                release()
+                condition.notify_all()
+            break
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+class _StatusProbe:
     def __init__(self):
+        self.task: asyncio.Task | None = None
+        self.waiters = 0
+
+
+class Capacity:
+    def __init__(
+        self,
+        probe_concurrency: int | None = None,
+        probe_wait_timeout: float | None = None,
+    ):
         self.active = defaultdict(list)
         self.total = 0
+        self.exclusive = defaultdict(int)
+        self.exclusive_waiters = defaultdict(int)
+        self.probes = defaultdict(int)
         self.condition = asyncio.Condition()
+        self.probe_condition = asyncio.Condition()
+        self.probe_running = 0
+        self.status_probes: dict[tuple[bool, object, str], _StatusProbe] = {}
+        self._probe_tasks: set[asyncio.Task] = set()
+        self._probe_concurrency = probe_concurrency
+        self._probe_wait_timeout = probe_wait_timeout
 
     @asynccontextmanager
-    async def slot(self, provider, limit, *, staged=False, staging_id=None):
+    async def slot(self, provider, limit, *, staged=False, staging_id=None, exclusive=False):
         keys = [(staged, provider)]
         if staging_id is not None:
             keys.append((True, staging_id))
+        keys = list(dict.fromkeys(keys))
+        effective_limit = 1 if exclusive else limit
         maximum = max_concurrency()
+
+        def ready():
+            if self.total >= maximum:
+                return False
+            if exclusive:
+                return all(
+                    self.exclusive.get(key, 0) == 0
+                    and not self.active.get(key)
+                    and self.probes.get(key, 0) == 0
+                    for key in keys
+                )
+            return all(
+                self.exclusive.get(key, 0) == 0
+                and len(self.active.get(key, ()))
+                < min([effective_limit, *self.active.get(key, ())])
+                for key in keys
+            )
+
+        async with self.condition:
+            if exclusive:
+                for key in keys:
+                    self.exclusive_waiters[key] += 1
+            try:
+                try:
+                    async with asyncio.timeout(2):
+                        await self.condition.wait_for(ready)
+                except TimeoutError:
+                    raise RunnerError("CLI_RUNNER_BUSY") from None
+                for key in keys:
+                    self.active[key].append(effective_limit)
+                    if exclusive:
+                        self.exclusive[key] += 1
+                self.total += 1
+            finally:
+                if exclusive:
+                    for key in keys:
+                        self.exclusive_waiters[key] -= 1
+                        if self.exclusive_waiters[key] <= 0:
+                            del self.exclusive_waiters[key]
+                    self.condition.notify_all()
+        try:
+            yield
+        finally:
+
+            def release():
+                self.total -= 1
+                for key in keys:
+                    self.active[key].remove(effective_limit)
+                    if not self.active[key]:
+                        del self.active[key]
+                    if exclusive:
+                        self.exclusive[key] -= 1
+                        if self.exclusive[key] <= 0:
+                            del self.exclusive[key]
+
+            await _unlock_and_notify(self.condition, release)
+
+    @asynccontextmanager
+    async def probe(self, provider, *, staged=False):
+        key = (staged, provider)
         async with self.condition:
             try:
                 async with asyncio.timeout(2):
                     await self.condition.wait_for(
                         lambda: (
-                            self.total < maximum
-                            and all(
-                                len(self.active.get(key, ()))
-                                < min([limit, *self.active.get(key, ())])
-                                for key in keys
-                            )
+                            self.exclusive.get(key, 0) == 0
+                            and self.exclusive_waiters.get(key, 0) == 0
                         )
                     )
             except TimeoutError:
                 raise RunnerError("CLI_RUNNER_BUSY") from None
-            for key in keys:
-                self.active[key].append(limit)
-            self.total += 1
+            self.probes[key] += 1
         try:
             yield
         finally:
-            async with self.condition:
-                self.total -= 1
-                for key in keys:
-                    self.active[key].remove(limit)
-                    if not self.active[key]:
-                        del self.active[key]
-                self.condition.notify_all()
+
+            def release():
+                self.probes[key] -= 1
+                if self.probes[key] <= 0:
+                    del self.probes[key]
+
+            await _unlock_and_notify(self.condition, release)
+
+    async def run_status_probe(self, provider, engine, *, staged=False, runner):
+        key = (staged, provider, engine)
+        entry = self.status_probes.get(key)
+        if entry is None or entry.task is None or entry.task.done():
+            entry = _StatusProbe()
+
+            async def execute():
+                acquired = False
+                limit = (
+                    STATUS_PROBE_MAX_CONCURRENCY
+                    if self._probe_concurrency is None
+                    else self._probe_concurrency
+                )
+                wait_timeout = (
+                    STATUS_PROBE_WAIT_TIMEOUT
+                    if self._probe_wait_timeout is None
+                    else self._probe_wait_timeout
+                )
+                try:
+                    async with self.probe_condition:
+                        try:
+                            async with asyncio.timeout(wait_timeout):
+                                await self.probe_condition.wait_for(
+                                    lambda: self.probe_running < limit
+                                )
+                        except TimeoutError:
+                            raise RunnerError("CLI_RUNNER_BUSY") from None
+                        self.probe_running += 1
+                        acquired = True
+                    return await runner()
+                finally:
+                    if self.status_probes.get(key) is entry:
+                        del self.status_probes[key]
+                    if acquired:
+
+                        def release_probe():
+                            self.probe_running -= 1
+
+                        await _unlock_and_notify(self.probe_condition, release_probe)
+
+            task = asyncio.create_task(execute())
+            entry.task = task
+            self.status_probes[key] = entry
+            self._probe_tasks.add(task)
+
+            def cleanup(done: asyncio.Task, *, k=key, e=entry):
+                self._probe_tasks.discard(done)
+                if self.status_probes.get(k) is e:
+                    del self.status_probes[k]
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(cleanup)
+
+        entry.waiters += 1
+        try:
+            return await asyncio.shield(entry.task)
+        finally:
+            entry.waiters -= 1
+            if entry.waiters == 0 and not entry.task.done():
+                if self.status_probes.get(key) is entry:
+                    del self.status_probes[key]
+                entry.task.cancel()
+                await asyncio.gather(entry.task, return_exceptions=True)
+
+    async def close(self):
+        tasks = list(self._probe_tasks)
+        self.status_probes.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 capacity = Capacity()
 
 
 def reserved_staging():
-    return {
-        json.loads(path.read_bytes())["staging_id"]
-        for path in (HOMES / ".handoffs").glob("*.json")
-    }
+    reserved = set()
+    for path in (HOMES / ".handoffs").glob("*.json"):
+        try:
+            data = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        staging_id = data.get("staging_id")
+        if staging_id is not None:
+            reserved.add(staging_id)
+    return reserved
 
 
 def sweep_stale_staging(active):
@@ -112,7 +282,10 @@ def sweep_stale_staging(active):
         return
     cutoff = time.time() - 7200
     busy = (
-        {str(key) for (staged, key) in capacity.active if staged} | active | reserved_staging()
+        {str(key) for (staged, key), limits in capacity.active.items() if staged and limits}
+        | {str(key) for (staged, key), count in capacity.probes.items() if staged and count > 0}
+        | active
+        | reserved_staging()
     )
     for directory in root.iterdir():
         if (
