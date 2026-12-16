@@ -161,7 +161,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid"' EXIT
           curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ -o /dev/null
-          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts shared-quota.browser.spec.ts processing-queue.browser.spec.ts editorial-phase1.browser.spec.ts editorial-phase2.browser.spec.ts
+          CORANTO_E2E_BASE_URL=http://127.0.0.1:4173 npx playwright test cli-providers.browser.spec.ts cli-login.browser.spec.ts cli-upgrades.browser.spec.ts embedding-providers.browser.spec.ts shared-quota.browser.spec.ts processing-queue.browser.spec.ts date-input.browser.spec.ts editorial-phase1.browser.spec.ts editorial-phase2.browser.spec.ts
 
   docker-check:
     runs-on: ubuntu-latest

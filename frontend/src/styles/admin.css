@@ -484,8 +484,9 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
 }
 
 .usage-overflow-hint { display: none; color: var(--color-text-muted); }
-.usage-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr)); gap: var(--space-3); align-items: end; }
+.usage-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr)); gap: var(--space-3); align-items: start; }
 .usage-filters .control { min-width: 0; }
+.usage-filters .llm-actions { align-self: end; min-height: var(--control-h); }
 .usage-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: var(--space-3); }
 .usage-totals > div {
   display: grid;
@@ -559,6 +560,8 @@ body:has(.llm-provider-editor) .toast-viewport { z-index: calc(var(--z-overlay) 
   .inline-link,
   .usage-groups summary,
   .shared-quota-option { min-height: var(--control-h-touch); }
+  .usage-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+  .usage-filters .llm-actions { min-height: var(--control-h-touch); }
 }
 @media (prefers-reduced-motion: reduce) {
   .admin-page .provider-list > li,

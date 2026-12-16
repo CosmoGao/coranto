@@ -152,6 +152,191 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
 .checkbox-control[aria-invalid="true"]:not(:disabled) { border-color: var(--color-danger-text); }
 .textarea { min-height: 96px; resize: vertical; padding-block: var(--space-2); }
 
+.date-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+.date-input-control {
+  padding-inline-end: calc(var(--control-h-compact) + var(--space-2));
+}
+.date-input-trigger {
+  position: absolute;
+  inset-inline-end: 2px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h-compact);
+  height: var(--control-h-compact);
+  border: var(--border-width) solid transparent;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background-color var(--duration-fast), color var(--duration-fast), border-color var(--duration-fast);
+}
+.date-input-trigger:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.date-input-trigger:active:not(:disabled) {
+  background: var(--color-surface-active);
+  color: var(--color-text);
+}
+.date-input-trigger[data-state="open"] {
+  background: var(--color-selected-bg);
+  color: var(--color-selected-fg);
+}
+.date-input-trigger:disabled {
+  color: var(--color-disabled-fg);
+  cursor: not-allowed;
+}
+.date-picker-popover {
+  z-index: var(--z-popover);
+  width: min(304px, calc(100vw - 2 * var(--space-2)), var(--radix-popover-content-available-width, 304px));
+  max-height: var(--radix-popover-content-available-height, 80dvh);
+  overflow: auto;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-control-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-overlay);
+}
+.date-picker-header {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-1);
+}
+.date-picker-heading {
+  min-width: 0;
+  text-align: center;
+  font-weight: var(--font-weight-heading);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+.date-picker-nav {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h-compact);
+  height: var(--control-h-compact);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
+}
+.date-picker-nav:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border);
+}
+.date-picker-nav:active:not(:disabled) {
+  background: var(--color-surface-active);
+}
+.date-picker-nav:disabled {
+  color: var(--color-disabled-fg);
+  cursor: not-allowed;
+}
+.date-picker-grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 2px;
+}
+.date-picker-grid th {
+  padding-block: var(--space-1);
+  text-align: center;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-weight: var(--font-weight-label);
+  color: var(--color-text-muted);
+}
+.date-picker-grid td {
+  padding: 0;
+  text-align: center;
+}
+.date-picker-day {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 100%;
+  min-height: var(--control-h);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
+}
+.date-picker-day:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.date-picker-day:active:not(:disabled) {
+  background: var(--color-surface-active);
+  color: var(--color-text);
+}
+.date-picker-day[data-outside="true"] {
+  color: var(--color-text-muted);
+}
+.date-picker-day[data-today="true"] {
+  border-color: var(--color-selected-indicator);
+  font-weight: var(--font-weight-heading);
+}
+.date-picker-day[data-today="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-selected-indicator);
+}
+.date-picker-day[data-selected="true"] {
+  background: var(--color-primary);
+  color: var(--color-primary-fg);
+  border-color: transparent;
+  font-weight: var(--font-weight-heading);
+}
+.date-picker-day[data-selected="true"]:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+  color: var(--color-primary-fg);
+}
+.date-picker-day[data-selected="true"]:active:not(:disabled) {
+  background: var(--color-primary-active);
+  color: var(--color-primary-fg);
+}
+.date-picker-day[data-selected="true"][data-today="true"]::after {
+  background: var(--color-primary-fg);
+}
+.date-picker-day:disabled {
+  color: var(--color-disabled-fg);
+  background: var(--color-disabled-bg);
+  cursor: not-allowed;
+}
+.date-picker-day:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: 1px;
+}
+.date-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block-start: var(--space-2);
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
 .field { display: grid; align-content: start; gap: var(--space-1); min-width: 0; }
 .field label, .field-label { font-weight: var(--font-weight-label); }
 .field-required {
@@ -800,6 +985,7 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
 }
 .select-popover[data-state="open"],
 .menu-popover[data-state="open"],
+.date-picker-popover[data-state="open"],
 .reader-filter-popover[data-state="open"],
 .citation-popover[data-state="open"],
 .report-multi-options[data-state="open"],
@@ -808,6 +994,7 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
 }
 .select-popover[data-state="open"][data-side="top"],
 .menu-popover[data-state="open"][data-side="top"],
+.date-picker-popover[data-state="open"][data-side="top"],
 .reader-filter-popover[data-state="open"][data-side="top"],
 .citation-popover[data-state="open"][data-side="top"],
 .report-multi-options[data-state="open"][data-side="top"],
@@ -820,6 +1007,41 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
   .button[data-icon-only], .button[data-icon-only][data-size="compact"] { min-width: var(--control-h-touch); }
   .button:not([data-icon-only]) { padding-inline: var(--space-4); }
   .overlay-header, .overlay-body, .form-actions { padding-inline: var(--space-4); }
+  .date-input-control {
+    min-height: calc(var(--control-h-touch) + 2px);
+    padding-inline-end: calc(var(--control-h-touch) + var(--space-2));
+  }
+  .date-input-trigger {
+    inset-inline-end: 1px;
+    width: var(--control-h-touch);
+    height: var(--control-h-touch);
+  }
+  .date-picker-popover {
+    width: min(332px, calc(100vw - 2 * var(--space-2)), var(--radix-popover-content-available-width, 332px));
+  }
+  .date-picker-nav {
+    width: var(--control-h-touch);
+    height: var(--control-h-touch);
+  }
+  .date-picker-day {
+    min-height: var(--control-h-touch);
+  }
+  .date-picker-footer .button {
+    min-width: var(--control-h-touch);
+  }
+}
+
+@media (max-width: 360px) {
+  .date-picker-popover {
+    padding: var(--space-2);
+  }
+  .date-picker-header {
+    gap: 2px;
+  }
+  .date-picker-heading {
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -831,6 +1053,8 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
   .select-popover[data-state="open"][data-side="top"],
   .menu-popover[data-state="open"],
   .menu-popover[data-state="open"][data-side="top"],
+  .date-picker-popover[data-state="open"],
+  .date-picker-popover[data-state="open"][data-side="top"],
   .reader-filter-popover[data-state="open"],
   .reader-filter-popover[data-state="open"][data-side="top"],
   .citation-popover[data-state="open"],
@@ -846,7 +1070,10 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
   .button,
   .control,
   .tabs-trigger,
-  .menu-item {
+  .menu-item,
+  .date-input-trigger,
+  .date-picker-nav,
+  .date-picker-day {
     transition-duration: 0ms;
   }
 }
@@ -863,11 +1090,31 @@ a.button { display: inline-flex; align-items: center; justify-content: center; g
   .tabs-trigger[data-state="active"]::after {
     background: Highlight;
   }
-  .menu-popover {
+  .menu-popover,
+  .date-picker-popover {
     border-color: CanvasText;
   }
-  .menu-item:focus-visible {
+  .menu-item:focus-visible,
+  .date-input-trigger:focus-visible,
+  .date-picker-nav:focus-visible,
+  .date-picker-day:focus-visible {
     outline-color: Highlight;
+  }
+  .date-input-trigger[data-state="open"] {
+    border-color: Highlight;
+  }
+  .date-picker-day[data-today="true"] {
+    border-color: CanvasText;
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+  .date-picker-day[data-today="true"]::after {
+    background: CanvasText;
+  }
+  .date-picker-day[data-selected="true"] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .menu-separator {
     border-top-color: CanvasText;

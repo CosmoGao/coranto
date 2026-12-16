@@ -50,6 +50,8 @@ export function Textarea({ className = "", ...props }: ComponentPropsWithRef<"te
   return <textarea className={`control textarea ${className}`} {...props} />;
 }
 
+export { DateInput, type DateInputProps } from "./DateInput";
+
 type SelectProps = Omit<ControlProps, "id"> & {
   id?: string;
   name?: string;
