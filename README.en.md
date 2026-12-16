@@ -94,7 +94,7 @@ Open `http://127.0.0.1:8080` to create the first administrator. New passwords mu
 
 The light and reasoning models each have their own thinking mode and low, medium, or high effort when thinking is enabled. The available controls depend on the upstream model. Xiaomi MiMo uses a thinking toggle. Coranto retries with the endpoint's defaults if it rejects the thinking parameters. When upgrading from `v0.2.0`, the backend applies `0014_llm_provider_thinking_config` automatically, and existing providers use their endpoint's default thinking settings. [Xiaomi MiMo thinking mode](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
 
-You can also add members and set daily token quotas. Individual daily quotas, shared processing daily quotas, native CLI daily call limits, and **Token Usage Audit** filtering/grouping all follow the instance-level **Quota & Audit Timezone** (precedence: Admin UI override > `CORANTO_QUOTA_TIMEZONE` > `TZ` > default `Asia/Shanghai`, applied immediately without restarting). An individual limit of `0` allows unlimited use, while a shared limit of `0` blocks shared processing. Upgrading from `v0.8.2` or earlier requires no database migration or environment changes: daily boundaries transition smoothly from UTC to the instance default timezone (typically `Asia/Shanghai`) without altering historical usage logs. Deployments that prefer UTC cutoffs can switch back to `UTC` in **System Administration → Users & Daily Quotas → Quota & Audit Timezone** or set `CORANTO_QUOTA_TIMEZONE=UTC`. Configure a search provider in System Administration before adding search sources.
+Add members and set daily token quotas as needed. An individual limit of `0` allows unlimited use, while a shared limit of `0` blocks shared processing. Individual quotas, shared processing quotas, native CLI daily call limits and Token Usage Audit all follow the instance time zone. Changes saved in **System Administration → Users & Daily Quotas → Quota & Audit Timezone** take effect immediately in both the backend and the worker. Without an override, the instance uses `CORANTO_QUOTA_TIMEZONE`, then `TZ`, then `Asia/Shanghai`. Configure a search provider in System Administration before adding search sources.
 
 Starting with v0.5.0, embedding providers have their own global default. Add an OpenAI-compatible service in the optional embedding section on the same page. Choose a preset such as OpenRouter, enter your credentials, and fetch the catalog or type a model ID. Save and test that `/embeddings` returns 1536 dimensions before making it the global embedding default. Embeddings count toward token usage and daily quotas. Ingestion, summaries, translations, reports, and keyword search work without embeddings. Once enabled, the worker backfills skipped articles in batches, even without a default chat provider.
 
@@ -113,7 +113,7 @@ When editing an existing provider, sign in to the new CLI and select its models 
 
 In the native CLI runtime card on the same page, check for updates to compare each running CLI with its official stable release. Select the upgrade action to download and verify the program. Provider cards refresh after activation. Each account keeps its credential directory, and failed upgrades can be retried.
 
-The v0.8.2 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
+The v0.9.0 runner image includes Codex 0.177.3, agy 1.5.29, CodeBuddy 2.191.0 and Grok Build 1.0.106. Back up the entire `cli_homes` volume to preserve both the account directories and versions installed online under `.cli-runtime/`.
 
 Starting in [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0), manual and scheduled reports, connection tests, drift diagnostics and AI Scraper Studio share the Redis-managed CLI slots used by summaries and translations. Open **Processing Queue** to see article job states and current CLI slot usage. [Upgrade from v0.5.2 and roll back](#upgrade-from-v052-to-v060)
 
@@ -255,6 +255,15 @@ Schedule a maintenance window, pause incoming traffic, and wait for in-flight wo
 ```
 
 If CLI access is enabled, stop the runner during the same write freeze and archive `cli_homes`, preserving ownership and permissions. Store the credentials volume archive, logical backup and data volume archives in encrypted storage with their original configuration.
+
+#### Upgrade from v0.8.2 to v0.9.0
+
+**No database migration or new required environment variables.** Quotas and auditing switch from UTC to the instance time zone, which defaults to `TZ` or `Asia/Shanghai` if unset. Historical usage records stay intact, but daily totals and the date assigned to a record can change. Check the effective environment time zone before upgrading. Invalid values such as `CST` or `+08:00` prevent startup.
+
+1. Verify that backups taken during the same write freeze are recoverable. Keep the configuration, keys and all volumes, including `cli_homes` if enabled. Switch the backend, worker, web, sandbox and optional runner together to the [pinned v0.9.0 images](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0). If using tags, set `CORANTO_VERSION=v0.9.0`. Recreate the application containers with the existing Compose project and profiles.
+2. To keep UTC cutoffs, save `UTC` in the admin settings. Alternatively, with no admin override, pass `CORANTO_QUOTA_TIMEZONE=UTC` to both the backend and the worker and recreate those services. Older Compose files need to forward this variable explicitly.
+3. Check service health. Confirm that `/api/v1/version` returns `v0.9.0 / 0ae4930` and `docker compose exec backend alembic current` still reports `0021_processing_queue_cancel_states`. Check the active time zone and date in the admin settings. In Token Usage Audit, verify that Today, shared usage, daily totals and timestamps agree. Expect a notice when the browser uses a different time zone.
+4. **To roll back to v0.8.2**, pause traffic, drain jobs and stop the new application services and optional runner. Review recent writes, keep all keys and volumes, restore the [pinned v0.8.2 images](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2) and original configuration, then recreate the application containers. No database downgrade is required. Confirm `v0.8.2 / 0e7a84c`, UTC cutoffs and healthy services before resuming traffic.
 
 #### Upgrade from v0.8.1 to v0.8.2
 

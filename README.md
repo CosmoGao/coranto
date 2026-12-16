@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 分别为轻量和推理模型选择默认、关闭或开启思考。开启后可选低、中、高三档。实际效果取决于模型和端点支持的参数，小米 MiMo 接口使用思考开关。上游拒绝思考参数时，Coranto 会去掉这些参数重试。由 `v0.2.0` 升级时，后端自动执行 `0014_llm_provider_thinking_config`，已有模型服务继续使用服务商的默认思考设置。 [小米 MiMo 思考模式](https://platform.xiaomimimo.com/docs/en-US/usage-guide/passing-back-reasoning_content)
 
-按需创建成员和调整日 Token 配额。个人日配额、共享加工日配额、原生 CLI 每日调用上限与「Token 用量审计」统一按实例「配额与审计时区」的自然日结算（优先级：管理页自定义 > `CORANTO_QUOTA_TIMEZONE` > `TZ` > 默认 `Asia/Shanghai`，无需重启即时生效）；个人日上限设为 `0` 时不限，共享日上限设为 `0` 时会拦截共享加工。从 `v0.8.2` 及更早版本升级无需数据库迁移或修改环境变量，切日口径将自动由 UTC 平滑切为实例默认时区（通常为 `Asia/Shanghai`），且不改动任何历史用量记录；如需维持 UTC 结算，可在「系统管理 → 用户与日配额 → 配额与审计时区」一键切回 `UTC` 或配置 `CORANTO_QUOTA_TIMEZONE=UTC`。使用网页搜索源前，在系统管理配置一个搜索 Provider。
+按需创建成员和调整日 Token 配额。个人日上限设为 `0` 时不限，共享日上限设为 `0` 时会拦截共享加工。个人配额、共享加工配额、原生 CLI 每日调用上限和 Token 用量审计都按实例时区切日。管理员可在「系统管理 → 用户与日配额 → 配额与审计时区」保存设置，Backend 和 Worker 即时生效。未自定义时依次使用 `CORANTO_QUOTA_TIMEZONE`、`TZ`、`Asia/Shanghai`。使用网页搜索源前，在系统管理配置一个搜索 Provider。
 
 从 v0.5.0 起，向量服务拥有独立的全局默认项。在同一页下方的「向量模型服务（可选）」新建服务，选择 OpenRouter 等预设，填写凭据并获取模型列表，或手填模型 ID。保存后用「测试连接」确认 `/embeddings` 返回 1536 维向量，再设为全局默认。向量服务与对话服务分别管理，向量调用计入 Token 用量和日配额。未配置时采集、摘要、翻译、报告和关键词搜索仍可使用。配置后后台分批补算已跳过的文章，无需默认对话服务。
 
@@ -113,7 +113,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 在同页「原生 CLI 运行环境」点击「检查更新」可查看四款程序的当前版本和官方稳定版。「升级 CLI」会在后台下载、校验并切换程序，随后刷新服务卡片。原账号凭据继续保存在服务专属目录，升级失败可直接重试。
 
-v0.8.2 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+v0.9.0 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
 
 从 [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) 起，手动和定时报告、测试连接、采集漂移诊断及 AI 抓取器工作室与摘要、翻译共用 Redis 管理的 CLI 槽位。打开「加工队列」即可查看文章任务的排队状态和 CLI 并发占用。[从 v0.5.2 升级与回退](#从-v052-升级到-v060)
 
@@ -255,6 +255,15 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 ```
 
 启用了 CLI 的部署还须在同一停写窗口停止 Runner，归档 `cli_homes` 并保留其所有权和权限。将凭据卷、逻辑备份和数据卷归档加密存放，并保留它们与原配置的对应关系。
+
+#### 从 v0.8.2 升级到 v0.9.0
+
+**无需数据库迁移，无新增必填环境变量。** 配额和审计从 UTC 切日改为按实例时区切日，默认沿用 `TZ`（缺省为 `Asia/Shanghai`）。历史用量记录保持原样，当日已用额度和按日归属可能变化。请先检查实际使用的环境时区，`CST` 或 `+08:00` 等无效值会导致启动失败。
+
+1. 验证同一停写时点的备份可恢复，保留配置、密钥和所有卷（含已启用的 `cli_homes`）。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到 [v0.9.0 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.9.0)。按标签部署时设置 `CORANTO_VERSION=v0.9.0`。沿用原 Compose 项目和 profile 重建应用容器。
+2. 如需继续按 UTC 结算，在管理页保存 `UTC` 即可。也可在没有页面覆盖时，给 Backend 和 Worker 同时传入 `CORANTO_QUOTA_TIMEZONE=UTC` 并重建这两个服务。沿用旧 Compose 文件时，先补上该变量的透传。
+3. 确认服务健康，`/api/v1/version` 返回 `v0.9.0 / 0ae4930`，`docker compose exec backend alembic current` 仍为 `0021_processing_queue_cancel_states`。核对管理页的生效时区和结算日，确认审计页「今天」、共享配额、按日汇总和明细时间一致。浏览器时区不同时应显示提示。
+4. **回退至 v0.8.2** 时暂停流量，排空任务，停止新版应用及已启用的 Runner。核对新增写入，保留密钥和所有卷，直接切回 [v0.8.2 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.8.2)和原配置，重建应用容器，无需降级数据库。确认版本为 `v0.8.2 / 0e7a84c`、配额和审计恢复 UTC 切日且服务健康后恢复流量。
 
 #### 从 v0.8.1 升级到 v0.8.2
 
