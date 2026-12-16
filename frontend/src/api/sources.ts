@@ -116,6 +116,30 @@ export const sourceQuery = (userId: string, id: string, poll = false) => ({
   retry: false,
 });
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hour12: false });
+const zonedDateTimeCache = new Map<string, Intl.DateTimeFormat>();
+
 export function formatTime(value: string | null) {
   return value ? dateTime.format(new Date(value)) : "—";
+}
+
+export function formatTimeInTimeZone(value: string | null, timeZone?: string | null): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  const trimmed = timeZone?.trim();
+  if (!trimmed) return dateTime.format(parsed);
+  let formatter = zonedDateTimeCache.get(trimmed);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat("zh-CN", {
+        dateStyle: "short",
+        timeStyle: "short",
+        hour12: false,
+        timeZone: trimmed,
+      });
+      zonedDateTimeCache.set(trimmed, formatter);
+    } catch {
+      return dateTime.format(parsed);
+    }
+  }
+  return formatter.format(parsed);
 }

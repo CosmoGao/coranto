@@ -17,6 +17,7 @@ import {
   buildCalendarMonth,
   formatIsoDate,
   getTodayIsoDate,
+  getTodayIsoDateInTimeZone,
   getWeekdayMon0,
   ISO_DATE_FORMAT_HINT,
   MAX_CALENDAR_YEAR,
@@ -50,6 +51,8 @@ export type DateInputProps = {
   ref?: Ref<HTMLInputElement>;
   todayMode?: TodayMode;
   today?: string;
+  todayTimeZone?: string;
+  todayFallback?: string;
   calendarLabel: string;
   "aria-invalid"?: boolean | "true" | "false";
   "aria-describedby"?: string;
@@ -70,6 +73,8 @@ export function DateInput({
   ref,
   todayMode = "local",
   today,
+  todayTimeZone,
+  todayFallback,
   calendarLabel,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
@@ -81,10 +86,24 @@ export function DateInput({
   const pendingFocusIsoRef = useRef<string | null>(null);
 
   const parsedToday = today ? parseIsoDate(today) : null;
-  const todayIso = parsedToday
-    ? formatIsoDate(parsedToday.year, parsedToday.month, parsedToday.day)
-    : getTodayIsoDate(todayMode);
-  const todayParts = parsedToday ?? parseIsoDate(todayIso)!;
+  const parsedFallback = todayFallback ? parseIsoDate(todayFallback) : null;
+
+  function resolveTodayIso(): string {
+    if (parsedToday) {
+      return formatIsoDate(parsedToday.year, parsedToday.month, parsedToday.day);
+    }
+    if (todayTimeZone) {
+      const zonedToday = getTodayIsoDateInTimeZone(todayTimeZone);
+      if (zonedToday) return zonedToday;
+    }
+    if (parsedFallback) {
+      return formatIsoDate(parsedFallback.year, parsedFallback.month, parsedFallback.day);
+    }
+    return getTodayIsoDate(todayMode);
+  }
+
+  const todayIso = resolveTodayIso();
+  const todayParts = parseIsoDate(todayIso)!;
 
   const parsedValue = parseIsoDate(value);
   const selectedIso = parsedValue
@@ -112,9 +131,7 @@ export function DateInput({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       if (disabled || readOnly) return;
-      const liveToday = parsedToday
-        ? formatIsoDate(parsedToday.year, parsedToday.month, parsedToday.day)
-        : getTodayIsoDate(todayMode);
+      const liveToday = resolveTodayIso();
       const initialParts = parsedValue ?? parseIsoDate(liveToday)!;
       const initialIso = formatIsoDate(initialParts.year, initialParts.month, initialParts.day);
       setViewYear(initialParts.year);
@@ -219,7 +236,8 @@ export function DateInput({
   const atMaxYear = viewYear >= MAX_CALENDAR_YEAR;
   const atMaxMonth = viewYear >= MAX_CALENDAR_YEAR && viewMonth >= 12;
   const triggerText = `选择${calendarLabel}`;
-  const todayLabel = todayMode === "utc" ? "今天（UTC）" : "今天";
+  const useUtcTodayLabel = !todayTimeZone && todayMode === "utc";
+  const todayLabel = useUtcTodayLabel ? "今天（UTC）" : "今天";
 
   return (
     <PopoverPrimitive.Root modal open={open} onOpenChange={handleOpenChange}>
@@ -356,7 +374,7 @@ export function DateInput({
                           <span className="visually-hidden">{`${cell.year}年${cell.month}月`}</span>
                           {cell.day}
                           <span className="visually-hidden">
-                            {`日${isToday ? (todayMode === "utc" ? "，UTC 今天" : "，今天") : ""}`}
+                            {`日${isToday ? (useUtcTodayLabel ? "，UTC 今天" : "，今天") : ""}`}
                           </span>
                         </button>
                       </td>
@@ -371,7 +389,7 @@ export function DateInput({
               type="button"
               variant="ghost"
               size="compact"
-              onClick={() => selectDate(todayIso)}
+              onClick={() => selectDate(resolveTodayIso())}
             >
               {todayLabel}
             </Button>

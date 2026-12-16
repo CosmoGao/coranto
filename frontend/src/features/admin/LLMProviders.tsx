@@ -327,9 +327,9 @@ function ProviderEditor({ provider, runner, userId, close, saved, focusOnClose }
             </div>
             {([
               ["timeout_seconds", "单次超时（秒）", 30, 600],
-              ["daily_call_limit", "每日调用上限（UTC）", 0, 100000],
+              ["daily_call_limit", "每日调用上限", 0, 100000],
             ] as const).map(([key, label, min, max]) => <Field key={key} label={label}
-              help={key === "daily_call_limit" ? "留空或填 0 表示不限次数。" : undefined}>
+              help={key === "daily_call_limit" ? "按实例配额时区自然日计算，留空或填 0 表示不限次数。" : undefined}>
               {(props) => <Input {...props} className="number" type="number" min={min} max={max} step={1} required={key !== "daily_call_limit"}
                 value={draft[key]} onChange={(event) => edit(key, event.target.value)} />}
             </Field>)}

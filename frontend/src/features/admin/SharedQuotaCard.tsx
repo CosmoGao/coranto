@@ -275,7 +275,7 @@ export function SharedQuotaCard({
           <div className="shared-quota-summary">
             <div className="shared-quota-usage-row">
               <span className="shared-quota-usage-label">
-                今日已用（UTC <span className="number">{data.usage_date_utc}</span>）
+                今日已用（<span className="number">{data.usage_date}</span> · {data.timezone}）
               </span>
               <strong className="shared-quota-usage-value number">
                 {formatSharedQuotaUsage(data)}
@@ -294,7 +294,7 @@ export function SharedQuotaCard({
               )}
             </p>
             <p className="shared-quota-scope muted">
-              计费范围：共享信息源后台自动摘要/打标、向量化与管理员重试共享加工；个人手动触发、全文翻译、报告生成及私有源加工计入个人日配额。按 UTC 00:00（北京时间 08:00）重置，保存后即时生效，无需重启。
+              计费范围：共享信息源后台自动摘要/打标、向量化与管理员重试共享加工；个人手动触发、全文翻译、报告生成及私有源加工计入个人日配额。按当前实例时区（{data.timezone}）每日 00:00 重置，保存后即时生效，无需重启。
             </p>
           </div>
 

@@ -265,7 +265,7 @@ function RetryAllFailedDialog({
     <Dialog
       open
       title="一键重试全部失败"
-      description={`范围：${scopeLabel}。重试会按实际执行时的 UTC 日额度核算。`}
+      description={`范围：${scopeLabel}。重试会按实际执行时的实例当日配额核算。`}
       onOpenChange={(next) => {
         if (!next && !submit.isPending) close();
       }}

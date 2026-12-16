@@ -13,7 +13,10 @@ export type SharedQuotaView = {
   mode: SharedQuotaMode;
   daily_token_quota: number | null;
   used_today: number;
-  usage_date_utc: string;
+  usage_date: string;
+  timezone: string;
+  /** @deprecated 保留真实 UTC 自然日以向后兼容；请改用 usage_date 与 timezone。 */
+  usage_date_utc?: string;
   source: SharedQuotaSource;
   env_default_mode: SharedQuotaEnvDefaultMode;
   env_default_quota: number;
@@ -25,6 +28,20 @@ export type SharedQuotaUpdate = {
   daily_token_quota: number | null;
 };
 export const sharedQuotaKey = ["admin", "shared-quota"] as const;
+export type QuotaTimezoneSource = "database" | "environment";
+export type QuotaTimezoneView = {
+  timezone: string;
+  usage_date: string;
+  utc_offset: string;
+  source: QuotaTimezoneSource;
+  env_default_timezone: string;
+  updated_at: string | null;
+  updated_by: SharedQuotaOperator | null;
+};
+export type QuotaTimezoneUpdate = {
+  timezone: string;
+};
+export const quotaTimezoneKey = ["admin", "quota-timezone"] as const;
 export type ThinkingMode = "default" | "off" | "on";
 export type ReasoningEffort = "low" | "medium" | "high";
 
@@ -105,6 +122,8 @@ export type UsageEntry = UsageBucket & TokenCounts & {
 export type UsagePage = Page<UsageEntry> & {
   summary: UsageTotals;
   groups: (UsageBucket & UsageTotals & { day: string })[];
+  timezone: string;
+  usage_date: string;
 };
 
 export type CLIAuthStatus = { installed: boolean; version: string | null; authenticated: boolean };

@@ -14,9 +14,10 @@ const roleOptions = [
 ];
 
 export function UserEditor({
-  user, close, saved, focusOnClose,
+  user, quotaTimezone, close, saved, focusOnClose,
 }: {
   user?: User;
+  quotaTimezone?: string;
   close: () => void;
   saved: (user: User) => void;
   focusOnClose: () => HTMLElement | null;
@@ -138,8 +139,18 @@ export function UserEditor({
               {(props) => <Select {...props} value={draft.role} options={roleOptions} required
                 onValueChange={(role) => setField("role", role as Role)} />}
             </Field>
-            <Field label="日配额（Token）" required={!!user} error={errors.daily_token_quota}
-              help={user ? "按 UTC 日计算。0 表示不限。" : "留空使用实例默认配额。0 表示不限。"}>
+            <Field
+              label="日配额（Token）"
+              required={!!user}
+              error={errors.daily_token_quota}
+              help={
+                user
+                  ? (quotaTimezone
+                    ? `按当前实例时区（${quotaTimezone}）自然日计算。0 表示不限。`
+                    : "按实例自然日计算。0 表示不限。")
+                  : "留空使用实例默认配额。0 表示不限。"
+              }
+            >
               {(props) => (
                 <Input {...props} inputMode="numeric" value={draft.daily_token_quota} maxLength={16}
                   placeholder={user ? undefined : "实例默认配额"} required={!!user}

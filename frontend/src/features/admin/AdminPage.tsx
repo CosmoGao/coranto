@@ -6,6 +6,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
 import { adminKey, roleLabels, sessionKey, type User, type UserPage } from "../../api/accounts";
+import { quotaTimezoneKey, type QuotaTimezoneView } from "../../api/ai";
 import { api, ApiError, errorMessage } from "../../api/client";
 import { Button } from "../../components/ui/Button";
 import { useToast } from "../../components/ui/Feedback";
@@ -16,6 +17,7 @@ import { PermissionPage } from "../WorkspacePages";
 import { LLMProviders } from "./LLMProviders";
 import { LLMUsage } from "./LLMUsage";
 import { OAuthProviders } from "./OAuthProviders";
+import { QuotaTimezoneCard } from "./QuotaTimezoneCard";
 import { SearchProviders } from "./SearchProviders";
 import { SharedQuotaCard } from "./SharedQuotaCard";
 import { UserEditor } from "./UserEditor";
@@ -75,18 +77,30 @@ type AdminTab = (typeof TABS)[number]["value"];
 export function AdminPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
   const [focusSharedQuota, setFocusSharedQuota] = useState(false);
+  const [focusQuotaTimezone, setFocusQuotaTimezone] = useState(false);
   const requested = params.get("tab");
   const currentTab: AdminTab = TABS.some(({ value }) => value === requested)
     ? (requested as AdminTab)
     : "users";
 
   const openSharedQuota = useCallback(() => {
+    setFocusQuotaTimezone(false);
     setFocusSharedQuota(true);
     setParams({}, { replace: false });
   }, [setParams]);
 
   const consumeSharedQuotaFocus = useCallback(() => {
     setFocusSharedQuota(false);
+  }, []);
+
+  const openQuotaTimezone = useCallback(() => {
+    setFocusSharedQuota(false);
+    setFocusQuotaTimezone(true);
+    setParams({}, { replace: false });
+  }, [setParams]);
+
+  const consumeQuotaTimezoneFocus = useCallback(() => {
+    setFocusQuotaTimezone(false);
   }, []);
 
   return (
@@ -102,6 +116,7 @@ export function AdminPage({ user }: { user: User }) {
         activationMode="automatic"
         onValueChange={(value) => {
           setFocusSharedQuota(false);
+          setFocusQuotaTimezone(false);
           setParams(value === "users" ? {} : { tab: value }, { replace: true });
         }}
       >
@@ -123,6 +138,8 @@ export function AdminPage({ user }: { user: User }) {
               user={user}
               focusSharedQuota={focusSharedQuota}
               onSharedQuotaFocusConsumed={consumeSharedQuotaFocus}
+              focusQuotaTimezone={focusQuotaTimezone}
+              onQuotaTimezoneFocusConsumed={consumeQuotaTimezoneFocus}
             />
           )}
         </TabsContent>
@@ -134,7 +151,11 @@ export function AdminPage({ user }: { user: User }) {
         </TabsContent>
         <TabsContent value="llm-usage" id="admin-panel-llm-usage" aria-labelledby="admin-tab-llm-usage">
           {currentTab === "llm-usage" && (
-            <LLMUsage userId={user.id} onAdjustSharedQuota={openSharedQuota} />
+            <LLMUsage
+              userId={user.id}
+              onAdjustSharedQuota={openSharedQuota}
+              onAdjustQuotaTimezone={openQuotaTimezone}
+            />
           )}
         </TabsContent>
         <TabsContent value="wechat-bridges" id="admin-panel-wechat-bridges" aria-labelledby="admin-tab-wechat-bridges">
@@ -152,10 +173,14 @@ function UsersPage({
   user,
   focusSharedQuota,
   onSharedQuotaFocusConsumed,
+  focusQuotaTimezone,
+  onQuotaTimezoneFocusConsumed,
 }: {
   user: User;
   focusSharedQuota: boolean;
   onSharedQuotaFocusConsumed: () => void;
+  focusQuotaTimezone: boolean;
+  onQuotaTimezoneFocusConsumed: () => void;
 }) {
   const queryClient = useQueryClient();
   const notify = useToast();
@@ -167,6 +192,12 @@ function UsersPage({
   const [editor, setEditor] = useState<{ user?: User } | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+
+  const quotaTimezone = useQuery({
+    queryKey: [...quotaTimezoneKey, user.id],
+    queryFn: ({ signal }) => api<QuotaTimezoneView>("/admin/quota-timezone", { signal }),
+    retry: false,
+  });
 
   const list = useQuery({
     queryKey: [...adminKey, user.id, filters, page, size, sort],
@@ -228,6 +259,11 @@ function UsersPage({
         userId={user.id}
         focusOnMount={focusSharedQuota}
         onFocusConsumed={onSharedQuotaFocusConsumed}
+      />
+      <QuotaTimezoneCard
+        userId={user.id}
+        focusOnMount={focusQuotaTimezone}
+        onFocusConsumed={onQuotaTimezoneFocusConsumed}
       />
       <Card className="account-list">
         <form className="user-filters" role="search" aria-label="筛选用户" onSubmit={apply}>
@@ -353,8 +389,15 @@ function UsersPage({
           </>
         )}
       </Card>
-      {editor && <UserEditor user={editor.user} close={() => setEditor(null)} saved={saved}
-        focusOnClose={() => opener.current?.isConnected ? opener.current : addButton.current} />}
+      {editor && (
+        <UserEditor
+          user={editor.user}
+          quotaTimezone={quotaTimezone.data?.timezone}
+          close={() => setEditor(null)}
+          saved={saved}
+          focusOnClose={() => opener.current?.isConnected ? opener.current : addButton.current}
+        />
+      )}
     </section>
   );
 }
