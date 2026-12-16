@@ -34,6 +34,8 @@ from app.schemas.ai import (
     LLMProviderTestResult,
     LLMProviderView,
     ModelTier,
+    QuotaTimezoneUpdate,
+    QuotaTimezoneView,
     SharedQuotaUpdate,
     SharedQuotaView,
     SystemSettings,
@@ -74,10 +76,13 @@ from app.services.search_provider_service import (
     test_provider,
 )
 from app.services.system_settings_service import (
+    get_quota_timezone_view,
     get_shared_quota_view,
     global_auto_enrich,
+    reset_quota_timezone,
     reset_shared_quota,
     set_global_auto_enrich,
+    set_quota_timezone,
     set_shared_quota,
 )
 
@@ -99,9 +104,15 @@ async def update_system_settings(data: SystemSettings, identity: Admin, db: DB) 
 
 @router.get("/shared-quota")
 async def read_shared_quota(request: Request, _identity: Admin, db: DB) -> SharedQuotaView:
-    used, usage_date = await shared_usage_snapshot(db)
+    settings = request.app.state.settings
+    snapshot = await shared_usage_snapshot(db, settings)
     return await get_shared_quota_view(
-        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+        db,
+        settings,
+        used_today=snapshot.used_today,
+        usage_date=snapshot.usage_date,
+        timezone=snapshot.timezone,
+        usage_date_utc=snapshot.usage_date_utc,
     )
 
 
@@ -109,22 +120,55 @@ async def read_shared_quota(request: Request, _identity: Admin, db: DB) -> Share
 async def update_shared_quota(
     data: SharedQuotaUpdate, request: Request, identity: Admin, db: DB
 ) -> SharedQuotaView:
+    settings = request.app.state.settings
     await set_shared_quota(db, identity.user, data)
     await db.commit()
-    used, usage_date = await shared_usage_snapshot(db)
+    snapshot = await shared_usage_snapshot(db, settings)
     return await get_shared_quota_view(
-        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+        db,
+        settings,
+        used_today=snapshot.used_today,
+        usage_date=snapshot.usage_date,
+        timezone=snapshot.timezone,
+        usage_date_utc=snapshot.usage_date_utc,
     )
 
 
 @router.delete("/shared-quota")
 async def delete_shared_quota(request: Request, _identity: Admin, db: DB) -> SharedQuotaView:
+    settings = request.app.state.settings
     await reset_shared_quota(db)
     await db.commit()
-    used, usage_date = await shared_usage_snapshot(db)
+    snapshot = await shared_usage_snapshot(db, settings)
     return await get_shared_quota_view(
-        db, request.app.state.settings, used_today=used, usage_date_utc=usage_date
+        db,
+        settings,
+        used_today=snapshot.used_today,
+        usage_date=snapshot.usage_date,
+        timezone=snapshot.timezone,
+        usage_date_utc=snapshot.usage_date_utc,
     )
+
+
+@router.get("/quota-timezone")
+async def read_quota_timezone(request: Request, _identity: Admin, db: DB) -> QuotaTimezoneView:
+    return await get_quota_timezone_view(db, request.app.state.settings)
+
+
+@router.put("/quota-timezone")
+async def update_quota_timezone(
+    data: QuotaTimezoneUpdate, request: Request, identity: Admin, db: DB
+) -> QuotaTimezoneView:
+    await set_quota_timezone(db, identity.user, data)
+    await db.commit()
+    return await get_quota_timezone_view(db, request.app.state.settings)
+
+
+@router.delete("/quota-timezone")
+async def delete_quota_timezone(request: Request, _identity: Admin, db: DB) -> QuotaTimezoneView:
+    await reset_quota_timezone(db)
+    await db.commit()
+    return await get_quota_timezone_view(db, request.app.state.settings)
 
 
 def _oauth_view(request: Request, provider: oauth_providers.Provider) -> OAuthProviderView:
@@ -198,6 +242,7 @@ def _not_found() -> AppError:
 
 @router.get("/users")
 async def list_users(
+    request: Request,
     _identity: Admin,
     db: DB,
     page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
@@ -238,7 +283,7 @@ async def list_users(
             .limit(page_size)
         )
     ).all()
-    usage = await usage_today(db, [user.id for user in users])
+    usage = await usage_today(db, [user.id for user in users], request.app.state.settings)
     return UserPage(
         items=[
             UserView.model_validate(user).model_copy(update={"used_today": usage.get(user.id, 0)})
@@ -252,11 +297,11 @@ async def list_users(
 
 
 @router.get("/users/{user_id}")
-async def get_user(user_id: UUID, _identity: Admin, db: DB) -> UserView:
+async def get_user(user_id: UUID, request: Request, _identity: Admin, db: DB) -> UserView:
     user = await db.get(User, user_id)
     if user is None:
         raise _not_found()
-    return await user_view(db, user)
+    return await user_view(db, user, request.app.state.settings)
 
 
 @router.post("/users", status_code=201)
@@ -314,7 +359,7 @@ async def update_user(
         await revoke_sessions(db, user.id)
 
     await flush_account(db)
-    result = await user_view(db, user)
+    result = await user_view(db, user, request.app.state.settings)
     await db.commit()
     return result
 
@@ -685,6 +730,7 @@ async def probe_embedding_provider(
 
 @router.get("/llm-usage")
 async def llm_usage(
+    request: Request,
     _identity: Admin,
     db: DB,
     user_id: UUID | None = None,
@@ -700,6 +746,7 @@ async def llm_usage(
         raise AppError(422, "VALIDATION_ERROR", "每页条数须为 20、50 或 100。")
     return await usage_page(
         db,
+        request.app.state.settings,
         user_id=user_id,
         scope=billed_scope,
         task_type=task_type,

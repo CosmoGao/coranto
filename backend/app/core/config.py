@@ -2,8 +2,10 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.timezone import validate_iana_timezone
 
 
 def http_origin(value: str, *, origin_only: bool = False) -> str:
@@ -69,6 +71,8 @@ class Settings(BaseSettings):
     coranto_sandbox_timeout_seconds: int = Field(30, ge=5, le=60)
     coranto_worker_max_jobs: int = Field(16, ge=1)
     coranto_basket_limit: int = Field(200, ge=1, le=500)
+    coranto_quota_timezone: str = ""
+    tz: str = ""
 
     @field_validator("database_url")
     @classmethod
@@ -120,6 +124,17 @@ class Settings(BaseSettings):
     @classmethod
     def empty_oauth_role(cls, value):
         return "member" if value == "" else value
+
+    @model_validator(mode="after")
+    def validate_quota_timezone_env(self) -> "Settings":
+        quota_tz = self.coranto_quota_timezone.strip()
+        if quota_tz:
+            self.coranto_quota_timezone = validate_iana_timezone(quota_tz)
+            return self
+        self.coranto_quota_timezone = ""
+        tz_value = self.tz.strip()
+        self.tz = validate_iana_timezone(tz_value) if tz_value else ""
+        return self
 
     @property
     def allowed_origins(self) -> list[str]:

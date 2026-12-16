@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
+from app.core.timezone import MAX_TIMEZONE_LENGTH
 from app.schemas.accounts import InputModel
 
 ModelTier = Literal["light", "reasoning", "embedding"]
@@ -52,7 +53,12 @@ class SharedQuotaView(BaseModel):
     mode: SharedQuotaMode
     daily_token_quota: int | None
     used_today: int
-    usage_date_utc: str
+    usage_date: str
+    timezone: str
+    usage_date_utc: str = Field(
+        deprecated=True,
+        description="已废弃，返回真实 UTC 自然日以向后兼容；请改用 usage_date 与 timezone。",
+    )
     source: SharedQuotaSource
     env_default_mode: SharedQuotaEnvDefaultMode
     env_default_quota: int
@@ -63,6 +69,23 @@ class SharedQuotaView(BaseModel):
 class SharedQuotaUpdate(InputModel):
     mode: SharedQuotaMode
     daily_token_quota: SharedQuotaLimit | None = None
+
+
+QuotaTimezoneSource = Literal["database", "environment"]
+
+
+class QuotaTimezoneView(BaseModel):
+    timezone: str
+    usage_date: str
+    utc_offset: str
+    source: QuotaTimezoneSource
+    env_default_timezone: str
+    updated_at: datetime | None
+    updated_by: SharedQuotaOperator | None
+
+
+class QuotaTimezoneUpdate(InputModel):
+    timezone: Annotated[str, Field(strict=True, max_length=MAX_TIMEZONE_LENGTH)]
 
 
 ProviderType = Literal["openai_compatible", "cli_native"]
@@ -298,6 +321,8 @@ class UsagePage(BaseModel):
     items: list[UsageView]
     summary: UsageTotals
     groups: list[UsageSummary]
+    timezone: str
+    usage_date: str
     page: int
     page_size: int
     total: int

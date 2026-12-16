@@ -22,4 +22,5 @@ RUN python -c 'import json, os; from pathlib import Path; \
     Path("/app/buildinfo.json").write_text(json.dumps(info), encoding="utf-8")' \
     && chmod 0444 /app/buildinfo.json
 USER 10001:10001
+RUN python -c "from zoneinfo import ZoneInfo; [ZoneInfo(z) for z in ('Asia/Shanghai', 'UTC', 'America/New_York', 'Europe/London')]"
 CMD ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --no-access-log"]
