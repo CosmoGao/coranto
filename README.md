@@ -115,7 +115,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/version
 
 批量摘要占满推理槽位时，仍可查看登录状态和编辑已有服务。模型目录正忙时，可稍后重试或手填模型 ID。服务卡片会区分「Runner 未连接」「Runner 正忙」「检测超时」和「检测失败」。检测出错后，登录和注销按钮暂时禁用。点击「重新检测」，等待最新结果后再操作。[从 v0.9.0 升级与回退](#从-v090-升级到-v091)
 
-v0.9.1 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
+v0.9.2 Runner 镜像内置 Codex 0.177.3、agy 1.5.29、CodeBuddy 2.191.0 和 Grok Build 1.0.106。在线安装的版本保存在 `cli_homes` 卷的 `.cli-runtime/` 中，与账号目录一并备份。
 
 从 [v0.6.0](https://github.com/CosmoGao/coranto/releases/tag/v0.6.0) 起，手动和定时报告、测试连接、采集漂移诊断及 AI 抓取器工作室与摘要、翻译共用 Redis 管理的 CLI 槽位。打开「加工队列」即可查看文章任务的排队状态和 CLI 并发占用。[从 v0.5.2 升级与回退](#从-v052-升级到-v060)
 
@@ -257,6 +257,14 @@ CORANTO_E2E_BASE_URL=http://127.0.0.1:18081 npm run test:e2e -- \
 ```
 
 启用了 CLI 的部署还须在同一停写窗口停止 Runner，归档 `cli_homes` 并保留其所有权和权限。将凭据卷、逻辑备份和数据卷归档加密存放，并保留它们与原配置的对应关系。
+
+#### 从 v0.9.1 升级到 v0.9.2
+
+本版修复宽屏阅读器单栏正文过窄、工具栏与文章错位的问题。**无需数据库迁移，后端 API 与环境变量保持不变。**
+
+1. 确认同一停写窗口内的备份可恢复。保留原配置、密钥和持久卷，包括启用 CLI 时的 `cli_homes`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到 [v0.9.2 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.9.2)。按标签部署时设置 `CORANTO_VERSION=v0.9.2`。沿用原 Compose 项目和 profile 重建应用容器。
+2. 确认服务健康，`/api/v1/version` 返回 `v0.9.2 / d4ffb9c`，`docker compose exec backend alembic current` 仍为 `0021_processing_queue_cancel_states`。打开阅读器，分别切换到原文和译文，检查工具栏、标题、摘要和正文是否对齐。单栏正文随右栏伸缩，最宽 800px，双语对照保留原有双栏宽度。
+3. **回退至 v0.9.1** 时暂停流量，排空任务并停止新版应用和已启用的 Runner。核对新增写入，保留密钥和所有卷，直接切回 [v0.9.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.9.1)和原配置后重建应用容器，无需降级数据库。确认版本为 `v0.9.1 / d95840d` 且服务健康后恢复流量。
 
 #### 从 v0.9.0 升级到 v0.9.1
 
