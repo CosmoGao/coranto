@@ -69,7 +69,7 @@
 - `--font-serif`: `"Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", Georgia, "Times New Roman", serif`
 - `--font-size-reading`: `0.9375rem`（桌面 15px；`@media (max-width: 767px), (pointer: coarse)` 下升为 `1rem` = 16px）
 - `--line-height-reading`: `1.75`
-- `--reading-measure`: `70ch`
+- `--reading-measure` 默认为 `70ch`，用于报告等长文。阅读器详情（V2RI-377）在 `.reader-detail` 内采用 `var(--form-max)`（800px）作为单栏上限，由文章容器统一控制工具栏、标题、摘要与正文的宽度，避免字体差异造成重复限宽。双语对照保留独立的双栏宽度。
 
 ## 3. 自动化校验与对比度实算摘要
 

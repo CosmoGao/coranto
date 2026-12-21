@@ -61,11 +61,22 @@
 .reader-list:focus-visible, .reader-detail:focus-visible { outline-offset: calc(-1 * var(--focus-offset)); }
 .reader-list { background: var(--color-bg); padding: var(--space-3) var(--space-4); }
 .reader-detail {
+  /* 单栏与加载骨架共用阅读宽度，避免不同字号各自换算 ch。 */
+  --reading-measure: var(--form-max);
   background: var(--color-surface);
   padding: 0;
   scroll-padding-top: calc(2 * var(--control-h) + var(--space-6));
 }
+.reader-article, .reader-detail-status {
+  min-width: 0;
+  max-width: calc(var(--reading-measure) + 2 * var(--space-5));
+  margin-inline: auto;
+}
+.reader-article[data-mode="parallel"] {
+  max-width: calc(2 * var(--form-max) + var(--space-5));
+}
 .reader-detail-status { padding: var(--space-5); }
+.reader-detail-status .skeleton { padding-inline: 0; }
 .reader-list, .reader-detail, .reader-filter-popover { overflow-wrap: anywhere; }
 .reader-filters-pane, .reader-filter-toggles, .reader-nav-section, .reader-toolbar, .reader-results,
 .reader-article-header, .reader-article-tags, .reader-related,
@@ -300,7 +311,6 @@
 .reader-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-start: 2px; }
 .reader-chips .badge { max-width: 100%; }
 
-.reader-article { display: block; min-width: 0; }
 .reader-canvas-bar {
   position: sticky;
   top: 0;
@@ -330,13 +340,8 @@
 .reader-article-body {
   display: grid;
   gap: var(--space-4);
-  max-width: min(100%, calc(var(--reading-measure) + 2 * var(--space-5)));
-  margin-inline: auto;
   padding: var(--space-4) var(--space-5) var(--space-6);
   min-width: 0;
-}
-.reader-article[data-mode="parallel"] .reader-article-body {
-  max-width: min(100%, calc(2 * var(--form-max) + var(--space-5)));
 }
 .reader-article-header { gap: var(--space-1); }
 .reader-masthead-meta {
@@ -409,12 +414,10 @@
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
 }
-.reader-content .article-markdown { max-width: var(--reading-measure); }
 .reader-content .article-markdown a {
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
-.reader-alignment .article-markdown { max-width: none; }
 .reader-section-heading h3, .reader-segment > div > h3 { font-size: var(--font-size-title-sm); line-height: var(--line-height-title-sm); }
 .reader-article-tags, .reader-related {
   border-block-start: 1px solid var(--color-border);
