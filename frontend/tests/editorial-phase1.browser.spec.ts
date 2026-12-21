@@ -1238,6 +1238,46 @@ test.describe("Editorial Gazette 一期全量综合验收套件", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("阅读器单栏的工具栏、标题、摘要与正文对齐，原文与短译文用满可读宽度", async ({ page }, info) => {
+    await setupEditorialMocks(page);
+    const detail = page.locator(".reader-detail");
+    for (const theme of THEMES) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto(`/reader?article=${ART_1}`);
+      for (const width of [2188, 1440, 1200]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const label of ["原文", "译文"]) {
+          const toggle = detail.getByRole("button", { name: label, exact: true });
+          await toggle.click();
+          await expect(toggle).toHaveAttribute("aria-pressed", "true");
+          const layout = await detail.evaluate((pane) => {
+            const tokens = getComputedStyle(pane);
+            const gutter = parseFloat(tokens.getPropertyValue("--space-5"));
+            const cap = parseFloat(tokens.getPropertyValue("--form-max"));
+            const expectedWidth = Math.min(pane.clientWidth - 2 * gutter, cap);
+            const expectedLeft = pane.getBoundingClientRect().left + (pane.clientWidth - expectedWidth) / 2;
+            const box = (selector: string) => pane.querySelector(selector)!.getBoundingClientRect();
+            return {
+              overflow: pane.scrollWidth - pane.clientWidth,
+              toolbarOffset: box(".reader-view-switch").left - expectedLeft,
+              blocks: [".reader-article-header", ".reader-summary", ".reader-content .article-markdown"].map((selector) => ({
+                selector, offset: box(selector).left - expectedLeft, widthDiff: box(selector).width - expectedWidth,
+              })),
+            };
+          });
+          expect(layout.overflow).toBeLessThanOrEqual(1);
+          expect(Math.abs(layout.toolbarOffset)).toBeLessThanOrEqual(1);
+          for (const block of layout.blocks) {
+            const context = `${theme} ${width}px ${label} ${block.selector}`;
+            expect(Math.abs(block.widthDiff), context).toBeLessThanOrEqual(1);
+            expect(Math.abs(block.offset), context).toBeLessThanOrEqual(1);
+          }
+          if (width === 2188 && label === "原文") await saveShot(page, info, `editorial-reader-${theme}-2188`);
+        }
+      }
+    }
+  });
+
   test("3. 选材与报告（/reports & /reports/:id）：分层筛选计数、居中出版物版心与引用弹窗回焦", async ({ page }, info) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
