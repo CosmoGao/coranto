@@ -4,6 +4,59 @@
 
 ## 未发布 [Unreleased]
 
+## [v0.9.2](https://github.com/CosmoGao/coranto/releases/tag/v0.9.2) - 2026-12-21
+
+### 修复
+
+- 阅读器右栏只显示原文或译文时，正文会随可用空间伸缩，最宽 800px。工具栏、标题、摘要、正文和加载占位共用居中的阅读区域，解决了宽屏上正文过窄、工具栏与文章错位的问题。双语对照保留原有双栏宽度。[阅读器修复 #88](https://github.com/CosmoGao/coranto/pull/88)
+
+### 测试与文档
+
+- 新增 Playwright 回归测试，在 2188、1440 和 1200px 视口下检查浅深主题的原文和译文宽度、左边缘对齐及横向溢出。同步更新中英文 README 与阅读器设计说明。
+- 归档 [v0.9.1 的 CLI 状态修复、固定镜像与升级回退说明 #87](https://github.com/CosmoGao/coranto/pull/87)。[查看全部变更](https://github.com/CosmoGao/coranto/compare/v0.9.1...v0.9.2)
+
+### 安装与从 v0.9.1 升级
+
+**无需数据库迁移（维持 `0021_processing_queue_cancel_states`），无后端 API 与环境变量变更。**
+
+首次部署请按[快速启动](https://github.com/CosmoGao/coranto/blob/v0.9.2/README.md#快速启动ghcr-预构建镜像)分别生成应用密钥和数据库密码，设置 `CORANTO_VERSION=v0.9.2`。使用原生 CLI 时，配置 Runner 地址和共享密钥并启用 `cli` profile。
+
+1. 记录原有应用、PostgreSQL 和 Redis 的镜像与配置。暂停入口流量，排空任务，停止应用写入和已启用的 Runner。按[备份说明](https://github.com/CosmoGao/coranto/blob/v0.9.2/README.md#升级前备份与回退)在同一停写窗口保存配置、密钥、PostgreSQL 逻辑备份及 PostgreSQL 和 Redis 冷卷。启用 CLI 时一并备份 `cli_homes`，保留属主和权限。加密保管备份并验证可恢复性。
+2. 保留原项目、网络、持久卷、`CORANTO_SECRET_KEY` 及仍在使用的 `CORANTO_SECRET_KEY_PREVIOUS` 和 `CORANTO_CLI_RUNNER_TOKEN`。将 Backend、Worker、Web、Sandbox 和已启用的 Runner 一起切换到下方固定镜像。按标签部署时设置 `CORANTO_VERSION=v0.9.2`。
+3. 运行 `docker compose up -d --wait`，启用 CLI 时运行 `docker compose --profile cli up -d --wait`。使用 Portainer 时更新并重新部署原 Stack。
+4. 确认服务健康，`/api/v1/healthz` 和 `/api/v1/readyz` 均返回 HTTP 200，`/api/v1/version` 返回 `v0.9.2 / d4ffb9c`。用 `docker compose exec backend alembic current` 核对数据库版本。在阅读器切换原文、译文与双语对照，检查工具栏与正文对齐、单栏自适应和双栏宽度。
+
+### 回退至 v0.9.1
+
+暂停入口流量，排空任务并停止新版应用和已启用的 Runner。核对新增写入，保留密钥和所有卷，直接切回 [v0.9.1 固定镜像](https://github.com/CosmoGao/coranto/releases/tag/v0.9.1)与原配置并重建应用容器，**无需降级数据库**。确认服务健康、版本为 `v0.9.1 / d95840d`、数据库仍为 `0021_processing_queue_cancel_states` 后恢复流量。
+
+### 发布核验与固定镜像
+
+注释标签 [`v0.9.2`](https://github.com/CosmoGao/coranto/tree/v0.9.2) 指向 [`d4ffb9cd51975eaab462438851a84c2b58ae2ddd`](https://github.com/CosmoGao/coranto/commit/d4ffb9cd51975eaab462438851a84c2b58ae2ddd)。[主干 CI](https://github.com/CosmoGao/coranto/actions/runs/50779570909) 和 [标签 CI](https://github.com/CosmoGao/coranto/actions/runs/50783790991) 均通过七项检查及 `publish`。
+
+在 linux/amd64 的两版正式 Web 镜像上，用相同模拟文章对比 3 档视口、浅深主题和 3 种阅读模式。在 2188 × 1070 的 Chromium 视口中，单栏正文从约 588px 增至 800px，工具栏与标题左侧偏差从约 472px 降至 0。1200px 视口下正文宽 588px，双语列宽在各档视口均与上一版一致。
+
+每张镜像的 `v0.9.2`、`0.9` 和 `latest` 在发布时指向同一多架构索引。Backend 与 Worker 共用第一张镜像。
+
+- `ghcr.io/cosmogao/coranto-backend:v0.9.2@sha256:f6c318f7132016508389fd2bb07fa671e9ae093d5374c0ed6568f23f33444d89`
+- `ghcr.io/cosmogao/coranto-web:v0.9.2@sha256:5176d6e1db17870df84fe42f4a7b8e463ec4691b949cda75ada885d4c1083603`
+- `ghcr.io/cosmogao/coranto-sandbox:v0.9.2@sha256:68c5c45f304e715c56674e47e4f632620b9dae578f1ecc41cd4337874f7554bc`
+- `ghcr.io/cosmogao/coranto-cli-runner:v0.9.2@sha256:dc2b38daeecc4c83b2afc86246838018df8c210757ae77f30b12f5e9bff9ea3d`
+
+<details>
+<summary>各平台 manifest 摘要与核验结果</summary>
+
+| 镜像 | linux/amd64 | linux/arm64 |
+| --- | --- | --- |
+| backend | `sha256:2e10792faaa590b8614ab3e3dc1fe15ea35b875afa20bf73dd26cbebe3fdd237` | `sha256:1b056ab04d05e2b7c95f42057fdb1a05de5745d22293efcd2031890229410102` |
+| web | `sha256:b7d25ced144c9a85b19f607faee20462bb733cf9633898148afc4ec03c974f19` | `sha256:20a12492bc2fc37b14cdef781a28a565ccb907d18d8242dcd5e908166d5f924e` |
+| sandbox | `sha256:3d464d20c48a6c8770b0d4d4a928832a81eeffac8c280c4f41a645cc34f27216` | `sha256:08a69ee6fb1c4eab89adea6a134cedfec97ae597003e9b6e8e6e51fa23f04014` |
+| cli-runner | `sha256:d5c5be58dc9c26d62c2d754a06b1e50e5b09cec2f0f959ab7936b3ceea11969f` | `sha256:70a6a9c9138f2f9716906c5d28f11b4041dbc1ba98c3c655caa4acfda9777225` |
+
+八份平台配置的 OCI 来源、版本、完整提交号和许可证均与本仓库、`v0.9.2`、上述提交和 `Apache-2.0` 一致。四张镜像均已在空 Docker 配置下按索引摘要匿名拉取（linux/amd64）。两种架构的 Web 镜像均有 53 个应用文件与标签源码构建结果逐字节一致，Nginx 配置也与标签源码一致。
+
+</details>
+
 ## [v0.9.1](https://github.com/CosmoGao/coranto/releases/tag/v0.9.1) - 2026-12-16
 
 ### 修复
